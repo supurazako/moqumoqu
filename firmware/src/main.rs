@@ -6,6 +6,19 @@ use esp_idf_svc::hal::{
     units::Hertz,
 };
 
+use esp_idf_svc::{
+    eventloop::EspSystemEventLoop,
+    nvs::EspDefaultNvsPartition,
+    wifi::{
+        AuthMethod,
+        BlockingWifi,
+        ClientConfiguration,
+        Configuration,
+        EspWifi,
+        WifiEvent
+    },
+};
+
 use mipidsi::{
     Builder,
     interface::SpiInterface,
@@ -29,7 +42,47 @@ fn main() {
 
     log::info!("Hello, world!");
 
+    let wifi_ssid = env!("WIFI_SSID");
+    let wifi_password = env!("WIFI_PASSWORD");
+
     let peripherals = Peripherals::take().expect("Failed to take peripherals");
+
+    let event_loop = EspSystemEventLoop::take()
+        .expect("Failed to get system event loop");
+    let _wifi_events = event_loop
+        .subscribe::<WifiEvent, _>(|event| {
+            if let WifiEvent::StaDisconnected(info) = event {
+                log::warn!("Wi-Fi disconnect reason: {}", info.reason());
+            }
+        })
+        .expect("Failed to subscribe to Wi-Fi events");
+    let nvs = EspDefaultNvsPartition::take()
+        .expect("Failed to get NVS partition");
+
+    let wifi = EspWifi::new(peripherals.modem, event_loop.clone(), Some(nvs))
+        .expect("Failed to initialize Wi-Fi");
+
+    let mut wifi = BlockingWifi::wrap(wifi, event_loop)
+        .expect("Failed to prepare Wi-Fi");
+
+    let config = Configuration::Client(ClientConfiguration {
+        ssid: wifi_ssid.try_into().expect("Wi-Fi SSID is too long"),
+        password: wifi_password.try_into().expect("Wi-Fi password is too long"),
+        auth_method: AuthMethod::WPA2Personal,
+        ..Default::default()
+    });
+
+    wifi.set_configuration(&config)
+        .expect("Failed to set Wi-Fi configuration");
+
+    wifi.start().expect("Failed to start Wi-Fi");
+    wifi.connect().expect("Failed to connect to Wi-Fi");
+    wifi.wait_netif_up().expect("Network interface did not come up");
+
+    let ip_info = wifi.wifi().sta_netif().get_ip_info()
+        .expect("Failed to read IP address");
+    log::info!("Wi-Fi IP address: {}", ip_info.ip);
+
     // Basic's A button has an external pull-up; pressing it drives GPIO39 low.
     let button = PinDriver::input(peripherals.pins.gpio39, Pull::Floating)
         .expect("Failed to configure button A");
