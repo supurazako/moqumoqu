@@ -1,0 +1,10 @@
+[package]
+name = "quic-probe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+noq = "1.1.0"
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["macros", "rt"] }
