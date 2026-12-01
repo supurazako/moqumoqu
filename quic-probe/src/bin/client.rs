@@ -1,7 +1,7 @@
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let cert_bytes =
-        std::fs::read("target/quic-probe-cert.der").expect("Failed to read server certificate");
+        std::fs::read("target/quic_probe_cert.der").expect("Failed to read server certificate");
 
     let mut trusted_certs = rustls::RootCertStore::empty();
     trusted_certs
