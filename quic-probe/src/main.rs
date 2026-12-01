@@ -13,7 +13,11 @@ async fn main() {
     let server_config = noq::ServerConfig::with_single_cert(vec![server_cert], private_key)
         .expect("Failed to configure QUIC server");
 
-    let bind_addr = "127.0.0.1:14433".parse().expect("Invalid bind address");
+    let bind_addr = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "127.0.0.1:14433".to_owned())
+        .parse()
+        .expect("Invalid bind address");
     let endpoint =
         noq::Endpoint::server(server_config, bind_addr).expect("Failed to open QUIC endpoint");
 
