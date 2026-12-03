@@ -1,5 +1,5 @@
+mod moq_client;
 mod quic_crypto_provider;
-mod quic_probe;
 
 use esp_idf_svc::hal::{
     delay::FreeRtos,
@@ -86,9 +86,15 @@ fn main() {
         .expect("Failed to read IP address");
     log::info!("Wi-Fi IP address: {}", ip_info.ip);
 
-    if let Err(error) = quic_probe::run() {
-        log::error!("QUIC probe failed: {error}");
-    }
+    std::thread::Builder::new()
+        .name("moq-client".into())
+        .stack_size(48 * 1024)
+        .spawn(|| {
+            if let Err(error) = moq_client::run() {
+                log::error!("MOQ client failed: {error}");
+            }
+        })
+        .expect("Failed to start the MOQ client thread");
 
     // Basic's A button has an external pull-up; pressing it drives GPIO39 low.
     let button = PinDriver::input(peripherals.pins.gpio39, Pull::Floating)
