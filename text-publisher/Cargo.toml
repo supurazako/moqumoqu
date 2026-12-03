@@ -1,0 +1,10 @@
+[package]
+name = "text-publisher"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+moqt-mini = { path = "../moqt-mini" }
+noq = "1.5.0"
+rustls = { version = "0.23", features = ["ring"] }
+tokio = { version = "1", features = ["macros", "rt", "net", "time", "io-std", "io-util"] }
