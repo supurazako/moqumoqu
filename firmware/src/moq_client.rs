@@ -61,7 +61,7 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(trusted_certs)
         .with_no_client_auth();
-    tls_config.alpn_protocols = vec![moqt_mini::ALPN.to_vec()];
+    tls_config.alpn_protocols = vec![moqumoqu::ALPN.to_vec()];
     let quic_config = noq::crypto::rustls::QuicClientConfig::try_from(tls_config)?;
     let mut client_config = noq::ClientConfig::new(Arc::new(quic_config));
     let mut transport = noq::TransportConfig::default();
@@ -90,7 +90,7 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
     let mut control_send = connection.open_uni().await?;
     let authority = server_addr.to_string();
     control_send
-        .write_all(&moqt_mini::control::encode_setup(
+        .write_all(&moqumoqu::control::encode_setup(
             b"/",
             authority.as_bytes(),
         ))
@@ -101,18 +101,18 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
 
     let (mut request_send, mut request_recv) = connection.open_bi().await?;
     request_send
-        .write_all(&moqt_mini::control::encode_subscribe(
+        .write_all(&moqumoqu::control::encode_subscribe(
             REQUEST_ID, &[NAMESPACE], TRACK,
         ))
         .await?;
     let response = read_message(&mut request_recv).await?;
     match response.kind {
-        moqt_mini::control::SUBSCRIBE_OK => {
-            let alias = moqt_mini::control::parse_subscribe_ok(&response.payload)?;
+        moqumoqu::control::SUBSCRIBE_OK => {
+            let alias = moqumoqu::control::parse_subscribe_ok(&response.payload)?;
             log::info!("Subscribed to moqt://{authority} (track alias {alias})");
         }
-        moqt_mini::control::REQUEST_ERROR => {
-            let error = moqt_mini::control::parse_request_error(&response.payload)?;
+        moqumoqu::control::REQUEST_ERROR => {
+            let error = moqumoqu::control::parse_request_error(&response.payload)?;
             return Err(format!(
                 "SUBSCRIBE rejected: code {:#x}, {}",
                 error.code, error.reason
@@ -137,12 +137,12 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
 
 async fn read_message(
     recv: &mut noq::RecvStream,
-) -> Result<moqt_mini::control::Message<'static>, Box<dyn Error>> {
+) -> Result<moqumoqu::control::Message<'static>, Box<dyn Error>> {
     let mut buffer = Vec::new();
     loop {
-        if let Ok(message) = moqt_mini::control::parse_message(&buffer) {
+        if let Ok(message) = moqumoqu::control::parse_message(&buffer) {
             let payload: &'static [u8] = Box::leak(message.payload.to_vec().into_boxed_slice());
-            return Ok(moqt_mini::control::Message {
+            return Ok(moqumoqu::control::Message {
                 kind: message.kind,
                 payload,
                 consumed: message.consumed,
@@ -160,13 +160,13 @@ async fn read_message(
 
 async fn read_data_stream(mut stream: noq::RecvStream) -> Result<(), Box<dyn Error>> {
     let mut buffer = Vec::new();
-    let mut header: Option<moqt_mini::data::SubgroupHeader> = None;
+    let mut header: Option<moqumoqu::data::SubgroupHeader> = None;
     let mut previous_object_id = None;
     let mut eof = false;
 
     while !eof || !buffer.is_empty() {
         if header.is_none() {
-            if let Ok((parsed, consumed)) = moqt_mini::data::parse_subgroup_header(&buffer) {
+            if let Ok((parsed, consumed)) = moqumoqu::data::parse_subgroup_header(&buffer) {
                 buffer.drain(..consumed);
                 header = Some(parsed);
             }
@@ -174,7 +174,7 @@ async fn read_data_stream(mut stream: noq::RecvStream) -> Result<(), Box<dyn Err
 
         if let Some(parsed) = header {
             while let Ok((object, consumed)) =
-                moqt_mini::data::parse_object(&buffer, previous_object_id, parsed.has_properties)
+                moqumoqu::data::parse_object(&buffer, previous_object_id, parsed.has_properties)
             {
                 if let Some(payload) = object.payload {
                     let text = String::from_utf8_lossy(payload);

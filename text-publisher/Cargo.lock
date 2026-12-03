@@ -478,7 +478,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "moqt-mini"
+name = "moqumoqu"
 version = "0.1.0"
 
 [[package]]
@@ -877,7 +877,7 @@ dependencies = [
 name = "text-publisher"
 version = "0.1.0"
 dependencies = [
- "moqt-mini",
+ "moqumoqu",
  "noq",
  "rustls",
  "tokio",

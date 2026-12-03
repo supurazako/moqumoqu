@@ -70,7 +70,7 @@ async fn connect(
     let mut tls = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    tls.alpn_protocols = vec![moqt_mini::ALPN.to_vec()];
+    tls.alpn_protocols = vec![moqumoqu::ALPN.to_vec()];
     let quic = noq::crypto::rustls::QuicClientConfig::try_from(tls)?;
     let client_config = noq::ClientConfig::new(Arc::new(quic));
 
@@ -85,7 +85,7 @@ async fn open_setup(
     connection: &Connection,
 ) -> Result<(SendStream, RecvStream), Box<dyn Error>> {
     let mut send = connection.open_uni().await?;
-    send.write_all(&moqt_mini::control::encode_setup(b"/", AUTHORITY.as_bytes()))
+    send.write_all(&moqumoqu::control::encode_setup(b"/", AUTHORITY.as_bytes()))
         .await?;
 
     let mut recv = connection.accept_uni().await?;
@@ -97,7 +97,7 @@ async fn open_setup(
 async fn read_message(recv: &mut RecvStream) -> Result<ControlMessage, Box<dyn Error>> {
     let mut buffer = Vec::new();
     loop {
-        if let Ok(message) = moqt_mini::control::parse_message(&buffer) {
+        if let Ok(message) = moqumoqu::control::parse_message(&buffer) {
             return Ok(ControlMessage {
                 kind: message.kind,
                 payload: message.payload.to_vec(),
@@ -120,12 +120,12 @@ async fn publish(
     lines: Vec<String>,
 ) -> Result<(), Box<dyn Error>> {
     let request =
-        moqt_mini::control::encode_publish(0, &[namespace.as_bytes()], track.as_bytes(), 0);
+        moqumoqu::control::encode_publish(0, &[namespace.as_bytes()], track.as_bytes(), 0);
     let (mut send, mut recv) = connection.open_bi().await?;
     send.write_all(&request).await?;
 
     let response = read_message(&mut recv).await?;
-    if response.kind != moqt_mini::control::REQUEST_OK {
+    if response.kind != moqumoqu::control::REQUEST_OK {
         return Err(format!("PUBLISH rejected: kind {:#x}", response.kind).into());
     }
     eprintln!("Published {namespace}/{track}");
@@ -167,8 +167,8 @@ async fn serve_requests(connection: Connection) -> Result<(), Box<dyn Error>> {
             let Ok(message) = read_message(&mut recv).await else {
                 return;
             };
-            if message.kind == moqt_mini::control::SUBSCRIBE {
-                let _ = send.write_all(&moqt_mini::control::encode_request_ok()).await;
+            if message.kind == moqumoqu::control::SUBSCRIBE {
+                let _ = send.write_all(&moqumoqu::control::encode_request_ok()).await;
                 // Hold the stream open; objects flow on separate uni streams.
                 let mut buffer = [0u8; 64];
                 while let Ok(Some(n)) = recv.read(&mut buffer).await {
@@ -187,8 +187,8 @@ async fn send_text(
     text: &[u8],
 ) -> Result<(), Box<dyn Error>> {
     let mut stream = connection.open_uni().await?;
-    let mut bytes = moqt_mini::data::encode_subgroup_header(0, group_id, 128, true);
-    bytes.extend_from_slice(&moqt_mini::data::encode_object(0, text));
+    let mut bytes = moqumoqu::data::encode_subgroup_header(0, group_id, 128, true);
+    bytes.extend_from_slice(&moqumoqu::data::encode_object(0, text));
     stream.write_all(&bytes).await?;
     stream.finish()?;
     eprintln!("sent group {group_id}: {}", String::from_utf8_lossy(text));
@@ -200,18 +200,18 @@ async fn subscribe(
     namespace: &str,
     track: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let request = moqt_mini::control::encode_subscribe(0, &[namespace.as_bytes()], track.as_bytes());
+    let request = moqumoqu::control::encode_subscribe(0, &[namespace.as_bytes()], track.as_bytes());
     let (mut send, mut recv) = connection.open_bi().await?;
     send.write_all(&request).await?;
 
     let response = read_message(&mut recv).await?;
     match response.kind {
-        moqt_mini::control::SUBSCRIBE_OK => {
-            let alias = moqt_mini::control::parse_subscribe_ok(&response.payload)?;
+        moqumoqu::control::SUBSCRIBE_OK => {
+            let alias = moqumoqu::control::parse_subscribe_ok(&response.payload)?;
             eprintln!("Subscribed {namespace}/{track} (track alias {alias})");
         }
-        moqt_mini::control::REQUEST_ERROR => {
-            let error = moqt_mini::control::parse_request_error(&response.payload)?;
+        moqumoqu::control::REQUEST_ERROR => {
+            let error = moqumoqu::control::parse_request_error(&response.payload)?;
             return Err(format!(
                 "SUBSCRIBE rejected: code {:#x}, {}",
                 error.code, error.reason
@@ -233,13 +233,13 @@ async fn subscribe(
 
 async fn read_data_stream(mut stream: RecvStream) -> Result<(), Box<dyn Error>> {
     let mut buffer = Vec::new();
-    let mut header: Option<moqt_mini::data::SubgroupHeader> = None;
+    let mut header: Option<moqumoqu::data::SubgroupHeader> = None;
     let mut previous_object_id = None;
     let mut eof = false;
 
     while !eof || !buffer.is_empty() {
         if header.is_none() {
-            if let Ok((parsed, consumed)) = moqt_mini::data::parse_subgroup_header(&buffer) {
+            if let Ok((parsed, consumed)) = moqumoqu::data::parse_subgroup_header(&buffer) {
                 buffer.drain(..consumed);
                 header = Some(parsed);
             }
@@ -247,7 +247,7 @@ async fn read_data_stream(mut stream: RecvStream) -> Result<(), Box<dyn Error>> 
 
         if let Some(parsed) = header {
             while let Ok((object, consumed)) =
-                moqt_mini::data::parse_object(&buffer, previous_object_id, parsed.has_properties)
+                moqumoqu::data::parse_object(&buffer, previous_object_id, parsed.has_properties)
             {
                 if let Some(payload) = object.payload {
                     let mut out = std::io::stdout();
