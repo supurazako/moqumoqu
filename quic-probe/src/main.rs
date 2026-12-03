@@ -23,8 +23,10 @@ async fn main() {
         endpoint.local_addr().expect("Failed to get local address")
     );
 
-    let incoming = endpoint.accept().await.expect("Endpoint closed");
-    let connection = incoming.await.expect("QUIC handshake failed");
-    println!("QUIC connection established");
-    let _ = connection.closed().await;
+    loop {
+        let incoming = endpoint.accept().await.expect("Endpoint closed");
+        let connection = incoming.await.expect("QUIC handshake failed");
+        println!("QUIC connection established");
+        let _ = connection.closed().await;
+    }
 }

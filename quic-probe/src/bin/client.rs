@@ -13,7 +13,7 @@ async fn main() {
             .expect("Failed to configure QUIC client");
 
     let local_addr = "127.0.0.1:0".parse().expect("Invalid local address");
-    let mut endpoint =
+    let endpoint =
         noq::Endpoint::client(local_addr).expect("Failed to open QUIC client endpoint");
     endpoint.set_default_client_config(client_config);
 
