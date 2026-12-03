@@ -1,0 +1,185 @@
+//! Subgroup data streams: header and object framing.
+
+use crate::{DecodeResult, InvalidData, NeedMore, varint};
+
+const PROPERTIES: u8 = 0x01;
+const SUBGROUP_ID_MODE_MASK: u8 = 0x06;
+const SUBGROUP_ID_MODE_EXPLICIT: u8 = 0x02 << 1;
+const END_OF_GROUP: u8 = 0x08;
+const REQUIRED_BIT: u8 = 0x10;
+const DEFAULT_PRIORITY: u8 = 0x20;
+const FIRST_OBJECT: u8 = 0x40;
+
+/// A parsed subgroup stream header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubgroupHeader {
+    pub track_alias: u64,
+    pub group_id: u64,
+    pub subgroup_id: Option<u64>,
+    pub publisher_priority: Option<u8>,
+    pub has_properties: bool,
+}
+
+/// True when this data stream type carries a subgroup.
+pub fn is_subgroup_type(kind: u64) -> bool {
+    kind & u64::from(REQUIRED_BIT) != 0 && kind <= 0xFF
+}
+
+pub fn parse_subgroup_header(input: &[u8]) -> DecodeResult<(SubgroupHeader, usize)> {
+    let (kind, a) = varint::get(input)?;
+    if kind > u64::from(u8::MAX) {
+        return Err(crate::NeedMore);
+    }
+    let kind = kind as u8;
+    if kind & REQUIRED_BIT == 0 || kind & 0x80 != 0 || kind & SUBGROUP_ID_MODE_MASK == SUBGROUP_ID_MODE_MASK {
+        return Err(crate::NeedMore);
+    }
+
+    let (track_alias, b) = varint::get(&input[a..])?;
+    let (group_id, c) = varint::get(&input[a + b..])?;
+    let mut offset = a + b + c;
+
+    let subgroup_id = if kind & SUBGROUP_ID_MODE_MASK == SUBGROUP_ID_MODE_EXPLICIT {
+        let (id, n) = varint::get(&input[offset..])?;
+        offset += n;
+        Some(id)
+    } else if kind & SUBGROUP_ID_MODE_MASK == 0 {
+        Some(0)
+    } else {
+        None
+    };
+
+    let publisher_priority = if kind & DEFAULT_PRIORITY != 0 {
+        None
+    } else {
+        let priority = *input.get(offset).ok_or(crate::NeedMore)?;
+        offset += 1;
+        priority.into()
+    };
+
+    Ok((
+        SubgroupHeader {
+            track_alias,
+            group_id,
+            subgroup_id,
+            publisher_priority,
+            has_properties: kind & PROPERTIES != 0,
+        },
+        offset,
+    ))
+}
+
+/// Encodes a one-object subgroup header with priority and end-of-group set.
+pub fn encode_subgroup_header(
+    track_alias: u64,
+    group_id: u64,
+    publisher_priority: u8,
+    end_of_group: bool,
+) -> Vec<u8> {
+    let mut kind = REQUIRED_BIT | FIRST_OBJECT;
+    if end_of_group {
+        kind |= END_OF_GROUP;
+    }
+
+    let mut out = Vec::new();
+    varint::put(&mut out, u64::from(kind));
+    varint::put(&mut out, track_alias);
+    varint::put(&mut out, group_id);
+    out.push(publisher_priority);
+    out
+}
+
+/// Encodes one object: ID delta, payload length, then the payload.
+pub fn encode_object(object_id_delta: u64, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    varint::put(&mut out, object_id_delta);
+    varint::put(&mut out, payload.len() as u64);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// One decoded object. `payload` is `None` for objects carrying only a status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Object<'a> {
+    pub object_id: u64,
+    pub payload: Option<&'a [u8]>,
+}
+
+/// Decodes one object from the start of `input`.
+///
+/// Returns the object and the number of bytes consumed.
+pub fn parse_object<'a>(
+    input: &'a [u8],
+    previous_object_id: Option<u64>,
+    has_properties: bool,
+) -> DecodeResult<(Object<'a>, usize)> {
+    let (delta, a) = varint::get(input)?;
+    let object_id = match previous_object_id {
+        Some(id) => id.wrapping_add(delta).wrapping_add(1),
+        None => delta,
+    };
+    let mut offset = a;
+
+    if has_properties {
+        let (len, n) = varint::get(&input[offset..])?;
+        let len = len as usize;
+        if input.len() < offset + n + len {
+            return Err(NeedMore);
+        }
+        offset += n + len;
+    }
+
+    let (payload_len, n) = varint::get(&input[offset..])?;
+    let payload_len = payload_len as usize;
+    offset += n;
+
+    if payload_len == 0 {
+        let (_, status_len) = varint::get(&input[offset..])?;
+        offset += status_len;
+        return Ok((
+            Object {
+                object_id,
+                payload: None,
+            },
+            offset,
+        ));
+    }
+
+    if input.len() < offset + payload_len {
+        return Err(NeedMore);
+    }
+    let payload = &input[offset..offset + payload_len];
+    offset += payload_len;
+    let _ = InvalidData; // kept for future protocol violations
+    Ok((
+        Object {
+            object_id,
+            payload: Some(payload),
+        },
+        offset,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_and_object_roundtrip() {
+        let mut stream = encode_subgroup_header(7, 42, 128, true);
+        let header_len = stream.len();
+        stream.extend_from_slice(&encode_object(0, b"hello"));
+
+        let (header, parsed_header_len) = parse_subgroup_header(&stream).unwrap();
+        assert_eq!(parsed_header_len, header_len);
+        assert_eq!(header.track_alias, 7);
+        assert_eq!(header.group_id, 42);
+        assert_eq!(header.publisher_priority, Some(128));
+        assert!(!header.has_properties);
+
+        let (object, consumed) = parse_object(&stream[header_len..], None, false).unwrap();
+        assert_eq!(object.object_id, 0);
+        assert_eq!(object.payload, Some(&b"hello"[..]));
+        assert_eq!(consumed, stream.len() - header_len);
+    }
+}

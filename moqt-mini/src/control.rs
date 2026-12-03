@@ -1,0 +1,209 @@
+//! Control messages (draft-22): SETUP, SUBSCRIBE, PUBLISH and their responses.
+//!
+//! Every message is a varint Type, a 16-bit Length, then the payload.
+
+use crate::{DecodeResult, NeedMore, varint};
+
+pub const SETUP: u64 = 0x2F00;
+pub const SUBSCRIBE: u64 = 0x03;
+pub const SUBSCRIBE_OK: u64 = 0x04;
+pub const REQUEST_ERROR: u64 = 0x05;
+pub const REQUEST_OK: u64 = 0x07;
+pub const PUBLISH: u64 = 0x1D;
+
+// SETUP option types.
+const OPTION_PATH: u64 = 0x01;
+const OPTION_AUTHORITY: u64 = 0x05;
+
+/// A parsed control message header: type, payload, and total wire length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Message<'a> {
+    pub kind: u64,
+    pub payload: &'a [u8],
+    pub consumed: usize,
+}
+
+fn put_message(out: &mut Vec<u8>, kind: u64, payload: &[u8]) {
+    varint::put(out, kind);
+    out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    out.extend_from_slice(payload);
+}
+
+fn put_tuple_field(out: &mut Vec<u8>, field: &[u8]) {
+    varint::put(out, field.len() as u64);
+    out.extend_from_slice(field);
+}
+
+fn put_namespace(out: &mut Vec<u8>, fields: &[&[u8]]) {
+    varint::put(out, fields.len() as u64);
+    for field in fields {
+        put_tuple_field(out, field);
+    }
+}
+
+/// Appends one byte-string option. `type_delta` is relative to the previous type.
+fn put_bytes_option(out: &mut Vec<u8>, type_delta: u64, value: &[u8]) {
+    varint::put(out, type_delta);
+    put_tuple_field(out, value);
+}
+
+/// CLIENT_SETUP for raw QUIC, which carries PATH and AUTHORITY as options.
+pub fn encode_setup(path: &[u8], authority: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_bytes_option(&mut payload, OPTION_PATH, path);
+    put_bytes_option(&mut payload, OPTION_AUTHORITY - OPTION_PATH, authority);
+
+    let mut out = Vec::new();
+    put_message(&mut out, SETUP, &payload);
+    out
+}
+
+/// SUBSCRIBE asking for objects published from now on (LOCATION_FILTER NextObject).
+pub fn encode_subscribe(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, namespace);
+    put_tuple_field(&mut payload, track);
+    // Parameters, sorted by type delta: FORWARD (0x10), SUBSCRIBER_PRIORITY
+    // (0x20), LOCATION_FILTER (0x21, NextObject), GROUP_ORDER (0x22, Ascending).
+    varint::put(&mut payload, 4);
+    varint::put(&mut payload, 0x10);
+    payload.push(1);
+    varint::put(&mut payload, 0x10);
+    payload.push(128);
+    varint::put(&mut payload, 0x01);
+    payload.push(5);
+    varint::put(&mut payload, 0x01);
+    payload.push(1);
+
+    let mut out = Vec::new();
+    put_message(&mut out, SUBSCRIBE, &payload);
+    out
+}
+
+/// REQUEST_OK with no parameters and no track properties.
+pub fn encode_request_ok() -> Vec<u8> {
+    let mut out = Vec::new();
+    put_message(&mut out, REQUEST_OK, &[0x00]);
+    out
+}
+
+/// PUBLISH asking to forward the track, with no track properties.
+pub fn encode_publish(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    track_alias: u64,
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, namespace);
+    put_tuple_field(&mut payload, track);
+    varint::put(&mut payload, track_alias);
+
+    // One parameter: FORWARD (0x10), an 8-bit value meaning true.
+    varint::put(&mut payload, 1);
+    varint::put(&mut payload, 0x10);
+    payload.push(1);
+    // No track properties.
+
+    let mut out = Vec::new();
+    put_message(&mut out, PUBLISH, &payload);
+    out
+}
+
+/// Parses one control message header from the start of `input`.
+pub fn parse_message(input: &[u8]) -> DecodeResult<Message<'_>> {
+    let (kind, kind_len) = varint::get(input)?;
+    if input.len() < kind_len + 2 {
+        return Err(NeedMore);
+    }
+    let length = u16::from_be_bytes([input[kind_len], input[kind_len + 1]]) as usize;
+    let start = kind_len + 2;
+    if input.len() < start + length {
+        return Err(NeedMore);
+    }
+    Ok(Message {
+        kind,
+        payload: &input[start..start + length],
+        consumed: start + length,
+    })
+}
+
+/// SUBSCRIBE_OK carries a Track Alias; the rest is parameters and properties we skip.
+pub fn parse_subscribe_ok(payload: &[u8]) -> DecodeResult<u64> {
+    let (track_alias, _) = varint::get(payload)?;
+    Ok(track_alias)
+}
+
+/// REQUEST_ERROR fields, for logging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestError {
+    pub code: u64,
+    pub retry_interval: u64,
+    pub reason: String,
+}
+
+pub fn parse_request_error(payload: &[u8]) -> DecodeResult<RequestError> {
+    let (code, a) = varint::get(payload)?;
+    let (retry_interval, b) = varint::get(&payload[a..])?;
+    let (reason_len, c) = varint::get(&payload[a + b..])?;
+    let start = a + b + c;
+    let reason_len = reason_len as usize;
+    if payload.len() < start + reason_len {
+        return Err(NeedMore);
+    }
+    Ok(RequestError {
+        code,
+        retry_interval,
+        reason: String::from_utf8_lossy(&payload[start..start + reason_len]).into_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_roundtrip() {
+        let bytes = encode_setup(b"/", b"192.0.2.1:14434");
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SETUP);
+        assert_eq!(message.consumed, bytes.len());
+
+        let mut options = message.payload;
+        let (kind, n) = varint::get(options).unwrap();
+        assert_eq!(kind, OPTION_PATH);
+        let (len, m) = varint::get(&options[n..]).unwrap();
+        assert_eq!(&options[n + m..n + m + len as usize], b"/");
+        options = &options[n + m + len as usize..];
+
+        let (kind, n) = varint::get(options).unwrap();
+        assert_eq!(kind, OPTION_AUTHORITY - OPTION_PATH);
+        let (len, m) = varint::get(&options[n..]).unwrap();
+        assert_eq!(
+            &options[n + m..n + m + len as usize],
+            b"192.0.2.1:14434"
+        );
+    }
+
+    #[test]
+    fn subscribe_fields() {
+        let bytes = encode_subscribe(0, &[b"moqumoqu"], b"text");
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE);
+
+        let payload = message.payload;
+        let (request_id, a) = varint::get(payload).unwrap();
+        assert_eq!(request_id, 0);
+        let (field_count, b) = varint::get(&payload[a..]).unwrap();
+        assert_eq!(field_count, 1);
+        let (field_len, c) = varint::get(&payload[a + b..]).unwrap();
+        let name = &payload[a + b + c..a + b + c + field_len as usize];
+        assert_eq!(name, b"moqumoqu");
+    }
+}
