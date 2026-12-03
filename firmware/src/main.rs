@@ -141,7 +141,7 @@ fn main() {
 
     let text_style = MonoTextStyle::new(&FONT_10X20, Rgb565::WHITE);
 
-    Text::new("Hello, moqumoqu!", Point::new(20, 40), text_style)
+    Text::new("Waiting for MOQT text...", Point::new(10, 40), text_style)
         .draw(&mut display)
         .expect("Failed to draw text");
 
@@ -149,7 +149,8 @@ fn main() {
         .expect("Failed to configure backlight");
     backlight.set_high().expect("Failed to enable backlight");
 
-    log::info!("Press button A (left)");
+    log::info!("Waiting for MOQT text");
+    let mut shown = String::new();
     loop {
         let pressed = button.is_low();
         if pressed != was_pressed {
@@ -159,14 +160,39 @@ fn main() {
                 was_pressed = pressed;
                 if pressed {
                     log::info!("Button A pressed");
-                    display.clear(Rgb565::RED)
-                        .expect("Failed to clear display");
-                    Text::new("Button A pressed", Point::new(20, 40), text_style)
-                        .draw(&mut display)
-                        .expect("Failed to draw text");
                 }
             }
         }
-        FreeRtos::delay_ms(10);
+
+        let latest = moq_client::LAST_MESSAGE
+            .lock()
+            .map(|message| message.clone())
+            .unwrap_or_default();
+        if !latest.is_empty() && latest != shown {
+            draw_message(&mut display, &latest, text_style);
+            shown = latest;
+        }
+
+        FreeRtos::delay_ms(100);
+    }
+}
+
+/// Draws the latest message, wrapping at 30 characters and showing at most 9 lines.
+fn draw_message<D>(display: &mut D, message: &str, style: MonoTextStyle<'_, Rgb565>)
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    display.clear(Rgb565::BLUE).ok();
+    for (line_number, line) in message
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(30)
+        .take(9)
+        .enumerate()
+    {
+        let text: String = line.iter().collect();
+        Text::new(&text, Point::new(10, 30 + 20 * line_number as i32), style)
+            .draw(display)
+            .ok();
     }
 }
