@@ -1,0 +1,4 @@
+[workspace]
+members = ["moqumoqu", "text-publisher", "quic-probe"]
+exclude = ["firmware"]
+resolver = "2"
