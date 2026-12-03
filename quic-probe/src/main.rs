@@ -1,16 +1,13 @@
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let server_identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])
-        .expect("Failed to generate test certificate");
-
-    let server_cert = server_identity.cert.der().clone();
-    let private_key = server_identity
-        .signing_key
-        .serialize_der()
+    let server_cert = std::fs::read("target/quic-identity/server-cert.der")
+        .expect("Failed to read server certificate");
+    let private_key = std::fs::read("target/quic-identity/server-key.der")
+        .expect("Failed to read server key")
         .try_into()
-        .expect("Failed to parse private key");
+        .expect("Failed to parse server key");
 
-    let server_config = noq::ServerConfig::with_single_cert(vec![server_cert], private_key)
+    let server_config = noq::ServerConfig::with_single_cert(vec![server_cert.into()], private_key)
         .expect("Failed to configure QUIC server");
 
     let bind_addr = std::env::args()
@@ -20,12 +17,6 @@ async fn main() {
         .expect("Invalid bind address");
     let endpoint =
         noq::Endpoint::server(server_config, bind_addr).expect("Failed to open QUIC endpoint");
-
-    std::fs::write(
-        "target/quic_probe_cert.der",
-        server_identity.cert.der().as_ref(),
-    )
-    .expect("Failed to write test certificate");
 
     println!(
         "Listening on {}",
