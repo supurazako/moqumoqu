@@ -1,3 +1,6 @@
+mod quic_crypto_provider;
+mod quic_probe;
+
 use esp_idf_svc::hal::{
     delay::FreeRtos,
     gpio::{AnyInputPin, PinDriver, Pull},
@@ -82,6 +85,10 @@ fn main() {
     let ip_info = wifi.wifi().sta_netif().get_ip_info()
         .expect("Failed to read IP address");
     log::info!("Wi-Fi IP address: {}", ip_info.ip);
+
+    if let Err(error) = quic_probe::run() {
+        log::error!("QUIC probe failed: {error}");
+    }
 
     // Basic's A button has an external pull-up; pressing it drives GPIO39 low.
     let button = PinDriver::input(peripherals.pins.gpio39, Pull::Floating)

@@ -28,6 +28,15 @@ esp-idf-svc = { version = "0.53", features = ["critical-section", "embassy-time-
 embassy-time = { version = "0.5", features = ["generic-queue-8"] }
 mipidsi = "0.10.0"
 embedded-graphics = "0.8"
+noq = { version = "1.5.0", default-features = false, features = ["runtime-tokio", "rustls"] }
+tokio = { version = "1", features = ["rt", "net", "time"] }
+rustls-rustcrypto = { git = "https://github.com/n0-computer/rustls-rustcrypto.git", branch = "feature-flag-algorithms-v0.0.2", version = "0.0.2-alpha", default-features = false, features = ["std", "p256"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+aes = "0.8"
+aes-gcm = "0.10"
+getrandom = "0.4"
+hmac = "0.13"
+sha2 = { version = "0.11", default-features = false }
 
 [build-dependencies]
 embuild = "0.33.5"
