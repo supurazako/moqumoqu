@@ -6,7 +6,7 @@
 use std::{
     error::Error,
     net::UdpSocket,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -25,6 +25,8 @@ const REQUEST_ID: u64 = 0;
 
 /// Most recent text object, for the display to show.
 pub static LAST_MESSAGE: Mutex<String> = Mutex::new(String::new());
+/// Queue of texts waiting to be published once the connection is ready.
+static PUBLISH_QUEUE: OnceLock<tokio::sync::mpsc::UnboundedSender<String>> = OnceLock::new();
 
 pub fn run() -> Result<(), Box<dyn Error>> {
     synchronize_clock()?;
@@ -52,6 +54,13 @@ fn synchronize_clock() -> Result<(), Box<dyn Error>> {
 }
 
 async fn subscribe() -> Result<(), Box<dyn Error>> {
+    let (publish_tx, mut publish_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = PUBLISH_QUEUE.set(publish_tx);
+    tokio::spawn(async move {
+        while let Some(text) = publish_rx.recv().await {
+            log::info!("Publish queued: {text}");
+        }
+    });
     let server_addr: std::net::SocketAddr = env!("QUIC_SERVER_ADDR").parse()?;
     let provider = Arc::new(quic_crypto_provider::provider());
     let server_cert: &[u8] = include_bytes!(env!("QUIC_SERVER_CERT_PATH"));
@@ -229,5 +238,16 @@ impl noq::crypto::HmacKey for ResetKey {
         self.mac(data)
             .verify_slice(signature)
             .map_err(|_| noq::crypto::CryptoError)
+    }
+}
+
+/// Queues a text message to publish. Returns false until the client is connected.
+pub fn publish_text(text: &str) -> bool {
+    match PUBLISH_QUEUE.get() {
+        Some(sender) => sender.send(text.to_string()).is_ok(),
+        None => {
+            log::warn!("Not conncted yet; dropping: {text}");
+            false
+        }
     }
 }

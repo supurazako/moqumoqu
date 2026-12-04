@@ -145,6 +145,8 @@ fn main() {
         .draw(&mut display)
         .expect("Failed to draw text");
 
+    let mut last_auto_publish = std::time::Instant::now();
+
     let mut backlight = PinDriver::output(peripherals.pins.gpio32)
         .expect("Failed to configure backlight");
     backlight.set_high().expect("Failed to enable backlight");
@@ -160,6 +162,7 @@ fn main() {
                 was_pressed = pressed;
                 if pressed {
                     log::info!("Button A pressed");
+                    moq_client::publish_text("Button A pressed");
                 }
             }
         }
@@ -171,6 +174,11 @@ fn main() {
         if !latest.is_empty() && latest != shown {
             draw_message(&mut display, &latest, text_style);
             shown = latest;
+        }
+
+        if last_auto_publish.elapsed() >= std::time::Duration::from_secs(10) {
+            last_auto_publish = std::time::Instant::now();
+            moq_client::publish_text("auto test");
         }
 
         FreeRtos::delay_ms(100);
