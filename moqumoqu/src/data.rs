@@ -1,6 +1,6 @@
 //! Subgroup data streams: header and object framing.
 
-use crate::{DecodeResult, InvalidData, NeedMore, varint};
+use crate::{DecodeResult, NeedMore, varint};
 
 const PROPERTIES: u8 = 0x01;
 const SUBGROUP_ID_MODE_MASK: u8 = 0x06;
@@ -18,6 +18,7 @@ pub struct SubgroupHeader {
     pub subgroup_id: Option<u64>,
     pub publisher_priority: Option<u8>,
     pub has_properties: bool,
+    pub end_of_group: bool,
 }
 
 /// True when this data stream type carries a subgroup.
@@ -64,6 +65,7 @@ pub fn parse_subgroup_header(input: &[u8]) -> DecodeResult<(SubgroupHeader, usiz
             subgroup_id,
             publisher_priority,
             has_properties: kind & PROPERTIES != 0,
+            end_of_group: kind & END_OF_GROUP != 0,
         },
         offset,
     ))
@@ -99,10 +101,11 @@ pub fn encode_object(object_id_delta: u64, payload: &[u8]) -> Vec<u8> {
 }
 
 /// One decoded object. `payload` is `None` for objects carrying only a status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Object<'a> {
     pub object_id: u64,
     pub payload: Option<&'a [u8]>,
+    pub properties: Vec<crate::params::Entry>,
 }
 
 /// Decodes one object from the start of `input`.
@@ -120,12 +123,14 @@ pub fn parse_object<'a>(
     };
     let mut offset = a;
 
+    let mut properties = Vec::new();
     if has_properties {
         let (len, n) = varint::get(&input[offset..])?;
         let len = len as usize;
         if input.len() < offset + n + len {
             return Err(NeedMore);
         }
+        properties = crate::params::parse_properties(&input[offset + n..offset + n + len])?;
         offset += n + len;
     }
 
@@ -140,6 +145,7 @@ pub fn parse_object<'a>(
             Object {
                 object_id,
                 payload: None,
+                properties,
             },
             offset,
         ));
@@ -150,11 +156,11 @@ pub fn parse_object<'a>(
     }
     let payload = &input[offset..offset + payload_len];
     offset += payload_len;
-    let _ = InvalidData; // kept for future protocol violations
     Ok((
         Object {
             object_id,
             payload: Some(payload),
+            properties,
         },
         offset,
     ))
@@ -180,6 +186,7 @@ mod tests {
         assert_eq!(header.subgroup_id, Some(2));
         assert_eq!(header.publisher_priority, Some(128));
         assert!(header.has_properties);
+        assert!(header.end_of_group);
 
         // Subgroup id = first object id, default priority omitted: no id or priority field.
         let mut stream = Vec::new();
@@ -190,6 +197,7 @@ mod tests {
         assert_eq!(consumed, stream.len());
         assert_eq!(header.subgroup_id, None);
         assert_eq!(header.publisher_priority, None);
+        assert!(!header.end_of_group);
     }
 
     #[test]
@@ -197,7 +205,7 @@ mod tests {
         let mut bytes = Vec::new();
         varint::put(&mut bytes, 0); // object id delta
         varint::put(&mut bytes, 2); // properties length
-        bytes.extend_from_slice(&[0xAA, 0xBB]);
+        bytes.extend_from_slice(&[0x02, 0x07]); // type 2 (varint), value 7
         varint::put(&mut bytes, 3); // payload length
         bytes.extend_from_slice(b"abc");
 
@@ -205,6 +213,8 @@ mod tests {
         assert_eq!(consumed, bytes.len());
         assert_eq!(object.object_id, 0);
         assert_eq!(object.payload, Some(&b"abc"[..]));
+        assert_eq!(object.properties.len(), 1);
+        assert_eq!(object.properties[0].value, crate::params::Value::VarInt(7));
     }
 
     #[test]
