@@ -5,6 +5,7 @@
 
 pub mod control;
 pub mod data;
+pub mod params;
 pub mod varint;
 
 /// The MOQT version string used for ALPN.

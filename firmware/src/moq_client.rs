@@ -144,8 +144,13 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
     let response = read_message(&mut request_recv).await?;
     match response.kind {
         moqumoqu::control::SUBSCRIBE_OK => {
-            let alias = moqumoqu::control::parse_subscribe_ok(&response.payload)?;
-            log::info!("Subscribed to moqt://{authority} (track alias {alias})");
+            let ok = moqumoqu::control::parse_subscribe_ok_full(&response.payload)?;
+            log::info!(
+                "Subscribed to moqt://{authority} (track alias {}, {} parameters, {} properties)",
+                ok.track_alias,
+                ok.parameters.len(),
+                ok.properties.len()
+            );
         }
         moqumoqu::control::REQUEST_ERROR => {
             let error = moqumoqu::control::parse_request_error(&response.payload)?;

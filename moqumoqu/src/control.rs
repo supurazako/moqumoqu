@@ -134,10 +134,31 @@ pub fn parse_message(input: &[u8]) -> DecodeResult<Message<'_>> {
     })
 }
 
-/// SUBSCRIBE_OK carries a Track Alias; the rest is parameters and properties we skip.
+/// SUBSCRIBE_OK: track alias, parameters, then track properties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubscribeOk {
+    pub track_alias: u64,
+    pub parameters: Vec<crate::params::Entry>,
+    pub properties: Vec<crate::params::Entry>,
+}
+
+/// Reads only the Track Alias, for callers that do not need the rest.
 pub fn parse_subscribe_ok(payload: &[u8]) -> DecodeResult<u64> {
     let (track_alias, _) = varint::get(payload)?;
     Ok(track_alias)
+}
+
+/// Decodes the full SUBSCRIBE_OK body.
+pub fn parse_subscribe_ok_full(payload: &[u8]) -> DecodeResult<SubscribeOk> {
+    let (track_alias, a) = varint::get(payload)?;
+    let (param_count, b) = varint::get(&payload[a..])?;
+    let (parameters, used) = crate::params::parse_parameters(&payload[a + b..], param_count)?;
+    let properties = crate::params::parse_properties(&payload[a + b + used..])?;
+    Ok(SubscribeOk {
+        track_alias,
+        parameters,
+        properties,
+    })
 }
 
 /// REQUEST_ERROR fields, for logging.
@@ -229,6 +250,29 @@ mod tests {
     fn truncated_message_needs_more() {
         let bytes = encode_setup(b"/", b"host:1");
         assert_eq!(parse_message(&bytes[..4]), Err(NeedMore));
+    }
+
+    #[test]
+    fn subscribe_ok_body() {
+        let mut payload = Vec::new();
+        varint::put(&mut payload, 5); // track alias
+        varint::put(&mut payload, 1); // one parameter
+        varint::put(&mut payload, 0x09); // LARGEST_OBJECT
+        varint::put(&mut payload, 10);
+        varint::put(&mut payload, 3);
+        // One track property: type 0x02 (even, varint), value 7.
+        varint::put(&mut payload, 0x02);
+        varint::put(&mut payload, 7);
+
+        let ok = parse_subscribe_ok_full(&payload).unwrap();
+        assert_eq!(ok.track_alias, 5);
+        assert_eq!(ok.parameters.len(), 1);
+        assert_eq!(
+            ok.parameters[0].value,
+            crate::params::Value::Location { group: 10, object: 3 }
+        );
+        assert_eq!(ok.properties.len(), 1);
+        assert_eq!(ok.properties[0].value, crate::params::Value::VarInt(7));
     }
 
     #[test]

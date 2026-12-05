@@ -212,8 +212,13 @@ async fn subscribe(
     let response = read_message(&mut recv).await?;
     match response.kind {
         moqumoqu::control::SUBSCRIBE_OK => {
-            let alias = moqumoqu::control::parse_subscribe_ok(&response.payload)?;
-            eprintln!("Subscribed {namespace}/{track} (track alias {alias})");
+            let ok = moqumoqu::control::parse_subscribe_ok_full(&response.payload)?;
+            eprintln!(
+                "Subscribed {namespace}/{track} (track alias {}, {} parameters, {} properties)",
+                ok.track_alias,
+                ok.parameters.len(),
+                ok.properties.len()
+            );
         }
         moqumoqu::control::REQUEST_ERROR => {
             let error = moqumoqu::control::parse_request_error(&response.payload)?;
