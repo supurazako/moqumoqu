@@ -4,6 +4,7 @@
 
 use crate::{DecodeResult, NeedMore, varint};
 
+pub const GOAWAY: u64 = 0x10;
 pub const SETUP: u64 = 0x2F00;
 pub const SUBSCRIBE: u64 = 0x03;
 pub const SUBSCRIBE_OK: u64 = 0x04;
@@ -161,6 +162,31 @@ pub fn parse_subscribe_ok_full(payload: &[u8]) -> DecodeResult<SubscribeOk> {
     })
 }
 
+/// GOAWAY: an optional new session URI and the sender's drain timeout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoAway {
+    pub new_session_uri: Option<String>,
+    pub timeout: u64,
+}
+
+pub fn parse_goaway(payload: &[u8]) -> DecodeResult<GoAway> {
+    let (uri_len, a) = varint::get(payload)?;
+    let uri_len = uri_len as usize;
+    if payload.len() < a + uri_len {
+        return Err(NeedMore);
+    }
+    let new_session_uri = if uri_len == 0 {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&payload[a..a + uri_len]).into_owned())
+    };
+    let (timeout, _) = varint::get(&payload[a + uri_len..])?;
+    Ok(GoAway {
+        new_session_uri,
+        timeout,
+    })
+}
+
 /// REQUEST_ERROR fields, for logging.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestError {
@@ -273,6 +299,24 @@ mod tests {
         );
         assert_eq!(ok.properties.len(), 1);
         assert_eq!(ok.properties[0].value, crate::params::Value::VarInt(7));
+    }
+
+    #[test]
+    fn goaway_fields() {
+        let mut payload = Vec::new();
+        varint::put(&mut payload, 8);
+        payload.extend_from_slice(b"moqt://x");
+        varint::put(&mut payload, 500);
+        let goaway = parse_goaway(&payload).unwrap();
+        assert_eq!(goaway.new_session_uri.as_deref(), Some("moqt://x"));
+        assert_eq!(goaway.timeout, 500);
+
+        let mut payload = Vec::new();
+        varint::put(&mut payload, 0);
+        varint::put(&mut payload, 0);
+        let goaway = parse_goaway(&payload).unwrap();
+        assert_eq!(goaway.new_session_uri, None);
+        assert_eq!(goaway.timeout, 0);
     }
 
     #[test]

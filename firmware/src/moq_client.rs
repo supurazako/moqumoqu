@@ -102,6 +102,7 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
     let mut server_control = connection.accept_uni().await?;
     let server_setup = read_message(&mut server_control).await?;
     log::info!("SETUP exchange complete (kind {:#x})", server_setup.kind);
+    tokio::spawn(watch_control(server_control));
 
     // Publish the text track first, so the relay has a publisher for it and
     // our own SUBSCRIBE below can be accepted.
@@ -167,12 +168,58 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
     let _request_streams = (request_send, request_recv);
 
     loop {
-        let stream = connection.accept_uni().await?;
+        let stream = match connection.accept_uni().await {
+            Ok(stream) => stream,
+            Err(error) => {
+                log::warn!("Relay session ended: {error}");
+                return Ok(());
+            }
+        };
         tokio::spawn(async move {
             if let Err(error) = read_data_stream(stream).await {
                 log::warn!("data stream ended: {error}");
             }
         });
+    }
+}
+
+/// Reads the relay's control stream for the session's lifetime.
+async fn watch_control(mut recv: noq::RecvStream) {
+    let mut buffer = Vec::new();
+    loop {
+        let mut chunk = [0u8; 512];
+        match recv.read(&mut chunk).await {
+            Ok(Some(n)) if n > 0 => buffer.extend_from_slice(&chunk[..n]),
+            _ => {
+                log::info!("Relay control stream closed");
+                return;
+            }
+        }
+
+        while let Ok(message) = moqumoqu::control::parse_message(&buffer) {
+            match message.kind {
+                moqumoqu::control::GOAWAY => match moqumoqu::control::parse_goaway(message.payload) {
+                    Ok(goaway) => log::warn!(
+                        "GOAWAY: timeout {} ms, new session {:?}",
+                        goaway.timeout,
+                        goaway.new_session_uri
+                    ),
+                    Err(_) => log::warn!("Malformed GOAWAY"),
+                },
+                moqumoqu::control::REQUEST_ERROR => {
+                    if let Ok(error) = moqumoqu::control::parse_request_error(message.payload) {
+                        log::warn!(
+                            "REQUEST_ERROR code {:#x}: {}",
+                            error.code,
+                            error.reason
+                        );
+                    }
+                }
+                kind => log::info!("Control message: {kind:#x}"),
+            }
+            let consumed = message.consumed;
+            buffer.drain(..consumed);
+        }
     }
 }
 
