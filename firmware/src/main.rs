@@ -145,7 +145,6 @@ fn main() {
         .draw(&mut display)
         .expect("Failed to draw text");
 
-    let mut last_auto_publish = std::time::Instant::now();
 
     let mut backlight = PinDriver::output(peripherals.pins.gpio32)
         .expect("Failed to configure backlight");
@@ -176,10 +175,6 @@ fn main() {
             shown = latest;
         }
 
-        if last_auto_publish.elapsed() >= std::time::Duration::from_secs(10) {
-            last_auto_publish = std::time::Instant::now();
-            moq_client::publish_text("auto test");
-        }
 
         FreeRtos::delay_ms(100);
     }

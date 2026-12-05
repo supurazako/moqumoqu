@@ -1,7 +1,7 @@
-//! Minimal MOQT subscriber for M5Stack Basic.
+//! Minimal MOQT client for M5Stack Basic.
 //!
-//! Connects to the relay over raw QUIC with ALPN `moqt-22`, sends SETUP and
-//! SUBSCRIBE, then logs each received text object.
+//! Connects to the relay over raw QUIC with ALPN `moqt-22`, publishes the text
+//! track, subscribes to it, and shows the latest received object.
 
 use std::{
     error::Error,
@@ -54,13 +54,8 @@ fn synchronize_clock() -> Result<(), Box<dyn Error>> {
 }
 
 async fn subscribe() -> Result<(), Box<dyn Error>> {
-    let (publish_tx, mut publish_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (publish_tx, publish_rx) = tokio::sync::mpsc::unbounded_channel();
     let _ = PUBLISH_QUEUE.set(publish_tx);
-    tokio::spawn(async move {
-        while let Some(text) = publish_rx.recv().await {
-            log::info!("Publish queued: {text}");
-        }
-    });
     let server_addr: std::net::SocketAddr = env!("QUIC_SERVER_ADDR").parse()?;
     let provider = Arc::new(quic_crypto_provider::provider());
     let server_cert: &[u8] = include_bytes!(env!("QUIC_SERVER_CERT_PATH"));
@@ -108,6 +103,38 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
     let server_setup = read_message(&mut server_control).await?;
     log::info!("SETUP exchange complete (kind {:#x})", server_setup.kind);
 
+    // Publish the text track first, so the relay has a publisher for it and
+    // our own SUBSCRIBE below can be accepted.
+    let (mut publish_send, mut publish_recv) = connection.open_bi().await?;
+    publish_send
+        .write_all(&moqumoqu::control::encode_publish(
+            1,
+            &[NAMESPACE],
+            TRACK,
+            1,
+        ))
+        .await?;
+    let publish_response = read_message(&mut publish_recv).await?;
+    if publish_response.kind != moqumoqu::control::REQUEST_OK {
+        return Err(format!("PUBLISH rejected: kind {:#x}", publish_response.kind).into());
+    }
+    log::info!("Publishing moqt://{authority}");
+
+    // Keep the PUBLISH request stream open while we publish.
+    let _publish_streams = (publish_send, publish_recv);
+    let serve_connection = connection.clone();
+    tokio::spawn(async move {
+        if let Err(error) = serve_requests(serve_connection).await {
+            log::warn!("serve_requests ended: {error}");
+        }
+    });
+    let publish_connection = connection.clone();
+    tokio::spawn(async move {
+        if let Err(error) = publish_text_objects(publish_connection, publish_rx).await {
+            log::warn!("publish_text_objects ended: {error}");
+        }
+    });
+
     let (mut request_send, mut request_recv) = connection.open_bi().await?;
     request_send
         .write_all(&moqumoqu::control::encode_subscribe(
@@ -142,6 +169,54 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
             }
         });
     }
+}
+
+/// Answers the relay's upstream SUBSCRIBE with REQUEST_OK and keeps the
+/// request stream open so published objects keep flowing.
+async fn serve_requests(connection: noq::Connection) -> Result<(), Box<dyn Error>> {
+    loop {
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        tokio::spawn(async move {
+            let Ok(message) = read_message(&mut recv).await else {
+                return;
+            };
+            if message.kind == moqumoqu::control::SUBSCRIBE {
+                let _ = send
+                    .write_all(&moqumoqu::control::encode_request_ok())
+                    .await;
+                log::info!("Accepted a subscription from the relay");
+                let mut buffer = [0u8; 64];
+                while let Ok(Some(n)) = recv.read(&mut buffer).await {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Publishes one subgroup stream per queued text message.
+async fn publish_text_objects(
+    connection: noq::Connection,
+    mut queue: tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<(), Box<dyn Error>> {
+    const TRACK_ALIAS: u64 = 1;
+    let mut group_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+
+    while let Some(text) = queue.recv().await {
+        let mut stream = connection.open_uni().await?;
+        let mut bytes = moqumoqu::data::encode_subgroup_header(TRACK_ALIAS, group_id, 128, true);
+        bytes.extend_from_slice(&moqumoqu::data::encode_object(0, text.as_bytes()));
+        stream.write_all(&bytes).await?;
+        stream.finish()?;
+        log::info!("Published text: {text}");
+        group_id += 1;
+    }
+    Ok(())
 }
 
 async fn read_message(
