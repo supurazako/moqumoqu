@@ -192,6 +192,60 @@ mod tests {
     }
 
     #[test]
+    fn setup_golden_bytes() {
+        let bytes = encode_setup(b"/", b"host:1");
+        assert_eq!(
+            bytes,
+            [
+                0xAF, 0x00, // message type 0x2F00
+                0x00, 0x0B, // payload length 11
+                0x01, 0x01, b'/', // PATH
+                0x04, 0x06, b'h', b'o', b's', b't', b':', b'1', // AUTHORITY
+            ]
+        );
+    }
+
+    #[test]
+    fn subscribe_golden_bytes() {
+        let bytes = encode_subscribe(0, &[b"moqumoqu"], b"text");
+        assert_eq!(
+            bytes,
+            [
+                0x03, // message type
+                0x00, 0x19, // payload length 25
+                0x00, // request id
+                0x01, 0x08, b'm', b'o', b'q', b'u', b'm', b'o', b'q', b'u', // namespace
+                0x04, b't', b'e', b'x', b't', // track name
+                0x04, // four parameters
+                0x10, 0x01, // FORWARD
+                0x10, 0x80, // SUBSCRIBER_PRIORITY
+                0x01, 0x05, // LOCATION_FILTER NextObject
+                0x01, 0x01, // GROUP_ORDER Ascending
+            ]
+        );
+    }
+
+    #[test]
+    fn truncated_message_needs_more() {
+        let bytes = encode_setup(b"/", b"host:1");
+        assert_eq!(parse_message(&bytes[..4]), Err(NeedMore));
+    }
+
+    #[test]
+    fn request_error_fields() {
+        let mut payload = Vec::new();
+        varint::put(&mut payload, 0x10);
+        varint::put(&mut payload, 0);
+        payload.push(3);
+        payload.extend_from_slice(b"bad");
+
+        let error = parse_request_error(&payload).unwrap();
+        assert_eq!(error.code, 0x10);
+        assert_eq!(error.retry_interval, 0);
+        assert_eq!(error.reason, "bad");
+    }
+
+    #[test]
     fn subscribe_fields() {
         let bytes = encode_subscribe(0, &[b"moqumoqu"], b"text");
         let message = parse_message(&bytes).unwrap();

@@ -165,6 +165,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn header_variants() {
+        // Explicit subgroup id, properties, end of group, first object, priority present.
+        let mut stream = Vec::new();
+        varint::put(&mut stream, 0x5D);
+        varint::put(&mut stream, 9);
+        varint::put(&mut stream, 4);
+        varint::put(&mut stream, 2);
+        stream.push(128);
+        let (header, consumed) = parse_subgroup_header(&stream).unwrap();
+        assert_eq!(consumed, stream.len());
+        assert_eq!(header.track_alias, 9);
+        assert_eq!(header.group_id, 4);
+        assert_eq!(header.subgroup_id, Some(2));
+        assert_eq!(header.publisher_priority, Some(128));
+        assert!(header.has_properties);
+
+        // Subgroup id = first object id, default priority omitted: no id or priority field.
+        let mut stream = Vec::new();
+        varint::put(&mut stream, 0x32);
+        varint::put(&mut stream, 1);
+        varint::put(&mut stream, 5);
+        let (header, consumed) = parse_subgroup_header(&stream).unwrap();
+        assert_eq!(consumed, stream.len());
+        assert_eq!(header.subgroup_id, None);
+        assert_eq!(header.publisher_priority, None);
+    }
+
+    #[test]
+    fn object_with_properties() {
+        let mut bytes = Vec::new();
+        varint::put(&mut bytes, 0); // object id delta
+        varint::put(&mut bytes, 2); // properties length
+        bytes.extend_from_slice(&[0xAA, 0xBB]);
+        varint::put(&mut bytes, 3); // payload length
+        bytes.extend_from_slice(b"abc");
+
+        let (object, consumed) = parse_object(&bytes, None, true).unwrap();
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(object.object_id, 0);
+        assert_eq!(object.payload, Some(&b"abc"[..]));
+    }
+
+    #[test]
+    fn status_only_object() {
+        let mut bytes = Vec::new();
+        varint::put(&mut bytes, 4); // object id (first object, absolute)
+        varint::put(&mut bytes, 0); // payload length 0 means a status follows
+        varint::put(&mut bytes, 3); // status code
+        let (object, consumed) = parse_object(&bytes, None, false).unwrap();
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(object.object_id, 4);
+        assert_eq!(object.payload, None);
+    }
+
+    #[test]
+    fn object_id_deltas() {
+        let first_bytes = encode_object(0, b"a");
+        let (first, first_len) = parse_object(&first_bytes, None, false).unwrap();
+        assert_eq!(first.object_id, 0);
+        let rest = encode_object(2, b"b");
+        let (second, second_len) = parse_object(&rest, Some(0), false).unwrap();
+        assert_eq!(second.object_id, 3);
+        assert_eq!(second.payload, Some(&b"b"[..]));
+        assert_eq!(first_len + second_len, 6);
+    }
+
+    #[test]
+    fn partial_object_needs_more() {
+        let bytes = encode_object(0, b"hello");
+        assert_eq!(parse_object(&bytes[..3], None, false), Err(NeedMore));
+    }
+
+    #[test]
     fn header_and_object_roundtrip() {
         let mut stream = encode_subgroup_header(7, 42, 128, true);
         let header_len = stream.len();

@@ -116,6 +116,49 @@ mod tests {
     }
 
     #[test]
+    fn length_boundaries() {
+        for len in 1..=8usize {
+            let min = if len == 1 { 0 } else { 1u64 << (7 * (len - 1)) };
+            let max = (1u64 << (7 * len)) - 1;
+            for value in [min, max] {
+                let mut buf = Vec::new();
+                put(&mut buf, value);
+                assert_eq!(buf.len(), len, "value {value}");
+                assert_eq!(
+                    buf[0].leading_ones() as usize,
+                    len - 1,
+                    "value {value}: prefix"
+                );
+                assert_eq!(get(&buf), Ok((value, len)), "value {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn nine_byte_form() {
+        for value in [1u64 << 56, (1u64 << 63) + 12345, u64::MAX] {
+            let mut buf = Vec::new();
+            put(&mut buf, value);
+            assert_eq!(buf.len(), 9);
+            assert_eq!(buf[0], 0xFF);
+            assert_eq!(get(&buf), Ok((value, 9)));
+        }
+    }
+
+    #[test]
+    fn truncated_encodings_need_more() {
+        for len in 1..=8usize {
+            let mut buf = Vec::new();
+            put(&mut buf, (1u64 << (7 * (len - 1))).max(1));
+            let truncated = &buf[..buf.len() - 1];
+            assert_eq!(get(truncated), Err(crate::NeedMore), "len {len}");
+        }
+        let mut buf = Vec::new();
+        put(&mut buf, u64::MAX);
+        assert_eq!(get(&buf[..8]), Err(crate::NeedMore));
+    }
+
+    #[test]
     fn needs_more() {
         assert_eq!(get(&[]), Err(crate::NeedMore));
         assert_eq!(get(&[0x80]), Err(crate::NeedMore));
