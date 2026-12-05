@@ -20,6 +20,9 @@ struct ControlMessage {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
+    // The demo uses a self-signed certificate, so post-quantum key exchange is
+    // not needed; ring is enough for the test client.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut args = std::env::args().skip(1);
     let command = args.next().ok_or("missing command: publish or subscribe")?;
@@ -57,7 +60,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let _ = control_send;
     let _ = control_recv;
     drop(connection);
-    endpoint.wait_idle().await;
+    if result.is_ok() {
+        endpoint.wait_idle().await;
+    }
     result
 }
 
@@ -104,7 +109,7 @@ async fn read_message(recv: &mut RecvStream) -> Result<ControlMessage, Box<dyn E
             });
         }
         let mut chunk = [0u8; 512];
-        match tokio::time::timeout(Duration::from_secs(5), recv.read(&mut chunk)).await {
+        match tokio::time::timeout(Duration::from_secs(60), recv.read(&mut chunk)).await {
             Ok(Ok(Some(n))) if n > 0 => buffer.extend_from_slice(&chunk[..n]),
             Ok(Ok(_)) => return Err("request stream closed".into()),
             Ok(Err(e)) => return Err(e.into()),
