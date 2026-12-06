@@ -10,11 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use esp_idf_svc::{
-    hal::delay::FreeRtos,
-    io::vfs::MountedEventfs,
-    sntp::{EspSntp, SyncStatus},
+use rustls::{
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+    DigitallySignedStruct, SignatureScheme,
 };
+
+use esp_idf_svc::io::vfs::MountedEventfs;
 use hmac::{KeyInit as _, Mac as _};
 
 use crate::quic_crypto_provider;
@@ -29,8 +31,6 @@ pub static LAST_MESSAGE: Mutex<String> = Mutex::new(String::new());
 static PUBLISH_QUEUE: OnceLock<tokio::sync::mpsc::UnboundedSender<String>> = OnceLock::new();
 
 pub fn run() -> Result<(), Box<dyn Error>> {
-    synchronize_clock()?;
-
     let _eventfs = MountedEventfs::mount(1)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -39,19 +39,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     runtime.block_on(subscribe())
 }
 
-fn synchronize_clock() -> Result<(), Box<dyn Error>> {
-    let sntp = EspSntp::new_default()?;
-    let start = Instant::now();
-    log::info!("Synchronizing clock for TLS certificate verification");
-    while sntp.get_sync_status() != SyncStatus::Completed {
-        if start.elapsed() >= Duration::from_secs(15) {
-            return Err("timed out waiting for SNTP clock synchronization".into());
-        }
-        FreeRtos::delay_ms(100);
-    }
-    log::info!("Clock synchronized");
-    Ok(())
-}
 
 async fn subscribe() -> Result<(), Box<dyn Error>> {
     let (publish_tx, publish_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -59,11 +46,13 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
     let server_addr: std::net::SocketAddr = env!("QUIC_SERVER_ADDR").parse()?;
     let provider = Arc::new(quic_crypto_provider::provider());
     let server_cert: &[u8] = include_bytes!(env!("QUIC_SERVER_CERT_PATH"));
-    let mut trusted_certs = rustls::RootCertStore::empty();
-    trusted_certs.add(server_cert.into())?;
-    let mut tls_config = rustls::ClientConfig::builder_with_provider(provider)
+    let mut tls_config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
-        .with_root_certificates(trusted_certs)
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PinnedCert {
+            cert: server_cert.to_vec(),
+            provider,
+        }))
         .with_no_client_auth();
     tls_config.alpn_protocols = vec![moqumoqu::ALPN.to_vec()];
     let quic_config = noq::crypto::rustls::QuicClientConfig::try_from(tls_config)?;
@@ -298,15 +287,20 @@ async fn bench_publish(
         );
         for index in 0..count {
             let start = Instant::now();
-            // Build header and payload in one buffer to keep peak memory near `size`.
-            let mut bytes = moqumoqu::data::encode_subgroup_header(1, group_id, 128, true);
-            moqumoqu::varint::put(&mut bytes, 0); // object id delta
-            moqumoqu::varint::put(&mut bytes, size as u64);
-            let payload_start = bytes.len();
-            bytes.resize(payload_start + size, b'x');
+            // Stream the payload instead of buffering the whole object.
+            let mut header = moqumoqu::data::encode_subgroup_header(1, group_id, 128, true);
+            moqumoqu::varint::put(&mut header, 0); // object id delta
+            moqumoqu::varint::put(&mut header, size as u64);
 
             let mut stream = connection.open_uni().await?;
-            stream.write_all(&bytes).await?;
+            stream.write_all(&header).await?;
+            let chunk = [b'x'; 512];
+            let mut remaining = size;
+            while remaining > 0 {
+                let n = remaining.min(chunk.len());
+                stream.write_all(&chunk[..n]).await?;
+                remaining -= n;
+            }
             stream.finish()?;
             log::info!(
                 "bench {index}: {size} bytes in {} ms, free heap {}",
@@ -454,5 +448,67 @@ pub fn publish_text(text: &str) -> bool {
             log::warn!("Not conncted yet; dropping: {text}");
             false
         }
+    }
+}
+
+/// Accepts only the pinned relay certificate. Time validity is not checked, so
+/// the device does not need a synchronized clock; the exact certificate match
+/// still prevents another server from impersonating the relay.
+#[derive(Debug)]
+struct PinnedCert {
+    cert: Vec<u8>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl ServerCertVerifier for PinnedCert {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if end_entity.as_ref() == self.cert.as_slice() {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
