@@ -234,7 +234,7 @@ async fn serve_requests(connection: noq::Connection) -> Result<(), Box<dyn Error
             };
             if message.kind == moqumoqu::control::SUBSCRIBE {
                 let _ = send
-                    .write_all(&moqumoqu::control::encode_request_ok())
+                    .write_all(&moqumoqu::control::encode_subscribe_ok(1))
                     .await;
                 log::info!("Accepted a subscription from the relay");
                 let mut buffer = [0u8; 64];

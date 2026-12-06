@@ -5,6 +5,7 @@
 use crate::{DecodeResult, NeedMore, varint};
 
 pub const GOAWAY: u64 = 0x10;
+pub const PUBLISH_NAMESPACE: u64 = 0x06;
 pub const SETUP: u64 = 0x2F00;
 pub const SUBSCRIBE: u64 = 0x03;
 pub const SUBSCRIBE_OK: u64 = 0x04;
@@ -114,6 +115,45 @@ pub fn encode_subscribe_with_rendezvous_timeout(
     let mut out = Vec::new();
     put_message(&mut out, SUBSCRIBE, &payload);
     out
+}
+
+/// PUBLISH_NAMESPACE: the publisher asks the relay to advertise a namespace.
+pub fn encode_publish_namespace(request_id: u64, namespace: &[&[u8]]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, namespace);
+    varint::put(&mut payload, 0); // no parameters
+
+    let mut out = Vec::new();
+    put_message(&mut out, PUBLISH_NAMESPACE, &payload);
+    out
+}
+
+/// SUBSCRIBE_OK with a track alias, no parameters, and no properties.
+pub fn encode_subscribe_ok(track_alias: u64) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, track_alias);
+    varint::put(&mut payload, 0); // no parameters
+    let mut out = Vec::new();
+    put_message(&mut out, SUBSCRIBE_OK, &payload);
+    out
+}
+
+/// REQUEST_OK, used as the response to PUBLISH_NAMESPACE and PUBLISH.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestOk {
+    pub parameters: Vec<crate::params::Entry>,
+    pub properties: Vec<crate::params::Entry>,
+}
+
+pub fn parse_request_ok(payload: &[u8]) -> DecodeResult<RequestOk> {
+    let (param_count, a) = varint::get(payload)?;
+    let (parameters, used) = crate::params::parse_parameters(&payload[a..], param_count)?;
+    let properties = crate::params::parse_properties(&payload[a + used..])?;
+    Ok(RequestOk {
+        parameters,
+        properties,
+    })
 }
 
 /// REQUEST_OK with no parameters and no track properties.
@@ -330,6 +370,40 @@ mod tests {
         assert_eq!(kind, 0x04);
         let (timeout, _) = varint::get(&payload[offset + n..]).unwrap();
         assert_eq!(timeout, 500);
+    }
+
+    #[test]
+    fn publish_namespace_and_request_ok() {
+        let bytes = encode_publish_namespace(3, &[b"moq-test", b"interop"]);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, PUBLISH_NAMESPACE);
+
+        let payload = message.payload;
+        let (request_id, a) = varint::get(payload).unwrap();
+        assert_eq!(request_id, 3);
+        let (fields, b) = varint::get(&payload[a..]).unwrap();
+        assert_eq!(fields, 2);
+        let mut offset = a + b;
+        let names: [&[u8]; 2] = [b"moq-test", b"interop"];
+        for expected in names {
+            let (len, n) = varint::get(&payload[offset..]).unwrap();
+            offset += n;
+            assert_eq!(&payload[offset..offset + len as usize], expected);
+            offset += len as usize;
+        }
+        assert_eq!(payload[offset], 0);
+
+        let ok = parse_request_ok(&[0x00]).unwrap();
+        assert!(ok.parameters.is_empty());
+        assert!(ok.properties.is_empty());
+    }
+
+    #[test]
+    fn subscribe_ok_body_encoding() {
+        let bytes = encode_subscribe_ok(7);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE_OK);
+        assert_eq!(parse_subscribe_ok_full(message.payload).unwrap().track_alias, 7);
     }
 
     #[test]
