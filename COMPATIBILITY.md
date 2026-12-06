@@ -18,7 +18,8 @@ no = not implemented.
 | TRACK_STATUS | yes | yes (empty-parameter request) | no |
 | SUBSCRIBE_NAMESPACE | yes | no | no |
 | SUBSCRIBE_TRACKS | yes | no | no |
-| FETCH / FETCH_OK / FETCH_CANCEL | yes | no | no |
+| FETCH / FETCH_OK | yes | yes (cached ranges) | yes (latest video group) |
+| FETCH_CANCEL | yes | no | no |
 | Subgroup streams | yes | yes | yes |
 | OBJECT_DATAGRAM | yes | yes | yes (video/bench) |
 | Publisher priority | yes | yes | yes |
@@ -29,7 +30,7 @@ no = not implemented.
 | Object properties | yes | partial (parse) | partial (parse) |
 | End of group | yes | yes | yes |
 | End of track | yes | no | no |
-| Fetch header / fetch objects | yes | no | no |
+| Fetch header / fetch objects | yes | yes (ascending) | yes (first object) |
 | QUIC datagram delivery | yes | yes | yes |
 | WebTransport | yes | no | no |
 
@@ -47,8 +48,10 @@ plane, not the media plane above.
    answers TRACK_STATUS, `track-status` queries the relay, and a priority
    update and PUBLISH_DONE are exercised end to end. The device logs
    PUBLISH_DONE; TRACK_STATUS and SUBSCRIBE_UPDATE on the device are next.
-3. **Cache join**: FETCH, FETCH_OK, FETCH_CANCEL, fetch headers and objects;
-   a host `fetch` command and an ESP32 "join the latest cached group" path.
+3. **Cache join** (done for cached ranges): FETCH, FETCH_OK, fetch headers and
+   objects; a host `fetch` command; and an ESP32 path that fetches the latest
+   cached video group before subscribing. FETCH_CANCEL, upstream fill, and
+   descending fetch order remain.
 4. **Discovery**: SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS.
 5. **Filters and properties**: absolute/range filters, end-of-track objects,
    prior-object-ID-gap properties.
@@ -66,3 +69,11 @@ mode, and keeps the crypto buffer at 4 KiB. That is enough for 1-bit video at
 5 fps (174-334 byte frames) but not for a 90 obj/s benchmark: the relay's
 datagrams arrive faster than the queue drains, so most are dropped. This is a
 deliberate trade for heap, not a protocol limitation.
+
+## FETCH range encoding
+
+The End Group in `AbsoluteStartGroupEnd` and `AbsoluteRange` is a **delta from
+the Start Group**, not an absolute group. `encode_fetch_group` therefore writes
+`0`, and `encode_fetch_range` writes `end_group - start_group`. Writing the
+absolute group makes the relay clamp the request to the Largest Object, which
+turns a one-group FETCH into an open-ended one.

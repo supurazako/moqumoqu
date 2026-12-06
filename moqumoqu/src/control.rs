@@ -15,6 +15,8 @@ pub const PUBLISH: u64 = 0x1D;
 pub const PUBLISH_DONE: u64 = 0x0B;
 pub const TRACK_STATUS: u64 = 0x0D;
 pub const REQUEST_UPDATE: u64 = 0x02;
+pub const FETCH: u64 = 0x16;
+pub const FETCH_OK: u64 = 0x18;
 
 // SETUP option types.
 const OPTION_PATH: u64 = 0x01;
@@ -433,6 +435,85 @@ pub fn parse_request_update(payload: &[u8]) -> DecodeResult<RequestUpdate> {
     })
 }
 
+/// FETCH a whole group with an AbsoluteStartGroupEnd filter (type 3).
+pub fn encode_fetch_group(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    group: u64,
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, namespace);
+    put_tuple_field(&mut payload, track);
+    varint::put(&mut payload, 1); // one parameter
+    varint::put(&mut payload, 0x21); // LOCATION_FILTER
+    varint::put(&mut payload, 3); // AbsoluteStartGroupEnd
+    varint::put(&mut payload, group); // start group
+    varint::put(&mut payload, 0); // start object
+    varint::put(&mut payload, 0); // end group delta from start
+
+    let mut out = Vec::new();
+    put_message(&mut out, FETCH, &payload);
+    out
+}
+
+/// FETCH an inclusive absolute range with an AbsoluteRange filter (type 4).
+pub fn encode_fetch_range(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    start_group: u64,
+    start_object: u64,
+    end_group: u64,
+    end_object: u64,
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, namespace);
+    put_tuple_field(&mut payload, track);
+    varint::put(&mut payload, 1);
+    varint::put(&mut payload, 0x21); // LOCATION_FILTER
+    varint::put(&mut payload, 4); // AbsoluteRange
+    varint::put(&mut payload, start_group);
+    varint::put(&mut payload, start_object);
+    varint::put(&mut payload, end_group.saturating_sub(start_group)); // delta
+    varint::put(&mut payload, end_object);
+
+    let mut out = Vec::new();
+    put_message(&mut out, FETCH, &payload);
+    out
+}
+
+/// FETCH_OK: end-of-track flag, the last covered Location, then parameters and
+/// track properties. Track properties are left unparsed for now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchOk {
+    pub end_of_track: bool,
+    pub end_group: u64,
+    pub end_object: u64,
+    pub parameters: Vec<crate::params::Entry>,
+}
+
+pub fn parse_fetch_ok(payload: &[u8]) -> DecodeResult<FetchOk> {
+    let end_of_track = *payload.first().ok_or(NeedMore)?;
+    if end_of_track > 1 {
+        return Err(NeedMore);
+    }
+    let (end_group, a) = varint::get(&payload[1..])?;
+    let (end_object, b) = varint::get(&payload[1 + a..])?;
+    let mut offset = 1 + a + b;
+    let (param_count, n) = varint::get(&payload[offset..])?;
+    offset += n;
+    let (parameters, _) = crate::params::parse_parameters(&payload[offset..], param_count)?;
+    Ok(FetchOk {
+        end_of_track: end_of_track == 1,
+        end_group,
+        end_object,
+        parameters,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,6 +766,29 @@ mod tests {
                 value: crate::params::Value::Uint8(0),
             }]
         );
+    }
+
+    #[test]
+    fn fetch_group_roundtrip() {
+        let bytes = encode_fetch_group(5, &[b"moqumoqu"], b"video", 99);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, FETCH);
+        let (request_id, _) = varint::get(message.payload).unwrap();
+        assert_eq!(request_id, 5);
+    }
+
+    #[test]
+    fn fetch_ok_roundtrip() {
+        let mut payload = Vec::new();
+        payload.push(0);
+        crate::varint::put(&mut payload, 7);
+        crate::varint::put(&mut payload, 8);
+        crate::varint::put(&mut payload, 0);
+        let ok = parse_fetch_ok(&payload).unwrap();
+        assert!(!ok.end_of_track);
+        assert_eq!(ok.end_group, 7);
+        assert_eq!(ok.end_object, 8);
+        assert!(ok.parameters.is_empty());
     }
 
 }

@@ -1,11 +1,12 @@
 //! Minimal MOQT (draft-22) message encoding and decoding.
 //!
 //! The wire format follows draft-ietf-moq-transport-22. Control messages,
-//! subgroup streams, and object datagrams are covered.
+//! subgroup streams, object datagrams, and FETCH streams are covered.
 
 pub mod control;
 pub mod data;
 pub mod datagram;
+pub mod fetch;
 pub mod params;
 pub mod varint;
 
