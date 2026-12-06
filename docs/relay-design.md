@@ -1,0 +1,303 @@
+# Local MOQT relay design
+
+Status: design only. No relay code yet.
+
+## Goal
+
+Replace the external MOQtail relay for the Bad Apple demo with an in-repo Rust
+relay, then extend the same crate toward full draft-22 relay conformance.
+
+The relay should reuse `moqumoqu` for message and data-stream codecs, use `noq`
+for QUIC, and speak the same `moqt-22` ALPN as the existing host tools and
+firmware.
+
+## Conformance warning
+
+Draft-22 Section 1.6 requires **relays to implement all MOQT messages**. The
+first milestones below are a demo relay, not a conformant relay. Do not label
+the crate "MOQT conformant relay" until the full-relay milestone is complete.
+Until then, the external MOQtail relay remains the reference for interop tests.
+
+## Scope
+
+### Demo relay (M1-M4)
+
+- Native QUIC server with a pinned certificate, run as `relay --bind ...`.
+- Multiple sessions, publishers and subscribers in one process.
+- SETUP exchange, GOAWAY drain.
+- PUBLISH_NAMESPACE, PUBLISH, PUBLISH_DONE.
+- SUBSCRIBE, SUBSCRIBE_OK, REQUEST_ERROR, REQUEST_UPDATE.
+- TRACK_STATUS.
+- FETCH and FETCH_OK served from a bounded cache.
+- Subgroup streams and object datagrams, including properties and priority.
+- A small per-track cache of recent groups.
+- Discovery: SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, NAMESPACE, PUBLISH_SKIPPED.
+- Location filters and Range Filters on subscriptions and fetches.
+- Fill fetch streams from the cache.
+- Authorization token framing and a per-session token cache.
+
+### Full relay (M5)
+
+- Every message defined in draft-22 Table 5.
+- Upstream relay/publisher behavior where required by relay rules.
+- Request migration, 0-RTT and WebTransport only if the transport layer
+  supports them.
+- Full relay conformance tests against the interop suite.
+
+## Crate layout
+
+```
+relay/
+  Cargo.toml
+  src/
+    main.rs        CLI, TLS, QUIC endpoint, signal handling
+    config.rs      limits, timeouts, cache sizes
+    state.rs       RelayState, tracks, sessions, subscriptions
+    session.rs     per-connection setup, control stream, request dispatch
+    publisher.rs   PUBLISH_NAMESPACE, PUBLISH, PUBLISH_DONE, data ingest
+    subscriber.rs  SUBSCRIBE, TRACK_STATUS, FETCH, REQUEST_UPDATE
+    discovery.rs   SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, NAMESPACE
+    forward.rs     object/subgroup/datagram delivery to subscribers
+    cache.rs       bounded per-track object cache and range selection
+    auth.rs        token cache wrapper and setup limits
+```
+
+`relay` is a binary crate in the workspace and depends on `moqumoqu`, `noq`,
+`rustls`, `tokio` and `bytes`. Use manual argument parsing like the existing
+tools unless the CLI grows enough to justify `clap`.
+
+## State model
+
+All shared state lives behind one `Arc<RwLock<RelayState>>`. Keep lock scopes
+short and never hold a lock across an `.await`.
+
+```rust
+struct RelayState {
+    sessions: HashMap<SessionId, SessionHandle>,
+    namespaces: HashMap<Namespace, NamespaceEntry>,
+    tracks: HashMap<FullTrackName, TrackEntry>,
+}
+
+struct NamespaceEntry {
+    publishers: HashMap<SessionId, RequestId>,
+    subscribers: HashMap<SessionId, RequestId>,
+}
+
+struct TrackEntry {
+    publishers: HashMap<SessionId, UpstreamTrack>,
+    subscriptions: HashMap<SubscriptionId, Subscription>,
+    largest: Option<Location>,
+    cache: ObjectCache,
+    end_of_track: bool,
+}
+
+struct UpstreamTrack {
+    session: SessionId,
+    alias: u64,            // publisher's Track Alias
+    properties: Vec<Entry>,
+}
+
+struct Subscription {
+    session: SessionId,
+    request_id: u64,
+    track_alias: u64,      // relay-assigned downstream alias
+    forward: bool,
+    subscriber_priority: u8,
+    group_order: u8,
+    location_filter: Option<LocationFilter>,
+    range_filters: Vec<(u64, RangeFilter)>,
+    last_sent: Option<Location>,
+}
+
+struct CachedObject {
+    location: Location,
+    subgroup_id: Option<u64>,
+    publisher_priority: u8,
+    properties: Bytes,
+    payload: Bytes,
+    delivery: Delivery,    // Subgroup or Datagram
+    end_of_group: bool,
+    received_at: Instant,
+}
+```
+
+Use `Bytes` for payloads and properties so fan-out to several subscribers is a
+cheap reference-counted clone.
+
+## Per-session state
+
+```rust
+struct SessionHandle {
+    connection: noq::Connection,
+    control_send: Mutex<noq::SendStream>,
+    requests: Mutex<HashMap<u64, RequestHandle>>,
+    publisher_aliases: Mutex<HashMap<u64, FullTrackName>>,
+    subscriber_aliases: Mutex<HashMap<u64, SubscriptionId>>,
+    next_track_alias: AtomicU64,
+    token_cache: Mutex<auth::TokenCache>,
+    draining: AtomicBool,
+}
+```
+
+- One task reads the session's control stream.
+- One task per bidi request stream.
+- One task per incoming unidirectional data stream.
+- One task reads incoming datagrams.
+- The `Connection` is cloneable, so forwarding tasks can open new uni streams
+  or send datagrams without a central writer task.
+- A request stream's `SendStream` is kept in a `Mutex` so the request task and
+  later response paths (PUBLISH_DONE, REQUEST_OK) can write to it.
+
+## Task and forwarding model
+
+### Publisher connects
+
+1. Accept a uni control stream, read the client SETUP, send the server SETUP.
+2. Accept bidi request streams. The first message selects the handler.
+3. PUBLISH_NAMESPACE registers a namespace, replies REQUEST_OK and notifies
+   namespace subscribers (M3).
+4. PUBLISH registers the track and the publisher's track alias, replies
+   REQUEST_OK.
+5. Accept uni data streams and datagrams. Map the upstream track alias to the
+   full track name through the session.
+6. Parse each object, update `largest`, insert into the cache, and fan out to
+   matching subscriptions.
+7. PUBLISH_DONE marks the track ended and forwards PUBLISH_DONE to subscribers.
+
+### Subscriber connects
+
+1. SETUP exchange as above.
+2. SUBSCRIBE looks up the track. If there is no publisher, reply with
+   DOES_NOT_EXIST or hold for RENDEZVOUS_TIMEOUT (M3).
+3. Allocate a downstream Track Alias, reply SUBSCRIBE_OK with LARGEST_OBJECT,
+   and register the subscription.
+4. Start from the requested Location Filter. For a past range, serve cached
+   objects; for NextObject, start with future objects.
+5. Read REQUEST_UPDATE on the same request stream and update forward,
+   priority, filters and end locations.
+6. On stream reset or cancellation, remove the subscription.
+
+### Object fan-out
+
+When an object arrives from a publisher:
+
+1. Check the subscription's forward flag and filters.
+2. Re-encode the object with the subscriber's Track Alias.
+3. Subgroup deliveries open a new uni stream per object in M1. Reusing one
+   stream per subgroup is an M5 optimization.
+4. Datagram deliveries are re-encoded as object datagrams.
+5. Update `last_sent` for cache/FETCH and PUBLISH_DONE accounting.
+
+Do not hold the global state lock while writing to QUIC. Clone the session
+handle, alias and object, drop the lock, then await the write.
+
+### FETCH
+
+1. Parse the FETCH Location Filter and Range Filters.
+2. Select matching cached objects.
+3. Reply FETCH_OK with the end location.
+4. Open one uni stream, write FETCH_HEADER, then the fetch objects.
+5. If part of the range is missing, use End of Unknown Range markers. An
+   upstream fetch (M4) can fill cache misses from the publisher.
+
+### GOAWAY / shutdown
+
+On SIGTERM or Ctrl-C:
+
+1. Stop accepting new sessions.
+2. Send GOAWAY to every session with a drain timeout.
+3. Reject new requests with REQUEST_ERROR GOING_AWAY.
+4. Wait for in-flight request streams to finish or time out.
+5. Close the endpoint.
+
+## Cache design
+
+- One `ObjectCache` per track.
+- Bounded by object count and total bytes; evict oldest groups first.
+- Key: `(group_id, object_id)`.
+- Store the object header fields, properties and payload.
+- `largest` is the maximum Location ever accepted for the track.
+- `select(filter)` returns objects in ascending group/object order.
+- FETCH and fill read from this cache. The demo needs at least the latest
+  group of `moqumoqu/video`.
+- Cache insertion happens before fan-out, using `Bytes` clones.
+
+## Track aliases and request IDs
+
+- Track Aliases are per session. The relay assigns downstream aliases from a
+  session-local counter and never reuses a live alias.
+- Request IDs are per session. Client-initiated requests must be even; the
+  relay validates parity and rejects duplicates with INVALID_REQUEST_ID.
+- When the relay acts as a client to an upstream relay/publisher, it allocates
+  even Request IDs and increments by two.
+- A request stream maps one `RequestId` to one handler and one send stream.
+
+## Error handling
+
+- Unknown message type: close the session with PROTOCOL_VIOLATION.
+- Known but unsupported request: REQUEST_ERROR NOT_SUPPORTED.
+- Malformed control message, bad request parity or duplicate request ID:
+  close or reject as required by draft-22.
+- Malformed data stream/header: reset the stream; if the session state is
+  corrupted, close with PROTOCOL_VIOLATION.
+- A control stream that closes during the session: close with
+  PROTOCOL_VIOLATION.
+- Log protocol errors with the peer, message type and request ID.
+
+## Milestones
+
+### M1: one publisher, one subscriber
+
+- Skeleton, TLS, SETUP, PUBLISH_NAMESPACE, PUBLISH, SUBSCRIBE, data fan-out.
+- Test: host video publisher and host subscriber exchange subgroup frames.
+
+### M2: demo parity
+
+- TRACK_STATUS, cache, FETCH/FETCH_OK, PUBLISH_DONE.
+- Test: `demo.sh smoke` without MOQtail, including FETCH of the latest group.
+- Test: ESP32 FETCH and datagram video against the new relay.
+
+### M3: multiple subscribers and discovery
+
+- Multiple publishers/subscribers, REQUEST_UPDATE, location/range filters.
+- SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, NAMESPACE, PUBLISH_SKIPPED.
+- Test: range-filter and pause/resume tests from the current README.
+
+### M4: fill, auth and notifications
+
+- FILL_PARAMETERS and fill fetch streams from cache or upstream.
+- Authorization token cache and MAX_AUTH_TOKEN_CACHE_SIZE.
+- PUBLISH_STATE_NOTIFY, delivery timeouts, padding.
+- Test: auth token, fill, padding and timeout cases.
+
+### M5: full relay
+
+- Every draft-22 message and relay rule, upstream federation, request
+  migration and the remaining transport features where supported.
+- Test: full interop suite and a conformance report that can honestly say
+  "relay conformant".
+
+## Test plan
+
+- Unit tests for cache selection, alias allocation, request parity and filter
+  matching.
+- Host integration: relay + `video-tool publish` + `video-tool subscribe`.
+- Host control: track-status, fetch, discovery, request updates.
+- ESP32 integration: FETCH, datagram video, pause/resume, GOAWAY reconnect.
+- Interop client: run the seven existing TAP cases against the new relay.
+- Soak test: multiple publishers/subscribers, cache eviction and reconnect.
+- Performance: bench-publish/bench-subscribe before and after stream batching.
+
+## Open questions
+
+- Should the relay forward upstream to another relay in M4, or only serve
+  directly connected publishers until M5?
+- Cache policy: fixed object count, byte limit, or both? The demo needs a
+  memory cap that is safe on the host and predictable for tests.
+- Subgroup stream reuse: one stream per object is simple but expensive. Decide
+  the batching strategy before measuring the bench path.
+- How much of the Remote Publisher/upstream request state belongs in M2 versus
+  M5? Keep M2 cache-only to reduce risk.
+- Should the relay share the `demo.sh` certificate layout, or accept explicit
+  certificate paths like the MOQtail relay? Prefer explicit paths, with
+  `demo.sh` supplying defaults.

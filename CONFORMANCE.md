@@ -14,7 +14,9 @@ functionality they need. This project is a **non-relay endpoint subset**: it is
 not a relay, and it does not claim to implement every message. "Conformant" in
 this document means conformant for the messages and behaviours listed below;
 anything not listed is not claimed. Relays MUST implement all messages, so relay
-conformance is the responsibility of the external MOQtail relay.
+conformance is the responsibility of the external MOQtail relay. A local relay
+is planned in [docs/relay-design.md](docs/relay-design.md) but is not
+implemented or claimed as conformant.
 
 Even a subset endpoint has mandatory behaviour for messages it does not
 implement: an unknown message type closes the session, and a known but
