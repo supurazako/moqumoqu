@@ -93,8 +93,12 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
         .await?;
     let mut server_control = connection.accept_uni().await?;
     let server_setup = read_message(&mut server_control).await?;
-    log::info!("SETUP exchange complete (kind {:#x})", server_setup.kind);
-    tokio::spawn(watch_control(server_control));
+    if server_setup.kind != moqumoqu::control::SETUP {
+        connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+        return Err(format!("expected SETUP, got {:#x}", server_setup.kind).into());
+    }
+    log::info!("SETUP exchange complete");
+    tokio::spawn(watch_control(connection.clone(), server_control));
 
     // Publish the text track first, so the relay has a publisher for it and
     // our own SUBSCRIBE below can be accepted.
@@ -177,7 +181,10 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
             )
             .into());
         }
-        kind => return Err(format!("unexpected response {kind:#x}").into()),
+        kind => {
+            connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+            return Err(format!("unexpected response {kind:#x}").into());
+        }
     }
 
     // Keep the request stream open for the subscription's lifetime.
@@ -200,14 +207,15 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
 }
 
 /// Reads the relay's control stream for the session's lifetime.
-async fn watch_control(mut recv: noq::RecvStream) {
+async fn watch_control(connection: noq::Connection, mut recv: noq::RecvStream) {
     let mut buffer = Vec::new();
     loop {
         let mut chunk = [0u8; 512];
         match recv.read(&mut chunk).await {
             Ok(Some(n)) if n > 0 => buffer.extend_from_slice(&chunk[..n]),
             _ => {
-                log::info!("Relay control stream closed");
+                log::warn!("Relay control stream closed; ending the session");
+                connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
                 return;
             }
         }
@@ -222,16 +230,11 @@ async fn watch_control(mut recv: noq::RecvStream) {
                     ),
                     Err(_) => log::warn!("Malformed GOAWAY"),
                 },
-                moqumoqu::control::REQUEST_ERROR => {
-                    if let Ok(error) = moqumoqu::control::parse_request_error(message.payload) {
-                        log::warn!(
-                            "REQUEST_ERROR code {:#x}: {}",
-                            error.code,
-                            error.reason
-                        );
-                    }
+                kind => {
+                    log::error!("unexpected control message: {kind:#x}");
+                    connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+                    return;
                 }
-                kind => log::info!("Control message: {kind:#x}"),
             }
             let consumed = message.consumed;
             buffer.drain(..consumed);
@@ -244,6 +247,7 @@ async fn watch_control(mut recv: noq::RecvStream) {
 async fn serve_requests(connection: noq::Connection) -> Result<(), Box<dyn Error>> {
     loop {
         let (mut send, mut recv) = connection.accept_bi().await?;
+        let close_connection = connection.clone();
         tokio::spawn(async move {
             let Ok(message) = read_message(&mut recv).await else {
                 return;
@@ -259,6 +263,17 @@ async fn serve_requests(connection: noq::Connection) -> Result<(), Box<dyn Error
                         break;
                     }
                 }
+            } else if moqumoqu::control::is_request(message.kind) {
+                let _ = send
+                    .write_all(&moqumoqu::control::encode_request_error(
+                        moqumoqu::control::request_error_code::NOT_SUPPORTED,
+                        0,
+                        b"not supported",
+                    ))
+                    .await;
+            } else {
+                log::error!("unknown request message: {:#x}", message.kind);
+                close_connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
             }
         });
     }

@@ -5,7 +5,8 @@ relay and draft-22 wire format as this project. Parity here means the protocol
 features the reference client exposes, not its browser/load-test tooling.
 
 See [CONFORMANCE.md](CONFORMANCE.md) for the draft-22 wire-format audit and
-open gaps.
+open gaps. This project is a non-relay endpoint subset; draft-22 Section 1.6
+allows that, while relays must implement all messages.
 
 Legend: yes = implemented and exercised, partial = implemented for a subset,
 no = not implemented.

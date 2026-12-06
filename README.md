@@ -24,8 +24,9 @@ firmware configuration, and the PC subscriber).
 
 ## Status
 
-MOQT draft-22 over raw QUIC. The library covers the control plane used by the
-demo, subgroup streams, publisher/subscriber priority, Location and Range
+MOQT draft-22 over raw QUIC. This is a non-relay endpoint subset (draft-22
+Section 1.6), not a relay; relay conformance is the external relay's
+responsibility. The library covers the control plane used by the demo, subgroup streams, publisher/subscriber priority, Location and Range
 Filters, object datagrams, cached FETCH, fill fetch streams, namespace/track
 discovery, delivery timeouts, padding, authorization-token framing and
 caching, publisher-side FETCH, and LOC timestamp properties. The M5Stack Basic demo in this repository publishes and

@@ -24,6 +24,73 @@ pub const SUBSCRIBE_TRACKS: u64 = 0x51;
 pub const NAMESPACE: u64 = 0x08;
 pub const NAMESPACE_DONE: u64 = 0x0E;
 
+/// True for every message type defined in draft-22 Table 5.
+pub fn is_known_message(kind: u64) -> bool {
+    matches!(
+        kind,
+        SETUP
+            | GOAWAY
+            | SUBSCRIBE
+            | SUBSCRIBE_OK
+            | REQUEST_ERROR
+            | REQUEST_OK
+            | PUBLISH
+            | PUBLISH_DONE
+            | PUBLISH_STATE_NOTIFY
+            | PUBLISH_SKIPPED
+            | TRACK_STATUS
+            | REQUEST_UPDATE
+            | FETCH
+            | FETCH_OK
+            | SUBSCRIBE_NAMESPACE
+            | SUBSCRIBE_TRACKS
+            | NAMESPACE
+            | NAMESPACE_DONE
+            | PUBLISH_NAMESPACE
+    )
+}
+
+/// True for messages that MUST be the first message on a new bidi stream.
+pub fn is_request_first(kind: u64) -> bool {
+    matches!(
+        kind,
+        SUBSCRIBE
+            | PUBLISH
+            | FETCH
+            | TRACK_STATUS
+            | PUBLISH_NAMESPACE
+            | SUBSCRIBE_NAMESPACE
+            | SUBSCRIBE_TRACKS
+    )
+}
+
+/// True for request messages, including REQUEST_UPDATE.
+pub fn is_request(kind: u64) -> bool {
+    is_request_first(kind) || kind == REQUEST_UPDATE
+}
+
+/// REQUEST_ERROR codes (draft-22 Section 16.11.2).
+pub mod request_error_code {
+    pub const INTERNAL_ERROR: u64 = 0x0;
+    pub const UNAUTHORIZED: u64 = 0x1;
+    pub const TIMEOUT: u64 = 0x2;
+    pub const NOT_SUPPORTED: u64 = 0x3;
+    pub const MALFORMED_AUTH_TOKEN: u64 = 0x4;
+    pub const EXPIRED_AUTH_TOKEN: u64 = 0x5;
+    pub const GOING_AWAY: u64 = 0x6;
+    pub const EXCESSIVE_LOAD: u64 = 0x9;
+    pub const DOES_NOT_EXIST: u64 = 0x10;
+    pub const INVALID_RANGE: u64 = 0x11;
+    pub const MALFORMED_TRACK: u64 = 0x12;
+    pub const UNINTERESTED: u64 = 0x20;
+    pub const PREFIX_OVERLAP: u64 = 0x30;
+    pub const NAMESPACE_TOO_LARGE: u64 = 0x31;
+    pub const UNSUPPORTED_EXTENSION: u64 = 0x33;
+    pub const REDIRECT: u64 = 0x34;
+    pub const CONFLICTING_FILTERS: u64 = 0x35;
+    pub const INVALID_FILTER: u64 = 0x36;
+}
+
 // SETUP option types.
 const OPTION_PATH: u64 = 0x01;
 const OPTION_AUTHORITY: u64 = 0x05;
@@ -746,6 +813,19 @@ pub struct RequestError {
     pub code: u64,
     pub retry_interval: u64,
     pub reason: String,
+}
+
+/// REQUEST_ERROR: status code, retry interval in milliseconds, reason phrase.
+pub fn encode_request_error(code: u64, retry_interval: u64, reason: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, code);
+    varint::put(&mut payload, retry_interval);
+    varint::put(&mut payload, reason.len() as u64);
+    payload.extend_from_slice(reason);
+
+    let mut out = Vec::new();
+    put_message(&mut out, REQUEST_ERROR, &payload);
+    out
 }
 
 pub fn parse_request_error(payload: &[u8]) -> DecodeResult<RequestError> {
@@ -1836,4 +1916,25 @@ mod tests {
         assert_eq!(location_filter_from_value(9, &[]), None);
     }
 
+    #[test]
+    fn message_classification() {
+        assert!(is_known_message(SUBSCRIBE));
+        assert!(is_known_message(PUBLISH_SKIPPED));
+        assert!(!is_known_message(0x99));
+        assert!(is_request_first(FETCH));
+        assert!(!is_request_first(REQUEST_UPDATE));
+        assert!(is_request(REQUEST_UPDATE));
+        assert!(!is_request(SUBSCRIBE_OK));
+    }
+
+    #[test]
+    fn request_error_roundtrip() {
+        let bytes = encode_request_error(request_error_code::NOT_SUPPORTED, 0, b"not supported");
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, REQUEST_ERROR);
+        let error = parse_request_error(message.payload).unwrap();
+        assert_eq!(error.code, request_error_code::NOT_SUPPORTED);
+        assert_eq!(error.retry_interval, 0);
+        assert_eq!(error.reason, "not supported");
+    }
 }

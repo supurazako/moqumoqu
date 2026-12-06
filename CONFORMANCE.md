@@ -7,6 +7,20 @@ This is an audit of the wire formats and behaviours used by `moqumoqu` and the
 M5Stack demo. The project remains a subset aimed at live low-rate media; it does
 not implement every draft-22 feature.
 
+## Conformance statement
+
+Draft-22 Section 1.6 allows non-relay endpoints to implement only the subset of
+functionality they need. This project is a **non-relay endpoint subset**: it is
+not a relay, and it does not claim to implement every message. "Conformant" in
+this document means conformant for the messages and behaviours listed below;
+anything not listed is not claimed. Relays MUST implement all messages, so relay
+conformance is the responsibility of the external MOQtail relay.
+
+Even a subset endpoint has mandatory behaviour for messages it does not
+implement: an unknown message type closes the session, and a known but
+unsupported request is answered with REQUEST_ERROR NOT_SUPPORTED rather than
+ignored. The firmware and host request handlers follow that rule.
+
 ## What matches
 
 | Area | Draft-22 | Status |
@@ -40,6 +54,7 @@ not implement every draft-22 feature.
 | Authorization Token | Section 8.9 | Token structure, Alias Types 0x0-0x3, alias cache with size limit |
 | Padding | Section 11.5 | stream 0x132B3E28, datagram 0x132B3E29; firmware discards |
 | GOAWAY | Section 9.2 | parse; the firmware reconnects and reissues its requests |
+| Unknown messages | Sections 1.6, 9 | unknown type closes; known unsupported request gets NOT_SUPPORTED |
 | Protocol violations | Section 12 | `DecodeError::Invalid`; the firmware closes with 0x3 |
 
 ## Fixes applied during the audit
@@ -131,6 +146,15 @@ not implement every draft-22 feature.
     approximation, not in-session request migration. If the relay is up but
     the publisher is not, a rejected video SUBSCRIBE also triggers a retry.
 
+19. **Unknown and unsupported messages** (Sections 1.6, 9). Added
+    `is_known_message`, `is_request_first`, `is_request` and
+    `encode_request_error`. The firmware and host tools now close with
+    PROTOCOL_VIOLATION on an unknown or out-of-place message, and answer a
+    known but unsupported request with REQUEST_ERROR NOT_SUPPORTED. The first
+    server message must be SETUP, the host tools watch the control stream for
+    GOAWAY/unknown messages, and the firmware rejects peer-initiated requests
+    such as PUBLISH with NOT_SUPPORTED.
+
 ## Remaining scope
 
 - WebTransport and 0-RTT are transport features; the demo uses native QUIC
@@ -167,7 +191,7 @@ and the deliberate host-side leniency.
 
 After the fixes:
 
-- `cargo test -p moqumoqu`: 82 passed;
+- `cargo test -p moqumoqu`: 84 passed;
 - interop client: 7/7 cases against the MOQtail relay;
 - M5Stack: cache FETCH, live datagram video, telemetry/control, and
   SUBSCRIBE_UPDATE pause/resume all work;
@@ -182,4 +206,6 @@ After the fixes:
 - publisher-side FETCH: with the relay cache empty, the relay forwarded FETCH
   upstream and the publisher returned the cached object;
 - GOAWAY: the ESP32 reconnected after the relay restarted, retried while the
-  publisher was absent, and resumed video once both were available.
+  publisher was absent, and resumed video once both were available;
+- message handling: unknown types close the session, unsupported known
+  requests return NOT_SUPPORTED, and a non-SETUP first message is rejected.
