@@ -16,12 +16,14 @@ use rustls::{
 };
 use tokio::time::timeout;
 
-const TESTS: [&str; 5] = [
+const TESTS: [&str; 7] = [
     "setup-only",
     "announce-only",
+    "publish-namespace-done",
     "subscribe-error",
     "rendezvous-timeout",
     "announce-subscribe",
+    "subscribe-before-announce",
 ];
 
 const TEST_NAMESPACE: [&[u8]; 2] = [b"moq-test", b"interop"];
@@ -248,6 +250,27 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
                 .map_err(|_| "malformed REQUEST_OK".to_string())?;
             Ok(())
         }
+        "publish-namespace-done" => {
+            let session = connect(relay, insecure).await?;
+            let (mut send, mut recv) = session
+                .connection
+                .open_bi()
+                .await
+                .map_err(|error| error.to_string())?;
+            send.write_all(&moqumoqu::control::encode_publish_namespace(
+                0,
+                &TEST_NAMESPACE,
+            ))
+            .await
+            .map_err(|error| error.to_string())?;
+            let response = read_message(&mut recv, Duration::from_secs(2)).await?;
+            if response.kind != moqumoqu::control::REQUEST_OK {
+                return Err(format!("expected REQUEST_OK, got {:#x}", response.kind));
+            }
+            send.reset(0u32.into()).map_err(|error| error.to_string())?;
+            session.close().await;
+            Ok(())
+        }
         "subscribe-error" => {
             let session = connect(relay, insecure).await?;
             let (mut send, mut recv) = session
@@ -308,6 +331,7 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
             }
         }
         "announce-subscribe" => announce_subscribe(relay, insecure).await,
+        "subscribe-before-announce" => subscribe_before_announce(relay, insecure).await,
         other => Err(format!("unknown test: {other}")),
     }
 }
@@ -444,6 +468,55 @@ async fn announce_subscribe(relay: &Relay, insecure: bool) -> Result<(), String>
             ))
         }
         kind => Err(format!("expected SUBSCRIBE_OK, got {kind:#x}")),
+    }
+}
+
+async fn subscribe_before_announce(relay: &Relay, insecure: bool) -> Result<(), String> {
+    let publisher_relay = relay.clone();
+    let publisher = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let session = connect(&publisher_relay, insecure).await?;
+        let (mut send, mut recv) = session
+            .connection
+            .open_bi()
+            .await
+            .map_err(|error| error.to_string())?;
+        send.write_all(&moqumoqu::control::encode_publish_namespace(
+            0,
+            &TEST_NAMESPACE,
+        ))
+        .await
+        .map_err(|error| error.to_string())?;
+        let _ = read_message(&mut recv, Duration::from_secs(2)).await?;
+        // Keep the announcement alive until the test ends.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        session.close().await;
+        Ok::<(), String>(())
+    });
+
+    let session = connect(relay, insecure).await?;
+    let (mut send, mut recv) = session
+        .connection
+        .open_bi()
+        .await
+        .map_err(|error| error.to_string())?;
+    send.write_all(&moqumoqu::control::encode_subscribe(
+        0,
+        &TEST_NAMESPACE,
+        TEST_TRACK,
+    ))
+    .await
+    .map_err(|error| error.to_string())?;
+    let response = read_message(&mut recv, Duration::from_secs(4)).await;
+    session.close().await;
+    publisher.abort();
+
+    let response = response?;
+    match response.kind {
+        moqumoqu::control::SUBSCRIBE_OK => Ok(()),
+        // The relay may reject instead of holding the subscription.
+        moqumoqu::control::REQUEST_ERROR => Ok(()),
+        kind => Err(format!("unexpected response {kind:#x}")),
     }
 }
 

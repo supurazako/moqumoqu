@@ -15,6 +15,7 @@ The detailed requirements and implementation approach are still to be discussed.
 - `firmware/`: ESP32 application for M5Stack Basic (built outside the workspace)
 - `text-publisher/`: PC tool for publishing and subscribing to text tracks
 - `quic-probe/`: small QUIC connectivity probe
+- `interop-client/`: TAP test client for the MoQ interop runner
 
 ## Demo
 
