@@ -426,6 +426,14 @@ pub fn parse_location_filter(input: &[u8]) -> DecodeResult<(LocationFilter, usiz
     Ok((filter, offset))
 }
 
+/// Server SETUP. A server does not send PATH or AUTHORITY, so the payload is
+/// empty. Clients that do not need any server options can use this as-is.
+pub fn encode_server_setup() -> Vec<u8> {
+    let mut out = Vec::new();
+    put_message(&mut out, SETUP, &[]);
+    out
+}
+
 /// SUBSCRIBE asking for objects published from now on (LOCATION_FILTER NextObject).
 pub fn encode_subscribe(request_id: u64, namespace: &[&[u8]], track: &[u8]) -> Vec<u8> {
     encode_subscribe_with_filter(request_id, namespace, track, LocationFilter::NextObject)
@@ -786,6 +794,23 @@ pub struct GoAway {
     pub timeout: u64,
 }
 
+/// GOAWAY: optional new session URI (length-prefixed) and drain timeout in ms.
+pub fn encode_goaway(new_session_uri: Option<&[u8]>, timeout: u64) -> Vec<u8> {
+    let mut payload = Vec::new();
+    match new_session_uri {
+        Some(uri) => {
+            varint::put(&mut payload, uri.len() as u64);
+            payload.extend_from_slice(uri);
+        }
+        None => varint::put(&mut payload, 0),
+    }
+    varint::put(&mut payload, timeout);
+
+    let mut out = Vec::new();
+    put_message(&mut out, GOAWAY, &payload);
+    out
+}
+
 pub fn parse_goaway(payload: &[u8]) -> DecodeResult<GoAway> {
     let (uri_len, a) = varint::get(payload)?;
     let uri_len = uri_len as usize;
@@ -969,6 +994,88 @@ pub fn parse_publish_skipped(payload: &[u8]) -> DecodeResult<PublishSkipped> {
         namespace_suffix,
         track: payload[offset..offset + len].to_vec(),
     })
+}
+
+/// PUBLISH_NAMESPACE: request ID, namespace prefix, and parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishNamespace {
+    pub request_id: u64,
+    pub namespace: Vec<Vec<u8>>,
+    pub parameters: Vec<crate::params::Entry>,
+}
+
+pub fn parse_publish_namespace(payload: &[u8]) -> DecodeResult<PublishNamespace> {
+    let (request_id, a) = varint::get(payload)?;
+    let mut offset = a;
+    let namespace = parse_namespace_fields(payload, &mut offset)?;
+    let (param_count, n) = varint::get(&payload[offset..])?;
+    offset += n;
+    let (parameters, used) = crate::params::parse_parameters(&payload[offset..], param_count)?;
+    if offset + used != payload.len() {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(PublishNamespace {
+        request_id,
+        namespace,
+        parameters,
+    })
+}
+
+/// PUBLISH: request ID, track name, publisher alias, parameters and properties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Publish {
+    pub request_id: u64,
+    pub namespace: Vec<Vec<u8>>,
+    pub track: Vec<u8>,
+    pub track_alias: u64,
+    pub parameters: Vec<crate::params::Entry>,
+    pub properties: Vec<crate::params::Entry>,
+}
+
+pub fn parse_publish(payload: &[u8]) -> DecodeResult<Publish> {
+    let (request_id, a) = varint::get(payload)?;
+    let mut offset = a;
+    let namespace = parse_namespace_fields(payload, &mut offset)?;
+    let (track_len, n) = varint::get(&payload[offset..])?;
+    offset += n;
+    let track_len = track_len as usize;
+    if payload.len() < offset + track_len {
+        return Err(DecodeError::NeedMore);
+    }
+    let track = payload[offset..offset + track_len].to_vec();
+    offset += track_len;
+    let (track_alias, n) = varint::get(&payload[offset..])?;
+    offset += n;
+    let (param_count, n) = varint::get(&payload[offset..])?;
+    offset += n;
+    let (parameters, used) = crate::params::parse_parameters(&payload[offset..], param_count)?;
+    offset += used;
+    let properties = crate::params::parse_properties(&payload[offset..])?;
+    Ok(Publish {
+        request_id,
+        namespace,
+        track,
+        track_alias,
+        parameters,
+        properties,
+    })
+}
+
+fn parse_namespace_fields(payload: &[u8], offset: &mut usize) -> DecodeResult<Vec<Vec<u8>>> {
+    let (fields, n) = varint::get(&payload[*offset..])?;
+    *offset += n;
+    let mut namespace = Vec::new();
+    for _ in 0..fields {
+        let (len, n) = varint::get(&payload[*offset..])?;
+        *offset += n;
+        let len = len as usize;
+        if payload.len() < *offset + len {
+            return Err(DecodeError::NeedMore);
+        }
+        namespace.push(payload[*offset..*offset + len].to_vec());
+        *offset += len;
+    }
+    Ok(namespace)
 }
 
 /// TRACK_STATUS has the same body as SUBSCRIBE. This encoder sends no
@@ -1936,5 +2043,49 @@ mod tests {
         assert_eq!(error.code, request_error_code::NOT_SUPPORTED);
         assert_eq!(error.retry_interval, 0);
         assert_eq!(error.reason, "not supported");
+    }
+    #[test]
+    fn server_setup_and_goaway_encode() {
+        let setup = encode_server_setup();
+        let message = parse_message(&setup).unwrap();
+        assert_eq!(message.kind, SETUP);
+        assert!(message.payload.is_empty());
+
+        let goaway = encode_goaway(Some(b"moqt://new"), 500);
+        let message = parse_message(&goaway).unwrap();
+        assert_eq!(message.kind, GOAWAY);
+        let parsed = parse_goaway(message.payload).unwrap();
+        assert_eq!(parsed.new_session_uri.as_deref(), Some("moqt://new"));
+        assert_eq!(parsed.timeout, 500);
+    }
+
+    #[test]
+    fn publish_parsers_roundtrip() {
+        let namespace = vec![b"moqumoqu".to_vec()];
+        let parameters = [crate::params::Entry {
+            kind: crate::params::FORWARD,
+            value: crate::params::Value::Uint8(1),
+        }];
+        let mut payload = Vec::new();
+        varint::put(&mut payload, 2);
+        put_namespace(&mut payload, &[b"moqumoqu"]);
+        put_tuple_field(&mut payload, b"video");
+        varint::put(&mut payload, 7);
+        put_parameters(&mut payload, &parameters).unwrap();
+        put_properties(&mut payload, &[]).unwrap();
+        let publish = parse_publish(&payload).unwrap();
+        assert_eq!(publish.request_id, 2);
+        assert_eq!(publish.namespace, namespace);
+        assert_eq!(publish.track, b"video");
+        assert_eq!(publish.track_alias, 7);
+        assert_eq!(publish.parameters, parameters);
+
+        let mut payload = Vec::new();
+        varint::put(&mut payload, 0);
+        put_namespace(&mut payload, &[b"moqumoqu"]);
+        put_parameters(&mut payload, &[]).unwrap();
+        let announce = parse_publish_namespace(&payload).unwrap();
+        assert_eq!(announce.request_id, 0);
+        assert_eq!(announce.namespace, namespace);
     }
 }

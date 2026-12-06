@@ -1,8 +1,9 @@
 # Local MOQT relay design
 
-Status: design only. No relay code yet.
+Status: M1 implemented as a demo relay. M2-M5 are planned.
 
-The first implementation target is [relay-goal.md](relay-goal.md) (M1).
+The first implementation target is [relay-goal.md](relay-goal.md) (M1), now
+implemented in [`relay/`](../relay/README.md).
 
 ## Goal
 

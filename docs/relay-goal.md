@@ -1,6 +1,7 @@
 # Relay M1 goal
 
-Status: ready to implement.
+Status: M1 implemented as a demo relay. See
+[`relay/README.md`](../relay/README.md).
 
 Parent design: [relay-design.md](relay-design.md).
 
@@ -63,6 +64,31 @@ debug. It also establishes the state and task structure that M2-M5 extend.
 8. `cargo test` in the workspace and `cargo test -p relay` pass.
 9. The existing MOQtail demo still works; M1 does not change the external-relay
    path.
+
+## M1 result
+
+Implemented `relay/` with:
+
+- QUIC/TLS server, ALPN `moqt-22`, SETUP exchange.
+- PUBLISH_NAMESPACE, PUBLISH and SUBSCRIBE dispatch.
+- Relay-assigned downstream Track Alias and SUBSCRIBE_OK.
+- Subgroup stream and object datagram forwarding with the alias rewritten.
+- REQUEST_UPDATE `FORWARD` handling.
+- Unknown/unsupported request classification and NOT_SUPPORTED responses.
+- Ctrl-C GOAWAY drain.
+
+Host verification: 59 frames in 6 seconds in both subgroup and datagram modes
+through `127.0.0.1:14440`. SUBSCRIBE_NAMESPACE, TRACK_STATUS and FETCH returned
+`NOT_SUPPORTED` as expected. The MOQtail path still delivered 59 frames.
+
+ESP32 verification: the relay offers only X25519 and TLS13_AES_128_GCM_SHA256,
+matching the firmware's stripped crypto provider. The device connected, logged
+the expected TRACK_STATUS/FETCH `NOT_SUPPORTED` warnings, subscribed to the
+video track and drew 65 datagram frames. Telemetry text arrived; control
+pause/resume was not verified in this pass.
+
+M2 is next: cache, TRACK_STATUS, FETCH/FETCH_OK, PUBLISH_DONE, and the ESP32
+FETCH path.
 
 ## Test commands
 

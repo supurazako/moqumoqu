@@ -27,6 +27,7 @@ pub struct SubgroupHeader {
     pub publisher_priority: Option<u8>,
     pub has_properties: bool,
     pub end_of_group: bool,
+    pub first_object: bool,
 }
 
 impl SubgroupHeader {
@@ -121,9 +122,45 @@ pub fn parse_subgroup_header(input: &[u8]) -> DecodeResult<(SubgroupHeader, usiz
             publisher_priority,
             has_properties: kind & PROPERTIES != 0,
             end_of_group: kind & END_OF_GROUP != 0,
+            first_object: kind & FIRST_OBJECT != 0,
         },
         offset,
     ))
+}
+
+/// Re-encodes a parsed subgroup header with a new Track Alias. The rest of the
+/// stream (object fields and payloads) can be copied unchanged.
+pub fn encode_subgroup_header_for(header: &SubgroupHeader, track_alias: u64) -> Vec<u8> {
+    let mut kind = REQUIRED_BIT;
+    if header.has_properties {
+        kind |= PROPERTIES;
+    }
+    kind |= match header.subgroup_id_mode {
+        SubgroupIdMode::Zero => 0,
+        SubgroupIdMode::FirstObject => 1 << 1,
+        SubgroupIdMode::Explicit => 2 << 1,
+    };
+    if header.end_of_group {
+        kind |= END_OF_GROUP;
+    }
+    if header.first_object {
+        kind |= FIRST_OBJECT;
+    }
+    if header.publisher_priority.is_none() {
+        kind |= DEFAULT_PRIORITY;
+    }
+
+    let mut out = Vec::new();
+    varint::put(&mut out, u64::from(kind));
+    varint::put(&mut out, track_alias);
+    varint::put(&mut out, header.group_id);
+    if header.subgroup_id_mode == SubgroupIdMode::Explicit {
+        varint::put(&mut out, header.subgroup_id.unwrap_or(0));
+    }
+    if let Some(priority) = header.publisher_priority {
+        out.push(priority);
+    }
+    out
 }
 
 /// Encodes a one-object subgroup header with priority and end-of-group set.
@@ -539,5 +576,27 @@ mod tests {
         let datagram = encode_padding_datagram(4);
         assert!(is_padding_datagram(&datagram));
         assert!(!is_padding_datagram(&[0x00]));
+    }
+    #[test]
+    fn subgroup_header_can_be_rewritten_for_another_alias() {
+        let mut bytes = Vec::new();
+        varint::put(
+            &mut bytes,
+            u64::from(REQUIRED_BIT | FIRST_OBJECT | END_OF_GROUP | PROPERTIES),
+        );
+        varint::put(&mut bytes, 7);
+        varint::put(&mut bytes, 42);
+        bytes.push(200);
+        bytes.extend_from_slice(b"objects");
+        let (header, header_len) = parse_subgroup_header(&bytes).unwrap();
+        let rewritten = encode_subgroup_header_for(&header, 99);
+        let (parsed, _) = parse_subgroup_header(&rewritten).unwrap();
+        assert_eq!(parsed.track_alias, 99);
+        assert_eq!(parsed.group_id, 42);
+        assert_eq!(parsed.publisher_priority, Some(200));
+        assert!(parsed.first_object);
+        assert!(parsed.end_of_group);
+        assert!(parsed.has_properties);
+        assert_eq!(&bytes[header_len..], b"objects");
     }
 }
