@@ -131,6 +131,114 @@ impl Token {
     }
 }
 
+/// Why a Token Alias operation cannot be applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthError {
+    DuplicateAlias,
+    UnknownAlias,
+    CacheFull,
+    InvalidToken,
+}
+
+impl std::fmt::Display for AuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthError::DuplicateAlias => {
+                f.write_str("authorization token alias is already registered")
+            }
+            AuthError::UnknownAlias => f.write_str("authorization token alias is not registered"),
+            AuthError::CacheFull => f.write_str("authorization token cache is full"),
+            AuthError::InvalidToken => f.write_str("invalid authorization token"),
+        }
+    }
+}
+
+impl std::error::Error for AuthError {}
+
+#[derive(Debug, Clone)]
+struct CachedToken {
+    token_type: u64,
+    value: Vec<u8>,
+}
+
+/// Session-local Authorization Token Alias cache (Section 8.9).
+///
+/// `max_size` is the peer's MAX_AUTH_TOKEN_CACHE_SIZE. A value of 0 means
+/// aliases are not allowed, while USE_VALUE tokens still work.
+#[derive(Debug, Clone)]
+pub struct TokenCache {
+    max_size: u64,
+    used: u64,
+    entries: std::collections::BTreeMap<u64, CachedToken>,
+}
+
+impl TokenCache {
+    pub fn new(max_size: u64) -> Self {
+        Self {
+            max_size,
+            used: 0,
+            entries: std::collections::BTreeMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, alias: u64, token_type: u64, value: &[u8]) -> Result<(), AuthError> {
+        if self.entries.contains_key(&alias) {
+            return Err(AuthError::DuplicateAlias);
+        }
+        let size = 16 + value.len() as u64;
+        if self.used + size > self.max_size {
+            return Err(AuthError::CacheFull);
+        }
+        self.entries.insert(
+            alias,
+            CachedToken {
+                token_type,
+                value: value.to_vec(),
+            },
+        );
+        self.used += size;
+        Ok(())
+    }
+
+    pub fn delete(&mut self, alias: u64) -> Result<(), AuthError> {
+        let entry = self.entries.remove(&alias).ok_or(AuthError::UnknownAlias)?;
+        self.used = self.used.saturating_sub(16 + entry.value.len() as u64);
+        Ok(())
+    }
+
+    pub fn use_alias(&self, alias: u64) -> Result<(u64, &[u8]), AuthError> {
+        let entry = self.entries.get(&alias).ok_or(AuthError::UnknownAlias)?;
+        Ok((entry.token_type, &entry.value))
+    }
+
+    /// Applies a Token structure. DELETE returns `None`; the other Alias Types
+    /// return the Token Type and Value to use.
+    pub fn resolve(&mut self, token: &Token) -> Result<Option<(u64, Vec<u8>)>, AuthError> {
+        match token.alias_type {
+            alias_type::DELETE => {
+                self.delete(token.token_alias.ok_or(AuthError::InvalidToken)?)?;
+                Ok(None)
+            }
+            alias_type::REGISTER => {
+                let alias = token.token_alias.ok_or(AuthError::InvalidToken)?;
+                let token_type = token.token_type.ok_or(AuthError::InvalidToken)?;
+                self.register(alias, token_type, &token.token_value)?;
+                Ok(Some((token_type, token.token_value.clone())))
+            }
+            alias_type::USE_ALIAS => {
+                let alias = token.token_alias.ok_or(AuthError::InvalidToken)?;
+                let (token_type, value) = self.use_alias(alias)?;
+                Ok(Some((token_type, value.to_vec())))
+            }
+            alias_type::USE_VALUE => {
+                let token_type = token.token_type.ok_or(AuthError::InvalidToken)?;
+                Ok(Some((token_type, token.token_value.clone())))
+            }
+            _ => Err(AuthError::InvalidToken),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +267,59 @@ mod tests {
         let mut bytes = Vec::new();
         varint::put(&mut bytes, 9);
         assert!(Token::parse(&bytes).is_err());
+    }
+    #[test]
+    fn token_cache_registers_uses_and_deletes_aliases() {
+        let mut cache = TokenCache::new(1024);
+        cache.register(1, 7, b"secret").unwrap();
+        assert_eq!(cache.use_alias(1).unwrap().0, 7);
+        assert_eq!(cache.use_alias(1).unwrap().1, b"secret");
+        assert_eq!(
+            cache.register(1, 7, b"other"),
+            Err(AuthError::DuplicateAlias)
+        );
+        cache.delete(1).unwrap();
+        assert_eq!(cache.use_alias(1), Err(AuthError::UnknownAlias));
+    }
+
+    #[test]
+    fn token_cache_resolves_register_and_use_alias() {
+        let mut cache = TokenCache::new(1024);
+        let register = Token::register(2, 9, b"value");
+        assert_eq!(
+            cache.resolve(&register).unwrap(),
+            Some((9, b"value".to_vec()))
+        );
+        let use_alias = Token::use_alias(2);
+        assert_eq!(
+            cache.resolve(&use_alias).unwrap(),
+            Some((9, b"value".to_vec()))
+        );
+        assert_eq!(cache.resolve(&Token::delete(2)).unwrap(), None);
+        assert_eq!(cache.resolve(&use_alias), Err(AuthError::UnknownAlias));
+    }
+
+    #[test]
+    fn token_cache_enforces_the_size_limit() {
+        let mut cache = TokenCache::new(19);
+        assert_eq!(cache.register(1, 7, b"four"), Err(AuthError::CacheFull));
+        cache.register(1, 7, b"abc").unwrap();
+        assert_eq!(cache.register(2, 7, b"a"), Err(AuthError::CacheFull));
+        cache.delete(1).unwrap();
+        cache.register(2, 7, b"a").unwrap();
+    }
+
+    #[test]
+    fn use_value_does_not_need_cache_space() {
+        let mut cache = TokenCache::new(0);
+        let token = Token::use_value(7, b"secret");
+        assert_eq!(
+            cache.resolve(&token).unwrap(),
+            Some((7, b"secret".to_vec()))
+        );
+        assert_eq!(
+            cache.resolve(&Token::use_alias(1)),
+            Err(AuthError::UnknownAlias)
+        );
     }
 }

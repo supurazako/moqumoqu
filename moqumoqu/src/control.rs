@@ -254,6 +254,44 @@ fn location_filter_value(
     })
 }
 
+/// Rebuilds a Location Filter from a parsed parameter value.
+pub fn location_filter_from_value(kind: u64, fields: &[u64]) -> Option<LocationFilter> {
+    Some(match kind {
+        0 if fields.is_empty() => LocationFilter::None,
+        1 if fields.len() == 1 => LocationFilter::RelativeStart {
+            start_group: fields[0],
+        },
+        2 if fields.len() == 2 => LocationFilter::AbsoluteStart {
+            group: fields[0],
+            object: fields[1],
+        },
+        3 if fields.len() == 3 => LocationFilter::AbsoluteStartGroupEnd {
+            start_group: fields[0],
+            start_object: fields[1],
+            end_group: fields[0].checked_add(fields[2])?,
+        },
+        4 if fields.len() == 4 => LocationFilter::AbsoluteRange {
+            start_group: fields[0],
+            start_object: fields[1],
+            end_group: fields[0].checked_add(fields[2])?,
+            end_object: fields[3],
+        },
+        5 if fields.is_empty() => LocationFilter::NextObject,
+        _ => return None,
+    })
+}
+
+/// Rebuilds a Location Filter from a LOCATION_FILTER parameter entry.
+pub fn location_filter_from_entry(entry: &crate::params::Entry) -> Option<LocationFilter> {
+    if entry.kind != crate::params::LOCATION_FILTER {
+        return None;
+    }
+    match &entry.value {
+        crate::params::Value::Filter { kind, fields } => location_filter_from_value(*kind, fields),
+        _ => None,
+    }
+}
+
 /// Wraps a Location Filter as a LOCATION_FILTER parameter entry.
 pub fn location_filter_entry(
     filter: LocationFilter,
@@ -382,18 +420,16 @@ pub fn encode_subscribe_with_fill(
     )
 }
 
-/// The full SUBSCRIBE encoder: options plus an optional FILL_PARAMETERS body.
-#[allow(clippy::too_many_arguments)]
-pub fn encode_subscribe_with_fill_options(
-    request_id: u64,
-    namespace: &[&[u8]],
-    track: &[u8],
+/// Builds the standard SUBSCRIBE parameter list, including an optional
+/// FILL_PARAMETERS body. Callers may append more parameters (for example an
+/// AUTHORIZATION_TOKEN) and use `encode_subscribe_with_parameters`.
+pub fn subscribe_parameters(
     filter: LocationFilter,
     range_filters: &[(u64, crate::params::RangeFilter)],
     object_timeout_ms: u64,
     subgroup_timeout_ms: u64,
     fill_parameters: Option<&[crate::params::Entry]>,
-) -> Result<Vec<u8>, crate::InvalidData> {
+) -> Result<Vec<crate::params::Entry>, crate::InvalidData> {
     use crate::params::{Entry, Value};
 
     let mut parameters = Vec::new();
@@ -442,16 +478,50 @@ pub fn encode_subscribe_with_fill_options(
         value: Value::Uint8(1),
     });
     parameters.sort_by_key(|entry| entry.kind);
+    Ok(parameters)
+}
+
+/// SUBSCRIBE with an explicit parameter list, sorted by type.
+pub fn encode_subscribe_with_parameters(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    parameters: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
 
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
     put_tuple_field(&mut payload, track);
-    put_parameters(&mut payload, &parameters)?;
+    put_parameters(&mut payload, &sorted)?;
 
     let mut out = Vec::new();
     put_message(&mut out, SUBSCRIBE, &payload);
     Ok(out)
+}
+
+/// The full SUBSCRIBE encoder: options plus an optional FILL_PARAMETERS body.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_subscribe_with_fill_options(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    filter: LocationFilter,
+    range_filters: &[(u64, crate::params::RangeFilter)],
+    object_timeout_ms: u64,
+    subgroup_timeout_ms: u64,
+    fill_parameters: Option<&[crate::params::Entry]>,
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let parameters = subscribe_parameters(
+        filter,
+        range_filters,
+        object_timeout_ms,
+        subgroup_timeout_ms,
+        fill_parameters,
+    )?;
+    encode_subscribe_with_parameters(request_id, namespace, track, &parameters)
 }
 
 /// SUBSCRIBE with a RENDEZVOUS_TIMEOUT parameter (milliseconds).
@@ -767,9 +837,7 @@ pub fn parse_publish_state_notify(payload: &[u8]) -> DecodeResult<Vec<crate::par
     if parameters.iter().any(|entry| {
         !matches!(
             entry.kind,
-            crate::params::LARGEST_OBJECT
-                | crate::params::FORWARD
-                | crate::params::LOCATION_FILTER
+            crate::params::LARGEST_OBJECT | crate::params::FORWARD | crate::params::LOCATION_FILTER
         )
     }) {
         return Err(DecodeError::Invalid);
@@ -998,6 +1066,43 @@ pub fn encode_fetch_range(
         })?,
     }];
     encode_fetch_with_parameters(request_id, namespace, track, &parameters)
+}
+
+/// FETCH has the same body as TRACK_STATUS.
+pub type FetchRequest = TrackStatus;
+
+pub fn parse_fetch(payload: &[u8]) -> DecodeResult<FetchRequest> {
+    parse_track_status(payload)
+}
+
+/// FETCH_OK: end-of-track flag, the last covered Location, parameters and
+/// track properties.
+pub fn encode_fetch_ok(
+    end_of_track: bool,
+    end_group: u64,
+    end_object: u64,
+    parameters: &[crate::params::Entry],
+    properties: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
+
+    let mut payload = Vec::new();
+    payload.push(u8::from(end_of_track));
+    varint::put(&mut payload, end_group);
+    varint::put(&mut payload, end_object);
+    put_parameters(&mut payload, &sorted)?;
+    put_properties(&mut payload, properties)?;
+
+    let mut out = Vec::new();
+    put_message(&mut out, FETCH_OK, &payload);
+    Ok(out)
+}
+
+/// FETCH_OK with no parameters and no track properties.
+pub fn encode_fetch_ok_simple(end_group: u64, end_object: u64) -> Vec<u8> {
+    encode_fetch_ok(false, end_group, end_object, &[], &[])
+        .expect("an empty parameter list is valid")
 }
 
 /// FETCH_OK: end-of-track flag, the last covered Location, then parameters and
@@ -1688,4 +1793,47 @@ mod tests {
         };
         assert_eq!(crate::params::parse_fill_parameters(inner).unwrap(), fill);
     }
+    #[test]
+    fn fetch_ok_encoder_roundtrip() {
+        let bytes = encode_fetch_ok_simple(10, 2);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, FETCH_OK);
+        let ok = parse_fetch_ok(message.payload).unwrap();
+        assert!(!ok.end_of_track);
+        assert_eq!(ok.end_group, 10);
+        assert_eq!(ok.end_object, 2);
+        assert!(ok.parameters.is_empty());
+    }
+
+    #[test]
+    fn fetch_request_roundtrip() {
+        let mut payload = Vec::new();
+        varint::put(&mut payload, 0);
+        put_namespace(&mut payload, &[b"moqumoqu"]);
+        put_tuple_field(&mut payload, b"video");
+        varint::put(&mut payload, 0);
+        let request = parse_fetch(&payload).unwrap();
+        assert_eq!(request.request_id, 0);
+        assert_eq!(request.track, b"video");
+    }
+    #[test]
+    fn location_filter_entry_roundtrip() {
+        let filter = LocationFilter::AbsoluteRange {
+            start_group: 10,
+            start_object: 1,
+            end_group: 12,
+            end_object: 3,
+        };
+        let entry = location_filter_entry(filter).unwrap();
+        assert_eq!(location_filter_from_entry(&entry), Some(filter));
+        assert_eq!(
+            location_filter_from_value(2, &[5, 6]),
+            Some(LocationFilter::AbsoluteStart {
+                group: 5,
+                object: 6
+            })
+        );
+        assert_eq!(location_filter_from_value(9, &[]), None);
+    }
+
 }

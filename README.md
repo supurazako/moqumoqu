@@ -27,8 +27,8 @@ firmware configuration, and the PC subscriber).
 MOQT draft-22 over raw QUIC. The library covers the control plane used by the
 demo, subgroup streams, publisher/subscriber priority, Location and Range
 Filters, object datagrams, cached FETCH, fill fetch streams, namespace/track
-discovery, delivery timeouts, padding, authorization-token framing, and LOC
-timestamp properties. The M5Stack Basic demo in this repository publishes and
+discovery, delivery timeouts, padding, authorization-token framing and
+caching, publisher-side FETCH, and LOC timestamp properties. The M5Stack Basic demo in this repository publishes and
 subscribes to a text track; the separate video demo adds video, telemetry,
 control, benchmark tracks, and a cache-join FETCH.
 
@@ -49,12 +49,12 @@ Known limitations:
 - The relay certificate is pinned and its validity period is not checked, so
   the device does not need a synchronized clock.
 - The relay is an external implementation (MOQtail); no relay is included.
-- WebTransport, 0-RTT, and GOAWAY request migration are not implemented.
-  FETCH handles cached ranges and FETCH_CANCEL; fill is implemented on the
-  subscriber side and served by the relay, not by the in-repo publisher.
-- Authorization Tokens are wire-compatible, but there is no token cache or
-  authorization policy. Delivery-timeout enforcement covers the object send
-  check, not the QUIC FIN/ack timer.
+- WebTransport and 0-RTT are not implemented. GOAWAY is handled by
+  reconnecting and reissuing FETCH/SUBSCRIBE, not by moving in-flight requests
+  to a new session.
+- Authorization Tokens have a session cache and alias resolution, but the
+  application still decides whether a token is acceptable. Delivery-timeout
+  enforcement covers the object send check, not the QUIC FIN/ack timer.
 - SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, range filters, fill, padding, and
   latency reporting are exercised by the host tools; the ESP32 demo uses
   NextObject and parses but does not display properties. The current MOQtail

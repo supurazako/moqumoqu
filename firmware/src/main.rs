@@ -89,10 +89,12 @@ fn main() {
     std::thread::Builder::new()
         .name("moq-client".into())
         .stack_size(48 * 1024)
-        .spawn(|| {
+        .spawn(|| loop {
             if let Err(error) = moq_client::run() {
                 log::error!("MOQ client failed: {error}");
             }
+            log::warn!("Reconnecting in 5 s");
+            std::thread::sleep(std::time::Duration::from_secs(5));
         })
         .expect("Failed to start the MOQ client thread");
 

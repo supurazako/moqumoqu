@@ -19,6 +19,100 @@ pub struct FetchHeader {
     pub request_id: u64,
 }
 
+/// Encodes the FETCH stream type (`0x05`) and request ID.
+pub fn encode_fetch_header(request_id: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    varint::put(&mut out, FETCH_HEADER_TYPE);
+    varint::put(&mut out, request_id);
+    out
+}
+
+/// One object to write on a FETCH stream.
+pub struct FetchObjectInput<'a> {
+    pub group_id: u64,
+    pub object_id: u64,
+    pub publisher_priority: u8,
+    pub properties: &'a [u8],
+    pub payload: &'a [u8],
+    /// Set the Datagram bit (0x40); the Subgroup ID is then absent.
+    pub datagram: bool,
+}
+
+/// Encodes one FETCH object against `previous`. Returns the bytes and the new
+/// context. Group IDs must ascend (or descend when `descending` is true).
+pub fn encode_fetch_object(
+    input: FetchObjectInput<'_>,
+    previous: Option<&FetchContext>,
+    descending: bool,
+) -> Result<(Vec<u8>, FetchContext), crate::InvalidData> {
+    let mut flags = PRIORITY_PRESENT;
+    if input.datagram {
+        flags |= DATAGRAM;
+    } else {
+        flags |= 0x03; // explicit Subgroup ID
+    }
+    if !input.properties.is_empty() {
+        flags |= PROPERTIES_PRESENT;
+    }
+
+    let same_group = previous.is_some_and(|p| p.group_id == input.group_id);
+    if previous.is_none() || !same_group {
+        flags |= GROUP_ID_PRESENT | OBJECT_ID_PRESENT;
+    } else {
+        flags |= OBJECT_ID_PRESENT;
+    }
+
+    let mut out = Vec::new();
+    varint::put(&mut out, u64::from(flags));
+    if flags & GROUP_ID_PRESENT != 0 {
+        let delta = match previous {
+            None => input.group_id,
+            Some(p) if descending => p
+                .group_id
+                .checked_sub(input.group_id)
+                .and_then(|value| value.checked_sub(1))
+                .ok_or(crate::InvalidData)?,
+            Some(p) => input
+                .group_id
+                .checked_sub(p.group_id)
+                .and_then(|value| value.checked_sub(1))
+                .ok_or(crate::InvalidData)?,
+        };
+        varint::put(&mut out, delta);
+    }
+    if flags & 0x03 == 0x03 {
+        varint::put(&mut out, 0); // explicit Subgroup ID 0
+    }
+    if flags & OBJECT_ID_PRESENT != 0 {
+        let delta = match previous {
+            None => input.object_id,
+            Some(_) if flags & GROUP_ID_PRESENT != 0 => input.object_id,
+            Some(p) => input
+                .object_id
+                .checked_sub(p.object_id)
+                .ok_or(crate::InvalidData)?,
+        };
+        varint::put(&mut out, delta);
+    }
+    out.push(input.publisher_priority);
+    if flags & PROPERTIES_PRESENT != 0 {
+        varint::put(&mut out, input.properties.len() as u64);
+        out.extend_from_slice(input.properties);
+    }
+    varint::put(&mut out, input.payload.len() as u64);
+    out.extend_from_slice(input.payload);
+
+    Ok((
+        out,
+        FetchContext {
+            group_id: input.group_id,
+            subgroup_id: if input.datagram { None } else { Some(0) },
+            object_id: input.object_id,
+            publisher_priority: Some(input.publisher_priority),
+        },
+    ))
+}
+
 /// Reads the stream type (`0x05`) and request ID at the start of a FETCH stream.
 pub fn parse_fetch_header(input: &[u8]) -> DecodeResult<(FetchHeader, usize)> {
     let (kind, a) = varint::get(input)?;
@@ -313,7 +407,15 @@ mod tests {
         };
         let mut bytes = Vec::new();
         // Subgroup prior (1), object ID present (0x04), no group/priority.
-        push_object(&mut bytes, 0x01 | OBJECT_ID_PRESENT, None, None, Some(1), None, b"x");
+        push_object(
+            &mut bytes,
+            0x01 | OBJECT_ID_PRESENT,
+            None,
+            None,
+            Some(1),
+            None,
+            b"x",
+        );
         let (object, context, _) = parse_fetch_object(&bytes, Some(&first)).unwrap();
         assert_eq!(context.group_id, 10);
         assert_eq!(context.object_id, 1);
@@ -389,4 +491,87 @@ mod tests {
         assert!(parse_fetch_object(&bytes, None).is_err());
     }
 
+    #[test]
+    fn fetch_objects_encode_ascending() {
+        let first = FetchObjectInput {
+            group_id: 10,
+            object_id: 0,
+            publisher_priority: 200,
+            properties: &[],
+            payload: b"a",
+            datagram: true,
+        };
+        let (bytes, context) = encode_fetch_object(first, None, false).unwrap();
+        let (object, parsed_context, used) = parse_fetch_object(&bytes, None).unwrap();
+        assert_eq!(used, bytes.len());
+        assert_eq!(parsed_context, context);
+        assert!(matches!(
+            object,
+            FetchObject::Object {
+                group_id: 10,
+                object_id: 0,
+                payload: b"a",
+                ..
+            }
+        ));
+
+        let same_group = FetchObjectInput {
+            group_id: 10,
+            object_id: 1,
+            publisher_priority: 200,
+            properties: &[],
+            payload: b"b",
+            datagram: true,
+        };
+        let (bytes, context) = encode_fetch_object(same_group, Some(&context), false).unwrap();
+        let (object, parsed_context, _) =
+            parse_fetch_object(&bytes, Some(&parsed_context)).unwrap();
+        assert_eq!(parsed_context, context);
+        assert!(matches!(
+            object,
+            FetchObject::Object {
+                group_id: 10,
+                object_id: 1,
+                ..
+            }
+        ));
+
+        let next_group = FetchObjectInput {
+            group_id: 11,
+            object_id: 0,
+            publisher_priority: 200,
+            properties: &[],
+            payload: b"c",
+            datagram: true,
+        };
+        let (bytes, _) = encode_fetch_object(next_group, Some(&context), false).unwrap();
+        let (object, _, _) = parse_fetch_object(&bytes, Some(&parsed_context)).unwrap();
+        assert!(matches!(
+            object,
+            FetchObject::Object {
+                group_id: 11,
+                object_id: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn fetch_object_rejects_descending_groups_in_ascending_mode() {
+        let context = FetchContext {
+            group_id: 10,
+            subgroup_id: None,
+            object_id: 0,
+            publisher_priority: Some(200),
+        };
+        let input = FetchObjectInput {
+            group_id: 9,
+            object_id: 0,
+            publisher_priority: 200,
+            properties: &[],
+            payload: b"x",
+            datagram: true,
+        };
+        assert!(encode_fetch_object(input, Some(&context), false).is_err());
+    }
 }

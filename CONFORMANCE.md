@@ -22,14 +22,14 @@ not implement every draft-22 feature.
 | PUBLISH_SKIPPED | Section 9.19 | encode/parse; host logs it |
 | TRACK_STATUS | Section 9.13 | conformant, including LARGEST_OBJECT |
 | REQUEST_UPDATE | Section 9.5 | conformant, including FORWARD and LARGEST_OBJECT |
-| FETCH / FETCH_OK | Sections 9.11-9.12 | conformant for cached ascending and descending ranges |
+| FETCH / FETCH_OK | Sections 9.11-9.12 | conformant for cached ascending/descending ranges and publisher responses |
 | FETCH_CANCEL | Section 12.5: stream reset CANCELLED 0x1 | conformant |
 | PUBLISH_NAMESPACE | Section 9.14 | conformant |
 | SUBSCRIBE_NAMESPACE / TRACKS | Sections 9.15, 9.18 | conformant on the host |
 | NAMESPACE / NAMESPACE_DONE | Sections 9.16-9.17 | NAMESPACE conformant |
 | Message parameters | Section 9.20 | types and shapes conformant |
 | Location filters | Section 9.20.9 | types 0-5, checked EndGroupDelta |
-| Range filters | Sections 3.3.2, 8.6, 9.20.10-9.20.14 | types 0x25-0x29, SetID, property type, delta ranges |
+| Range filters | Sections 3.3.2, 8.6, 9.20.10-9.20.14 | types 0x25-0x29, SetID, property type, delta ranges, limit/duplicate validation |
 | FILL_PARAMETERS | Sections 3.4, 9.20.15 | count + inner parameters; host fill fetch |
 | Delivery timeouts | Sections 5.2, 9.20.3-9.20.4, 10.1-10.2 | parameters and properties; object timeout check |
 | Subgroup header/object | Section 11.3.1 | flags, fields and all Subgroup ID modes |
@@ -37,8 +37,9 @@ not implement every draft-22 feature.
 | Object datagram | Section 11.2.1 | flags, fields and properties conformant |
 | Fetch header/objects | Section 11.4 | ascending and descending forms |
 | Properties | Section 8.3 | parity (even varint, odd bytes) conformant |
-| Authorization Token | Section 8.9 | Token structure, Alias Types 0x0-0x3 |
+| Authorization Token | Section 8.9 | Token structure, Alias Types 0x0-0x3, alias cache with size limit |
 | Padding | Section 11.5 | stream 0x132B3E28, datagram 0x132B3E29; firmware discards |
+| GOAWAY | Section 9.2 | parse; the firmware reconnects and reissues its requests |
 | Protocol violations | Section 12 | `DecodeError::Invalid`; the firmware closes with 0x3 |
 
 ## Fixes applied during the audit
@@ -112,24 +113,37 @@ not implement every draft-22 feature.
     because the MOQtail relay rejects that type.
 
 16. **Authorization Token** (Section 8.9). Added the Token structure for
-    DELETE, REGISTER, USE_ALIAS and USE_VALUE, including length checks. Token
-    alias caching and authorization policy are not implemented.
+    DELETE, REGISTER, USE_ALIAS and USE_VALUE, including length checks, and a
+    session-local `TokenCache` that enforces MAX_AUTH_TOKEN_CACHE_SIZE,
+    duplicate aliases and unknown aliases. The host `subscribe --auth-token`
+    sends a USE_VALUE token, which the relay parses. Authorization policy is
+    still the application's responsibility.
+
+17. **Publisher-side FETCH** (Sections 9.11-9.12, 11.4). Added `parse_fetch`,
+    FETCH_OK encoding, FETCH_HEADER/FETCH object encoding and a bounded video
+    cache. The host publisher answers an upstream FETCH from the relay; the
+    relay log shows `Upstream FETCH ... accepted`. This also gives the relay a
+    publisher-side path for fill.
+
+18. **GOAWAY reconnect** (Section 9.2). The ESP32 demos now loop around the
+    session: after GOAWAY or connection loss they wait, reconnect, and reissue
+    FETCH, SUBSCRIBE and REQUEST_UPDATE. This is a reconnect-and-resubscribe
+    approximation, not in-session request migration. If the relay is up but
+    the publisher is not, a rejected video SUBSCRIBE also triggers a retry.
 
 ## Remaining scope
 
-- WebTransport, 0-RTT and GOAWAY request migration are transport features; the
-  demo uses native QUIC through `noq`, and the relay handles GOAWAY by closing
-  the session.
-- Fill is implemented on the subscriber side and by the relay, not by the
-  in-repo video publisher.
-- Authorization Tokens are wire-compatible but there is no token cache or
-  authorization policy.
+- WebTransport and 0-RTT are transport features; the demo uses native QUIC
+  through `noq`. GOAWAY is handled by reconnecting and reissuing requests, not
+  by moving in-flight requests to a new session.
 - Delivery timeout enforcement covers the object send check, not the QUIC
   FIN/ack timer for subgroups.
-- MAX_FILTER_RANGES is advertised by the client; the relay enforces it, while
-  the library only validates individual filters.
+- MAX_FILTER_RANGES is advertised by the client and checked by
+  `validate_range_filters`; the relay still enforces it for the demo.
 - Track Property Filters are encoded and parsed but the demo does not filter
   PUBLISH messages by track properties.
+- Authorization policy (deciding whether a token is acceptable) is left to the
+  application; the library provides the token cache and alias resolution.
 
 The host tools are deliberately lenient: they skip malformed data rather than
 closing the session. The library and the M5Stack firmware enforce the
@@ -153,7 +167,7 @@ and the deliberate host-side leniency.
 
 After the fixes:
 
-- `cargo test -p moqumoqu`: 72 passed;
+- `cargo test -p moqumoqu`: 82 passed;
 - interop client: 7/7 cases against the MOQtail relay;
 - M5Stack: cache FETCH, live datagram video, telemetry/control, and
   SUBSCRIBE_UPDATE pause/resume all work;
@@ -162,4 +176,10 @@ After the fixes:
   video, and an object-property filter selected 25 of 25 cached frames;
 - fill: `subscribe --fill` received a fill fetch stream plus live frames;
 - padding: the relay accepted a 64-byte padding stream;
-- delivery timeout parameters were accepted in SUBSCRIBE and PUBLISH.
+- delivery timeout parameters were accepted in SUBSCRIBE and PUBLISH;
+- an AUTHORIZATION_TOKEN USE_VALUE parameter was parsed by the relay and the
+  subscription still delivered 30 frames;
+- publisher-side FETCH: with the relay cache empty, the relay forwarded FETCH
+  upstream and the publisher returned the cached object;
+- GOAWAY: the ESP32 reconnected after the relay restarted, retried while the
+  publisher was absent, and resumed video once both were available.

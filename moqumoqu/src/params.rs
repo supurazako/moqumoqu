@@ -353,6 +353,53 @@ pub fn encode_parameters(entries: &[Entry]) -> Result<Vec<u8>, crate::InvalidDat
     Ok(out)
 }
 
+/// Validates a list of Range Filters against a peer's MAX_FILTER_RANGES.
+///
+/// Returns `InvalidData` for an unknown filter kind, a duplicate
+/// (Type, SetID, PropertyType) combination, a property filter without an even
+/// Property Type, or a Publisher Priority outside 0-255.
+pub fn validate_range_filters(
+    filters: &[(u64, RangeFilter)],
+    limit: u64,
+) -> Result<(), crate::InvalidData> {
+    let mut count = 0u64;
+    let mut seen = Vec::new();
+    for (kind, filter) in filters {
+        let is_property = matches!(
+            *kind,
+            OBJECT_PROPERTY_FILTER | TRACK_PROPERTY_FILTER
+        );
+        let is_other = matches!(
+            *kind,
+            SUBGROUP_FILTER | OBJECT_ID_FILTER | PRIORITY_FILTER
+        );
+        if !is_property && !is_other {
+            return Err(crate::InvalidData);
+        }
+        if is_property != filter.property_type.is_some() {
+            return Err(crate::InvalidData);
+        }
+        if *kind == PRIORITY_FILTER
+            && filter.ranges.iter().any(|range| {
+                range.start > u64::from(u8::MAX)
+                    || range.end.is_some_and(|end| end > u64::from(u8::MAX))
+            })
+        {
+            return Err(crate::InvalidData);
+        }
+        count += filter.ranges.len() as u64;
+        let key = (*kind, filter.set_id, filter.property_type);
+        if seen.contains(&key) {
+            return Err(crate::InvalidData);
+        }
+        seen.push(key);
+    }
+    if count > limit {
+        return Err(crate::InvalidData);
+    }
+    Ok(())
+}
+
 /// Encodes the body of FILL_PARAMETERS: a count followed by parameters.
 pub fn encode_fill_parameters(entries: &[Entry]) -> Result<Vec<u8>, crate::InvalidData> {
     let mut out = Vec::new();
@@ -602,6 +649,55 @@ mod tests {
         }];
         let bytes = encode_fill_parameters(&entries).unwrap();
         assert_eq!(parse_fill_parameters(&bytes), Err(DecodeError::Invalid));
+    }
+
+    #[test]
+    fn range_filter_limits_and_duplicates_are_checked() {
+        let filter = RangeFilter::new(
+            0,
+            None,
+            vec![Range {
+                start: 1,
+                end: Some(2),
+            }],
+        )
+        .unwrap();
+        assert!(validate_range_filters(&[(OBJECT_ID_FILTER, filter.clone())], 1).is_ok());
+        assert!(validate_range_filters(&[(OBJECT_ID_FILTER, filter.clone())], 0).is_err());
+        assert!(
+            validate_range_filters(
+                &[
+                    (OBJECT_ID_FILTER, filter.clone()),
+                    (OBJECT_ID_FILTER, filter.clone())
+                ],
+                2
+            )
+            .is_err()
+        );
+
+        let priority = RangeFilter::new(
+            0,
+            None,
+            vec![Range {
+                start: 0,
+                end: Some(256),
+            }],
+        )
+        .unwrap();
+        assert!(validate_range_filters(&[(PRIORITY_FILTER, priority)], 1).is_err());
+
+        let property = RangeFilter::new(
+            0,
+            None,
+            vec![Range {
+                start: 1,
+                end: Some(2),
+            }],
+        )
+        .unwrap();
+        assert!(
+            validate_range_filters(&[(OBJECT_PROPERTY_FILTER, property)], 1).is_err()
+        );
     }
 
 }
