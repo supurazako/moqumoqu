@@ -78,9 +78,29 @@ pub fn encode_subgroup_header(
     publisher_priority: u8,
     end_of_group: bool,
 ) -> Vec<u8> {
+    encode_subgroup_header_with_properties(
+        track_alias,
+        group_id,
+        publisher_priority,
+        end_of_group,
+        false,
+    )
+}
+
+/// Encodes a subgroup header, optionally announcing an object property block.
+pub fn encode_subgroup_header_with_properties(
+    track_alias: u64,
+    group_id: u64,
+    publisher_priority: u8,
+    end_of_group: bool,
+    has_properties: bool,
+) -> Vec<u8> {
     let mut kind = REQUIRED_BIT | FIRST_OBJECT;
     if end_of_group {
         kind |= END_OF_GROUP;
+    }
+    if has_properties {
+        kind |= PROPERTIES;
     }
 
     let mut out = Vec::new();
@@ -97,6 +117,29 @@ pub fn encode_object(object_id_delta: u64, payload: &[u8]) -> Vec<u8> {
     varint::put(&mut out, object_id_delta);
     varint::put(&mut out, payload.len() as u64);
     out.extend_from_slice(payload);
+    out
+}
+
+/// Encodes one object with a property block.
+pub fn encode_object_with_properties(
+    object_id_delta: u64,
+    properties: &[u8],
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    varint::put(&mut out, object_id_delta);
+    varint::put(&mut out, properties.len() as u64);
+    out.extend_from_slice(properties);
+    varint::put(&mut out, payload.len() as u64);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// LOC Timestamp (type 0x10): microseconds on the publisher's clock.
+pub fn encode_loc_timestamp(timestamp_us: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    varint::put(&mut out, 0x10);
+    varint::put(&mut out, timestamp_us);
     out
 }
 
@@ -332,4 +375,22 @@ mod tests {
         assert_eq!(object.payload, Some(&b"hello"[..]));
         assert_eq!(consumed, stream.len() - header_len);
     }
+    #[test]
+    fn loc_timestamp_object_roundtrip() {
+        let properties = encode_loc_timestamp(123_456);
+        let mut bytes = encode_subgroup_header_with_properties(1, 2, 128, true, true);
+        bytes.extend(encode_object_with_properties(0, &properties, b"frame"));
+
+        let (header, used) = parse_subgroup_header(&bytes).unwrap();
+        assert!(header.has_properties);
+        let (object, _) = parse_object(&bytes[used..], None, true).unwrap();
+        assert_eq!(object.payload, Some(b"frame".as_slice()));
+        assert_eq!(object.properties.len(), 1);
+        assert_eq!(object.properties[0].kind, 0x10);
+        assert_eq!(
+            object.properties[0].value,
+            crate::params::Value::VarInt(123_456)
+        );
+    }
+
 }

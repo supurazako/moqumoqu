@@ -133,6 +133,24 @@ pub fn parse_parameters(input: &[u8], count: u64) -> DecodeResult<(Vec<Entry>, u
     Ok((entries, offset))
 }
 
+/// Parses a property value. Unlike message parameters, track and object
+/// properties use parity alone: even types carry a varint, odd types carry
+/// length-prefixed bytes. LOC Timestamp (0x10) is a varint here, not the
+/// message parameter FORWARD byte.
+fn parse_property_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)> {
+    if kind % 2 == 0 {
+        let (value, len) = varint::get(input)?;
+        Ok((Value::VarInt(value), len))
+    } else {
+        let (len, a) = varint::get(input)?;
+        let len = len as usize;
+        if input.len() < a + len {
+            return Err(NeedMore);
+        }
+        Ok((Value::Bytes(input[a..a + len].to_vec()), a + len))
+    }
+}
+
 /// Parses a track or object property list, which runs to the end of the payload.
 pub fn parse_properties(input: &[u8]) -> DecodeResult<Vec<Entry>> {
     let mut entries = Vec::new();
@@ -141,7 +159,7 @@ pub fn parse_properties(input: &[u8]) -> DecodeResult<Vec<Entry>> {
     while offset < input.len() {
         let (delta, a) = varint::get(&input[offset..])?;
         let kind = previous_type.checked_add(delta).ok_or(NeedMore)?;
-        let (value, b) = parse_value(&input[offset + a..], kind)?;
+        let (value, b) = parse_property_value(&input[offset + a..], kind)?;
         offset += a + b;
         previous_type = kind;
         entries.push(Entry { kind, value });

@@ -69,26 +69,160 @@ pub fn encode_setup(path: &[u8], authority: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A draft-22 Location Filter. End Group fields are deltas from the start
+/// group on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationFilter {
+    None,
+    RelativeStart {
+        start_group: u64,
+    },
+    AbsoluteStart {
+        group: u64,
+        object: u64,
+    },
+    AbsoluteStartGroupEnd {
+        start_group: u64,
+        start_object: u64,
+        end_group: u64,
+    },
+    AbsoluteRange {
+        start_group: u64,
+        start_object: u64,
+        end_group: u64,
+        end_object: u64,
+    },
+    NextObject,
+}
+
+fn put_location_filter(out: &mut Vec<u8>, filter: LocationFilter) {
+    match filter {
+        LocationFilter::None => varint::put(out, 0),
+        LocationFilter::RelativeStart { start_group } => {
+            varint::put(out, 1);
+            varint::put(out, start_group);
+        }
+        LocationFilter::AbsoluteStart { group, object } => {
+            varint::put(out, 2);
+            varint::put(out, group);
+            varint::put(out, object);
+        }
+        LocationFilter::AbsoluteStartGroupEnd {
+            start_group,
+            start_object,
+            end_group,
+        } => {
+            varint::put(out, 3);
+            varint::put(out, start_group);
+            varint::put(out, start_object);
+            varint::put(out, end_group.saturating_sub(start_group));
+        }
+        LocationFilter::AbsoluteRange {
+            start_group,
+            start_object,
+            end_group,
+            end_object,
+        } => {
+            varint::put(out, 4);
+            varint::put(out, start_group);
+            varint::put(out, start_object);
+            varint::put(out, end_group.saturating_sub(start_group));
+            varint::put(out, end_object);
+        }
+        LocationFilter::NextObject => varint::put(out, 5),
+    }
+}
+
+/// Decodes a Location Filter value, including its fields.
+pub fn parse_location_filter(input: &[u8]) -> DecodeResult<(LocationFilter, usize)> {
+    let (kind, a) = varint::get(input)?;
+    let mut offset = a;
+    let filter = match kind {
+        0 => LocationFilter::None,
+        1 => {
+            let (start_group, n) = varint::get(&input[offset..])?;
+            offset += n;
+            LocationFilter::RelativeStart { start_group }
+        }
+        2 => {
+            let (group, n) = varint::get(&input[offset..])?;
+            offset += n;
+            let (object, m) = varint::get(&input[offset..])?;
+            offset += m;
+            LocationFilter::AbsoluteStart { group, object }
+        }
+        3 => {
+            let (start_group, n) = varint::get(&input[offset..])?;
+            offset += n;
+            let (start_object, m) = varint::get(&input[offset..])?;
+            offset += m;
+            let (end_delta, k) = varint::get(&input[offset..])?;
+            offset += k;
+            LocationFilter::AbsoluteStartGroupEnd {
+                start_group,
+                start_object,
+                end_group: start_group.saturating_add(end_delta),
+            }
+        }
+        4 => {
+            let (start_group, n) = varint::get(&input[offset..])?;
+            offset += n;
+            let (start_object, m) = varint::get(&input[offset..])?;
+            offset += m;
+            let (end_delta, k) = varint::get(&input[offset..])?;
+            offset += k;
+            let (end_object, l) = varint::get(&input[offset..])?;
+            offset += l;
+            LocationFilter::AbsoluteRange {
+                start_group,
+                start_object,
+                end_group: start_group.saturating_add(end_delta),
+                end_object,
+            }
+        }
+        5 => LocationFilter::NextObject,
+        _ => return Err(NeedMore),
+    };
+    Ok((filter, offset))
+}
+
 /// SUBSCRIBE asking for objects published from now on (LOCATION_FILTER NextObject).
 pub fn encode_subscribe(
     request_id: u64,
     namespace: &[&[u8]],
     track: &[u8],
 ) -> Vec<u8> {
+    encode_subscribe_with_filter(
+        request_id,
+        namespace,
+        track,
+        LocationFilter::NextObject,
+    )
+}
+
+/// SUBSCRIBE with an explicit Location Filter. Parameters stay sorted by type
+/// delta: FORWARD (0x10), SUBSCRIBER_PRIORITY (0x20), LOCATION_FILTER (0x21),
+/// GROUP_ORDER (0x22, Ascending).
+pub fn encode_subscribe_with_filter(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    filter: LocationFilter,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
     put_tuple_field(&mut payload, track);
-    // Parameters, sorted by type delta: FORWARD (0x10), SUBSCRIBER_PRIORITY
-    // (0x20), LOCATION_FILTER (0x21, NextObject), GROUP_ORDER (0x22, Ascending).
-    varint::put(&mut payload, 4);
+    varint::put(&mut payload, 5);
     varint::put(&mut payload, 0x10);
     payload.push(1);
     varint::put(&mut payload, 0x10);
     payload.push(128);
     varint::put(&mut payload, 0x01);
-    payload.push(5);
+    put_location_filter(&mut payload, filter);
     varint::put(&mut payload, 0x01);
+    payload.push(1);
+    varint::put(&mut payload, 0x13); // INCLUDE_PROPERTIES - GROUP_ORDER
     payload.push(1);
 
     let mut out = Vec::new();
@@ -109,7 +243,7 @@ pub fn encode_subscribe_with_rendezvous_timeout(
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
     put_tuple_field(&mut payload, track);
-    varint::put(&mut payload, 5);
+    varint::put(&mut payload, 6);
     varint::put(&mut payload, 0x04);
     varint::put(&mut payload, timeout_ms);
     varint::put(&mut payload, 0x0C); // FORWARD - RENDEZVOUS_TIMEOUT
@@ -119,6 +253,8 @@ pub fn encode_subscribe_with_rendezvous_timeout(
     varint::put(&mut payload, 0x01); // LOCATION_FILTER - SUBSCRIBER_PRIORITY
     payload.push(5);
     varint::put(&mut payload, 0x01); // GROUP_ORDER - LOCATION_FILTER
+    payload.push(1);
+    varint::put(&mut payload, 0x13); // INCLUDE_PROPERTIES - GROUP_ORDER
     payload.push(1);
 
     let mut out = Vec::new();
@@ -623,15 +759,16 @@ mod tests {
             bytes,
             [
                 0x03, // message type
-                0x00, 0x19, // payload length 25
+                0x00, 0x1b, // payload length 27
                 0x00, // request id
                 0x01, 0x08, b'm', b'o', b'q', b'u', b'm', b'o', b'q', b'u', // namespace
                 0x04, b't', b'e', b'x', b't', // track name
-                0x04, // four parameters
+                0x05, // five parameters
                 0x10, 0x01, // FORWARD
                 0x10, 0x80, // SUBSCRIBER_PRIORITY
                 0x01, 0x05, // LOCATION_FILTER NextObject
                 0x01, 0x01, // GROUP_ORDER Ascending
+                0x13, 0x01, // INCLUDE_PROPERTIES
             ]
         );
     }
@@ -658,7 +795,7 @@ mod tests {
         let (track_len, n) = varint::get(&payload[offset..]).unwrap();
         offset += n + track_len as usize;
         let (param_count, n) = varint::get(&payload[offset..]).unwrap();
-        assert_eq!(param_count, 5);
+        assert_eq!(param_count, 6);
         offset += n;
         let (kind, n) = varint::get(&payload[offset..]).unwrap();
         assert_eq!(kind, 0x04);
@@ -872,6 +1009,77 @@ mod tests {
         let namespace = parse_namespace(&payload).unwrap();
         assert_eq!(namespace.suffix, vec![b"room".to_vec(), b"video".to_vec()]);
         assert!(namespace.parameters.is_empty());
+    }
+
+    #[test]
+    fn absolute_range_filter_roundtrip() {
+        let filter = LocationFilter::AbsoluteRange {
+            start_group: 10,
+            start_object: 2,
+            end_group: 12,
+            end_object: 3,
+        };
+        let mut bytes = Vec::new();
+        put_location_filter(&mut bytes, filter);
+        let (parsed, used) = parse_location_filter(&bytes).unwrap();
+        assert_eq!(parsed, filter);
+        assert_eq!(used, bytes.len());
+    }
+
+    #[test]
+    fn subscribe_with_absolute_start_filter() {
+        let filter = LocationFilter::AbsoluteStart {
+            group: 42,
+            object: 0,
+        };
+        let bytes = encode_subscribe_with_filter(1, &[b"moqumoqu"], b"video", filter);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE);
+
+        let (_, a) = varint::get(message.payload).unwrap();
+        let (fields, b) = varint::get(&message.payload[a..]).unwrap();
+        let mut offset = a + b;
+        for _ in 0..fields {
+            let (len, n) = varint::get(&message.payload[offset..]).unwrap();
+            offset += n + len as usize;
+        }
+        let (len, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n + len as usize;
+        let (param_count, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n;
+        assert_eq!(param_count, 5);
+
+        // FORWARD
+        let (delta, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n;
+        assert_eq!(delta, 0x10);
+        offset += 1;
+        // SUBSCRIBER_PRIORITY
+        let (delta, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n;
+        assert_eq!(delta, 0x10);
+        offset += 1;
+        // LOCATION_FILTER
+        let (delta, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n;
+        assert_eq!(delta, 0x01);
+        let (parsed, used) = parse_location_filter(&message.payload[offset..]).unwrap();
+        offset += used;
+        assert_eq!(parsed, filter);
+        // GROUP_ORDER
+        let (delta, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n;
+        assert_eq!(delta, 0x01);
+        assert_eq!(message.payload[offset], 1);
+    }
+
+    #[test]
+    fn relative_start_filter_roundtrip() {
+        let filter = LocationFilter::RelativeStart { start_group: 3 };
+        let mut bytes = Vec::new();
+        put_location_filter(&mut bytes, filter);
+        let (parsed, _) = parse_location_filter(&bytes).unwrap();
+        assert_eq!(parsed, filter);
     }
 
 }

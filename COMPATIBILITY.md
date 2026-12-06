@@ -26,8 +26,8 @@ no = not implemented.
 | Subscriber priority | yes | yes (fixed 128) | yes (fixed 128) |
 | Priority update | yes | no | no |
 | LOCATION_FILTER NextObject | yes | yes | yes |
-| Absolute / range filters | yes | no | no |
-| Object properties | yes | partial (parse) | partial (parse) |
+| Absolute / range filters | yes | yes (SUBSCRIBE and FETCH) | no (firmware uses NextObject) |
+| Object properties | yes | yes (parity; LOC timestamp) | partial (parse) |
 | End of group | yes | yes | yes |
 | End of track | yes | no | no |
 | Fetch header / fetch objects | yes | yes (ascending) | yes (first object) |
@@ -55,8 +55,10 @@ plane, not the media plane above.
 4. **Discovery** (done on the host): SUBSCRIBE_NAMESPACE and
    SUBSCRIBE_TRACKS; the host prints namespace catch-up and accepts pushed
    PUBLISH. Device discovery is not needed for the demo.
-5. **Filters and properties**: absolute/range filters, end-of-track objects,
-   prior-object-ID-gap properties.
+5. **Filters and properties** (host done): NextObject, RelativeStart,
+   AbsoluteStart, AbsoluteStartGroupEnd, and AbsoluteRange; LOC Timestamp
+   properties and host-side latency. The ESP32 still subscribes with
+   NextObject and parses but does not display properties.
 6. **Performance**: hardware AES-GCM for QUIC packets, then larger windows and
    higher object rates.
 
@@ -87,3 +89,11 @@ contain a response and the message that follows it (for example REQUEST_OK and
 the first NAMESPACE, or SUBSCRIBE_OK and PUBLISH_DONE). The client therefore
 reads exactly the type bytes, the two length bytes, and the declared payload,
 so the next message is not consumed and discarded.
+
+## Filters and properties
+
+SUBSCRIBE carries `INCLUDE_PROPERTIES=1`, so the relay forwards object
+properties. The video publisher stamps each object with a LOC Timestamp
+(`0x10`, microseconds); the host subscriber reports the difference as latency.
+Property lists use parity for their value shape (even: varint, odd: bytes),
+which differs from the message-parameter shape table.
