@@ -62,8 +62,8 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
         .max_concurrent_bidi_streams(2u32.into())
         .max_concurrent_uni_streams(8u32.into())
         .stream_receive_window(4096u32.into())
-        .receive_window(16_384u32.into())
-        .send_window(16_384);
+        .receive_window(8_192u32.into())
+        .send_window(8_192);
     client_config.transport_config(Arc::new(transport));
 
     let mut key = [0; 64];
@@ -262,7 +262,6 @@ fn bench_plan() -> Option<Vec<(usize, u64)>> {
         .unwrap_or(10);
     if option_env!("BENCH_SWEEP").is_some() {
         return Some(vec![
-            (256, count),
             (1024, count),
             (4096, count),
             (8192, count),
@@ -279,6 +278,12 @@ fn free_internal_heap() -> u32 {
     unsafe { esp_idf_svc::sys::esp_get_free_internal_heap_size() }
 }
 
+fn largest_internal_block() -> usize {
+    let caps = esp_idf_svc::sys::MALLOC_CAP_INTERNAL | esp_idf_svc::sys::MALLOC_CAP_8BIT;
+    // Reads heap statistics only.
+    unsafe { esp_idf_svc::sys::heap_caps_get_largest_free_block(caps) }
+}
+
 /// Publishes a fixed-size burst on the text track, for measuring limits.
 async fn bench_publish(
     connection: noq::Connection,
@@ -292,8 +297,9 @@ async fn bench_publish(
 
     for (size, count) in plan {
         log::info!(
-            "bench group: {count} objects of {size} bytes, free heap {}",
-            free_internal_heap()
+            "bench group: {count} objects of {size} bytes, free heap {}, largest block {}",
+            free_internal_heap(),
+            largest_internal_block()
         );
         for index in 0..count {
             let start = Instant::now();
@@ -313,9 +319,10 @@ async fn bench_publish(
             }
             stream.finish()?;
             log::info!(
-                "bench {index}: {size} bytes in {} ms, free heap {}",
+                "bench {index}: {size} bytes in {} ms, free heap {}, largest block {}",
                 start.elapsed().as_millis(),
-                free_internal_heap()
+                free_internal_heap(),
+                largest_internal_block()
             );
             group_id += 1;
             tokio::time::sleep(Duration::from_millis(100)).await;
