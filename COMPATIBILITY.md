@@ -27,7 +27,7 @@ no = not implemented.
 | Priority update | yes | no | no |
 | LOCATION_FILTER NextObject | yes | yes | yes |
 | Absolute / range filters | yes | yes (SUBSCRIBE and FETCH) | yes (video filter env) |
-| Object properties | yes | yes (parity; LOC timestamp) | partial (parse) |
+| Object properties | yes | yes (parity; LOC timestamp) | partial (timestamp/delta) |
 | End of group | yes | yes | yes |
 | End of track | yes | no | no |
 | Fetch header / fetch objects | yes | yes (ascending) | yes (first object) |
@@ -58,8 +58,9 @@ plane, not the media plane above.
 5. **Filters and properties** (host and firmware filters done): NextObject,
    RelativeStart, AbsoluteStart, AbsoluteStartGroupEnd, and AbsoluteRange; LOC
    Timestamp properties and host-side latency. The ESP32 video filter is
-   build-time configurable; the firmware parses properties but does not display
-   latency.
+   build-time configurable. The ESP32 has no synchronized clock, so it logs the
+   publisher timestamp and the inter-frame delta; end-to-end latency is measured
+   on the host.
 6. **Performance**: hardware AES-GCM for QUIC packets, then larger windows and
    higher object rates.
 

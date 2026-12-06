@@ -40,7 +40,31 @@ pub fn encode_datagram(
     end_of_group: bool,
     payload: &[u8],
 ) -> Vec<u8> {
+    encode_datagram_with_properties(
+        track_alias,
+        group_id,
+        object_id,
+        publisher_priority,
+        end_of_group,
+        &[],
+        payload,
+    )
+}
+
+/// Encodes a payload datagram with a property block.
+pub fn encode_datagram_with_properties(
+    track_alias: u64,
+    group_id: u64,
+    object_id: u64,
+    publisher_priority: Option<u8>,
+    end_of_group: bool,
+    properties: &[u8],
+    payload: &[u8],
+) -> Vec<u8> {
     let mut kind = 0u8;
+    if !properties.is_empty() {
+        kind |= PROPERTIES;
+    }
     if object_id == 0 {
         kind |= ZERO_OBJECT_ID;
     }
@@ -60,6 +84,10 @@ pub fn encode_datagram(
     }
     if let Some(priority) = publisher_priority {
         out.push(priority);
+    }
+    if !properties.is_empty() {
+        varint::put(&mut out, properties.len() as u64);
+        out.extend_from_slice(properties);
     }
     out.extend_from_slice(payload);
     out
@@ -190,4 +218,26 @@ mod tests {
         let bytes = encode_datagram(1, 2, 3, Some(4), false, b"payload");
         assert!(parse_datagram(&bytes[..3]).is_err());
     }
+    #[test]
+    fn datagram_with_loc_timestamp() {
+        let properties = crate::data::encode_loc_timestamp(123_456);
+        let bytes = encode_datagram_with_properties(
+            7,
+            42,
+            0,
+            Some(200),
+            true,
+            &properties,
+            b"frame",
+        );
+        let (datagram, _) = parse_datagram(&bytes).unwrap();
+        assert_eq!(datagram.payload, Some(b"frame".as_slice()));
+        assert_eq!(datagram.properties.len(), 1);
+        assert_eq!(datagram.properties[0].kind, 0x10);
+        assert_eq!(
+            datagram.properties[0].value,
+            crate::params::Value::VarInt(123_456)
+        );
+    }
+
 }
