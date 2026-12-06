@@ -24,8 +24,14 @@ firmware configuration, and the PC subscriber).
 
 ## Status
 
-MOQT draft-22 over raw QUIC. The M5Stack Basic publishes and subscribes to one
-text track through an external MOQtail relay.
+MOQT draft-22 over raw QUIC. The library covers the control plane used by the
+demo, subgroup streams, publisher/subscriber priority, the NextObject filter,
+and object datagrams. The M5Stack Basic demo in this repository publishes and
+subscribes to a text track; the separate video demo adds video, telemetry,
+control, and benchmark tracks.
+
+See [COMPATIBILITY.md](COMPATIBILITY.md) for the feature matrix against the
+MOQtail reference client and the parity plan.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 
@@ -41,6 +47,9 @@ Known limitations:
 - The relay certificate is pinned and its validity period is not checked, so
   the device does not need a synchronized clock.
 - The relay is an external implementation (MOQtail); no relay is included.
-- WebTransport, media, FETCH and datagrams are not implemented.
-- One track (`moqumoqu/text`), one object per subgroup stream.
-- The device starts one MOQT session at boot; reconnection is not implemented.
+- WebTransport and FETCH are not implemented.
+- The main text firmware uses one track (`moqumoqu/text`) and one object per
+  subgroup stream. The video demo uses several tracks and both subgroup and
+  datagram delivery.
+- The main text firmware starts one MOQT session at boot; the video demo
+  reconnects on failure.

@@ -1,10 +1,11 @@
 //! Minimal MOQT (draft-22) message encoding and decoding.
 //!
-//! Only what moqumoqu needs: SETUP, SUBSCRIBE, SUBSCRIBE_OK, and subgroup
-//! data streams. The wire format follows draft-ietf-moq-transport-22.
+//! The wire format follows draft-ietf-moq-transport-22. Control messages,
+//! subgroup streams, and object datagrams are covered.
 
 pub mod control;
 pub mod data;
+pub mod datagram;
 pub mod params;
 pub mod varint;
 
