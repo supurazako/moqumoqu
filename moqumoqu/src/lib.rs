@@ -3,6 +3,7 @@
 //! The wire format follows draft-ietf-moq-transport-22. Control messages,
 //! subgroup streams, object datagrams, and FETCH streams are covered.
 
+pub mod auth;
 pub mod control;
 pub mod data;
 pub mod datagram;

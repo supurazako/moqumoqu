@@ -1,6 +1,6 @@
 //! Subgroup data streams: header and object framing.
 
-use crate::{DecodeError, DecodeResult, NeedMore, varint};
+use crate::{DecodeError, DecodeResult, varint};
 
 const PROPERTIES: u8 = 0x01;
 const SUBGROUP_ID_MODE_MASK: u8 = 0x06;
@@ -45,13 +45,47 @@ pub fn is_subgroup_type(kind: u64) -> bool {
     kind & u64::from(REQUIRED_BIT) != 0 && kind <= 0xFF
 }
 
+/// Padding stream type (Section 11.5.1).
+pub const PADDING_STREAM_TYPE: u64 = 0x132B3E28;
+/// Padding datagram type (Section 11.5.2).
+pub const PADDING_DATAGRAM_TYPE: u64 = 0x132B3E29;
+
+/// True when a unidirectional stream is a padding stream.
+pub fn is_padding_stream(kind: u64) -> bool {
+    kind == PADDING_STREAM_TYPE
+}
+
+/// True when a datagram starts with the padding datagram type.
+pub fn is_padding_datagram(input: &[u8]) -> bool {
+    matches!(varint::get(input), Ok((PADDING_DATAGRAM_TYPE, _)))
+}
+
+/// Encodes a padding stream: type followed by `len` zero bytes.
+pub fn encode_padding_stream(len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len + 8);
+    varint::put(&mut out, PADDING_STREAM_TYPE);
+    out.resize(out.len() + len, 0);
+    out
+}
+
+/// Encodes a padding datagram: type followed by `len` zero bytes.
+pub fn encode_padding_datagram(len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len + 8);
+    varint::put(&mut out, PADDING_DATAGRAM_TYPE);
+    out.resize(out.len() + len, 0);
+    out
+}
+
 pub fn parse_subgroup_header(input: &[u8]) -> DecodeResult<(SubgroupHeader, usize)> {
     let (kind, a) = varint::get(input)?;
     if kind > u64::from(u8::MAX) {
         return Err(DecodeError::Invalid);
     }
     let kind = kind as u8;
-    if kind & REQUIRED_BIT == 0 || kind & 0x80 != 0 || kind & SUBGROUP_ID_MODE_MASK == SUBGROUP_ID_MODE_MASK {
+    if kind & REQUIRED_BIT == 0
+        || kind & 0x80 != 0
+        || kind & SUBGROUP_ID_MODE_MASK == SUBGROUP_ID_MODE_MASK
+    {
         return Err(DecodeError::Invalid);
     }
 
@@ -413,7 +447,10 @@ mod tests {
     #[test]
     fn partial_object_needs_more() {
         let bytes = encode_object(0, b"hello");
-        assert_eq!(parse_object(&bytes[..3], None, false), Err(DecodeError::NeedMore));
+        assert_eq!(
+            parse_object(&bytes[..3], None, false),
+            Err(DecodeError::NeedMore)
+        );
     }
 
     #[test]
@@ -492,4 +529,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn padding_stream_and_datagram_are_recognised() {
+        let stream = encode_padding_stream(16);
+        let (kind, _) = varint::get(&stream).unwrap();
+        assert!(is_padding_stream(kind));
+        assert_eq!(&stream[stream.len() - 16..], &[0u8; 16]);
+
+        let datagram = encode_padding_datagram(4);
+        assert!(is_padding_datagram(&datagram));
+        assert!(!is_padding_datagram(&[0x00]));
+    }
 }

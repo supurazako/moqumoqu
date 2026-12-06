@@ -396,6 +396,17 @@ async fn read_data_stream(mut stream: noq::RecvStream) -> Result<(), Box<dyn Err
 
     while !eof || !buffer.is_empty() {
         if header.is_none() {
+            if let Ok((kind, _)) = moqumoqu::varint::get(&buffer) {
+                if moqumoqu::data::is_padding_stream(kind) {
+                    let mut chunk = [0u8; 512];
+                    while let Ok(Some(n)) = stream.read(&mut chunk).await {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
             if let Ok((parsed, consumed)) = moqumoqu::data::parse_subgroup_header(&buffer) {
                 buffer.drain(..consumed);
                 header = Some(parsed);

@@ -5,19 +5,147 @@
 
 use crate::{DecodeError, DecodeResult, NeedMore, varint};
 
-const LARGEST_OBJECT: u64 = 0x09;
-const FORWARD: u64 = 0x10;
-const SUBSCRIBER_PRIORITY: u64 = 0x20;
-const LOCATION_FILTER: u64 = 0x21;
-const GROUP_ORDER: u64 = 0x22;
-const SWITCH_FROM: u64 = 0x24;
-const SUBGROUP_FILTER: u64 = 0x25;
-const OBJECT_ID_FILTER: u64 = 0x26;
-const PRIORITY_FILTER: u64 = 0x27;
-const OBJECT_PROPERTY_FILTER: u64 = 0x28;
-const TRACK_PROPERTY_FILTER: u64 = 0x29;
-const TRACK_NAMESPACE_PREFIX: u64 = 0x34;
-const INCLUDE_PROPERTIES: u64 = 0x35;
+pub const OBJECT_DELIVERY_TIMEOUT: u64 = 0x02;
+pub const AUTHORIZATION_TOKEN: u64 = 0x03;
+pub const SUBGROUP_DELIVERY_TIMEOUT: u64 = 0x06;
+pub const LARGEST_OBJECT: u64 = 0x09;
+pub const FILL_TIMEOUT: u64 = 0x0A;
+pub const FORWARD: u64 = 0x10;
+pub const SUBSCRIBER_PRIORITY: u64 = 0x20;
+pub const LOCATION_FILTER: u64 = 0x21;
+pub const GROUP_ORDER: u64 = 0x22;
+pub const FILL_PARAMETERS: u64 = 0x23;
+pub const SWITCH_FROM: u64 = 0x24;
+pub const SUBGROUP_FILTER: u64 = 0x25;
+pub const OBJECT_ID_FILTER: u64 = 0x26;
+pub const PRIORITY_FILTER: u64 = 0x27;
+pub const OBJECT_PROPERTY_FILTER: u64 = 0x28;
+pub const TRACK_PROPERTY_FILTER: u64 = 0x29;
+pub const TRACK_NAMESPACE_PREFIX: u64 = 0x34;
+pub const INCLUDE_PROPERTIES: u64 = 0x35;
+
+/// An inclusive range in a Range Filter. `end` is `None` for an open range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Range {
+    pub start: u64,
+    pub end: Option<u64>,
+}
+
+impl Range {
+    pub fn contains(&self, value: u64) -> bool {
+        value >= self.start && self.end.is_none_or(|end| value <= end)
+    }
+}
+
+/// A draft-22 Range Filter (types 0x25-0x29).
+///
+/// Filters with the same `set_id` are ANDed; different sets are ORed. This
+/// type only represents one parameter; combining sets is the publisher's job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangeFilter {
+    pub set_id: u8,
+    pub property_type: Option<u64>,
+    pub ranges: Vec<Range>,
+}
+
+impl RangeFilter {
+    /// Builds a filter, checking that ranges ascend and only the last is open.
+    pub fn new(
+        set_id: u8,
+        property_type: Option<u64>,
+        ranges: Vec<Range>,
+    ) -> Result<Self, crate::InvalidData> {
+        let mut previous_end = 0u64;
+        for (index, range) in ranges.iter().enumerate() {
+            if range.start < previous_end {
+                return Err(crate::InvalidData);
+            }
+            match range.end {
+                Some(end) if end >= range.start => previous_end = end,
+                Some(_) => return Err(crate::InvalidData),
+                None if index + 1 == ranges.len() => {}
+                None => return Err(crate::InvalidData),
+            }
+        }
+        if property_type.is_some_and(|kind| kind % 2 != 0) {
+            return Err(crate::InvalidData);
+        }
+        Ok(Self {
+            set_id,
+            property_type,
+            ranges,
+        })
+    }
+
+    /// True when `value` falls in any of this filter's ranges.
+    pub fn matches(&self, value: u64) -> bool {
+        self.ranges.iter().any(|range| range.contains(value))
+    }
+
+    /// Encodes the parameter value body: SetID, optional Property Type, then
+    /// delta-encoded ranges. The parameter Type and Length are not included.
+    pub fn encode_body(&self) -> Result<Vec<u8>, crate::InvalidData> {
+        let mut out = Vec::new();
+        out.push(self.set_id);
+        if let Some(property_type) = self.property_type {
+            varint::put(&mut out, property_type);
+        }
+        let mut previous_end = 0u64;
+        for (index, range) in self.ranges.iter().enumerate() {
+            varint::put(&mut out, range.start - previous_end);
+            match range.end {
+                Some(end) => {
+                    varint::put(&mut out, end - range.start);
+                    previous_end = end;
+                }
+                None if index + 1 == self.ranges.len() => {}
+                None => return Err(crate::InvalidData),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Decodes a non-empty parameter value body for `kind`.
+    pub fn parse_body(kind: u64, input: &[u8]) -> DecodeResult<Self> {
+        let has_property = matches!(kind, OBJECT_PROPERTY_FILTER | TRACK_PROPERTY_FILTER);
+        let set_id = *input.first().ok_or(NeedMore)?;
+        let mut offset = 1;
+        let property_type = if has_property {
+            let (property_type, n) = varint::get(&input[offset..])?;
+            offset += n;
+            Some(property_type)
+        } else {
+            None
+        };
+        let mut ranges = Vec::new();
+        let mut previous_end = 0u64;
+        while offset < input.len() {
+            let (start_delta, a) = varint::get(&input[offset..])?;
+            offset += a;
+            let start = previous_end
+                .checked_add(start_delta)
+                .ok_or(DecodeError::Invalid)?;
+            let end = if offset < input.len() {
+                let (end_delta, b) = varint::get(&input[offset..])?;
+                offset += b;
+                let end = start.checked_add(end_delta).ok_or(DecodeError::Invalid)?;
+                previous_end = end;
+                Some(end)
+            } else {
+                None
+            };
+            ranges.push(Range { start, end });
+        }
+        if property_type.is_some_and(|kind| kind % 2 != 0) {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(Self {
+            set_id,
+            property_type,
+            ranges,
+        })
+    }
+}
 
 /// The decoded wire value of a parameter or property.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,8 +153,18 @@ pub enum Value {
     VarInt(u64),
     Uint8(u8),
     Bytes(Vec<u8>),
-    Location { group: u64, object: u64 },
-    Filter(u64),
+    Location {
+        group: u64,
+        object: u64,
+    },
+    Filter {
+        kind: u64,
+        fields: Vec<u64>,
+    },
+    RangeFilter(RangeFilter),
+    Namespace(Vec<Vec<u8>>),
+    /// A length-prefixed value of length zero, which removes a filter.
+    Empty,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +179,7 @@ enum Shape {
     Bytes,
     Location,
     Filter,
+    RangeFilter,
     Namespace,
 }
 
@@ -50,12 +189,12 @@ fn shape(kind: u64) -> Shape {
         LARGEST_OBJECT => Shape::Location,
         LOCATION_FILTER => Shape::Filter,
         TRACK_NAMESPACE_PREFIX => Shape::Namespace,
-        SWITCH_FROM
-        | SUBGROUP_FILTER
+        SUBGROUP_FILTER
         | OBJECT_ID_FILTER
         | PRIORITY_FILTER
         | OBJECT_PROPERTY_FILTER
-        | TRACK_PROPERTY_FILTER => Shape::Bytes,
+        | TRACK_PROPERTY_FILTER => Shape::RangeFilter,
+        SWITCH_FROM => Shape::Bytes,
         _ if kind % 2 == 0 => Shape::VarInt,
         _ => Shape::Bytes,
     }
@@ -99,23 +238,50 @@ fn parse_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)> {
                 _ => return Err(DecodeError::Invalid),
             };
             let mut consumed = a;
+            let mut values = Vec::with_capacity(fields);
             for _ in 0..fields {
-                let (_, len) = varint::get(&input[consumed..])?;
+                let (value, len) = varint::get(&input[consumed..])?;
                 consumed += len;
+                values.push(value);
             }
-            Ok((Value::Filter(filter), consumed))
+            Ok((
+                Value::Filter {
+                    kind: filter,
+                    fields: values,
+                },
+                consumed,
+            ))
+        }
+        Shape::RangeFilter => {
+            let (len, a) = varint::get(input)?;
+            let len = len as usize;
+            if len > u16::MAX as usize {
+                return Err(DecodeError::Invalid);
+            }
+            if input.len() < a + len {
+                return Err(DecodeError::NeedMore);
+            }
+            if len == 0 {
+                return Ok((Value::Empty, a));
+            }
+            let filter = RangeFilter::parse_body(kind, &input[a..a + len])?;
+            Ok((Value::RangeFilter(filter), a + len))
         }
         Shape::Namespace => {
             let (count, a) = varint::get(input)?;
             let mut consumed = a;
+            let mut fields = Vec::new();
             for _ in 0..count {
                 let (len, b) = varint::get(&input[consumed..])?;
-                consumed += b + len as usize;
-                if input.len() < consumed {
+                consumed += b;
+                let len = len as usize;
+                if input.len() < consumed + len {
                     return Err(DecodeError::NeedMore);
                 }
+                fields.push(input[consumed..consumed + len].to_vec());
+                consumed += len;
             }
-            Ok((Value::Bytes(input[a..consumed].to_vec()), consumed))
+            Ok((Value::Namespace(fields), consumed))
         }
     }
 }
@@ -134,6 +300,113 @@ pub fn parse_parameters(input: &[u8], count: u64) -> DecodeResult<(Vec<Entry>, u
         entries.push(Entry { kind, value });
     }
     Ok((entries, offset))
+}
+
+fn encode_value(out: &mut Vec<u8>, value: &Value) -> Result<(), crate::InvalidData> {
+    match value {
+        Value::VarInt(value) => varint::put(out, *value),
+        Value::Uint8(value) => out.push(*value),
+        Value::Bytes(bytes) => {
+            varint::put(out, bytes.len() as u64);
+            out.extend_from_slice(bytes);
+        }
+        Value::Location { group, object } => {
+            varint::put(out, *group);
+            varint::put(out, *object);
+        }
+        Value::Filter { kind, fields } => {
+            varint::put(out, *kind);
+            for field in fields {
+                varint::put(out, *field);
+            }
+        }
+        Value::RangeFilter(filter) => {
+            let body = filter.encode_body()?;
+            varint::put(out, body.len() as u64);
+            out.extend_from_slice(&body);
+        }
+        Value::Namespace(fields) => {
+            varint::put(out, fields.len() as u64);
+            for field in fields {
+                varint::put(out, field.len() as u64);
+                out.extend_from_slice(field);
+            }
+        }
+        Value::Empty => varint::put(out, 0),
+    }
+    Ok(())
+}
+
+/// Encodes parameters with delta-encoded types. Entries must be sorted by type.
+pub fn encode_parameters(entries: &[Entry]) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut out = Vec::new();
+    let mut previous_type = 0u64;
+    for entry in entries {
+        let delta = entry
+            .kind
+            .checked_sub(previous_type)
+            .ok_or(crate::InvalidData)?;
+        varint::put(&mut out, delta);
+        encode_value(&mut out, &entry.value)?;
+        previous_type = entry.kind;
+    }
+    Ok(out)
+}
+
+/// Encodes the body of FILL_PARAMETERS: a count followed by parameters.
+pub fn encode_fill_parameters(entries: &[Entry]) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut out = Vec::new();
+    varint::put(&mut out, entries.len() as u64);
+    out.extend_from_slice(&encode_parameters(entries)?);
+    Ok(out)
+}
+
+/// Decodes the body of FILL_PARAMETERS. Only the parameter types listed in
+/// Section 9.20.15 may appear inside it.
+pub fn parse_fill_parameters(input: &[u8]) -> DecodeResult<Vec<Entry>> {
+    let (count, a) = varint::get(input)?;
+    let (entries, used) = parse_parameters(&input[a..], count)?;
+    if a + used != input.len() {
+        return Err(DecodeError::Invalid);
+    }
+    let allowed = [
+        FILL_TIMEOUT,
+        SUBSCRIBER_PRIORITY,
+        LOCATION_FILTER,
+        GROUP_ORDER,
+        SUBGROUP_FILTER,
+        OBJECT_ID_FILTER,
+        PRIORITY_FILTER,
+        OBJECT_PROPERTY_FILTER,
+    ];
+    if entries.iter().any(|entry| !allowed.contains(&entry.kind)) {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(entries)
+}
+
+/// Encodes track or object properties. Even types carry a varint, odd types
+/// carry length-prefixed bytes; types are delta-encoded.
+pub fn encode_properties(entries: &[Entry]) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut out = Vec::new();
+    let mut previous_type = 0u64;
+    for entry in entries {
+        let delta = entry
+            .kind
+            .checked_sub(previous_type)
+            .ok_or(crate::InvalidData)?;
+        varint::put(&mut out, delta);
+        match (entry.kind % 2, &entry.value) {
+            (0, Value::VarInt(value)) => varint::put(&mut out, *value),
+            (1, Value::Bytes(bytes)) => {
+                varint::put(&mut out, bytes.len() as u64);
+                out.extend_from_slice(bytes);
+            }
+            _ => return Err(crate::InvalidData),
+        }
+        previous_type = entry.kind;
+    }
+    Ok(out)
 }
 
 /// Parses a property value. Unlike message parameters, track and object
@@ -197,13 +470,76 @@ mod tests {
             entries[0],
             Entry {
                 kind: LARGEST_OBJECT,
-                value: Value::Location { group: 10, object: 2 }
+                value: Value::Location {
+                    group: 10,
+                    object: 2
+                }
             }
         );
         assert_eq!(entries[1].kind, FORWARD);
         assert_eq!(entries[1].value, Value::Uint8(1));
         assert_eq!(entries[2].kind, LOCATION_FILTER);
-        assert_eq!(entries[2].value, Value::Filter(5));
+        assert_eq!(
+            entries[2].value,
+            Value::Filter {
+                kind: 5,
+                fields: Vec::new()
+            }
+        );
+    }
+
+    #[test]
+    fn range_filter_roundtrip_and_matching() {
+        let filter = RangeFilter::new(
+            1,
+            None,
+            vec![
+                Range {
+                    start: 3,
+                    end: Some(5),
+                },
+                Range {
+                    start: 10,
+                    end: Some(15),
+                },
+            ],
+        )
+        .unwrap();
+        let body = filter.encode_body().unwrap();
+        // SetID, then Start=3, End delta=2, Start delta=5, End delta=5.
+        assert_eq!(body, [1, 3, 2, 5, 5]);
+        let parsed = RangeFilter::parse_body(SUBGROUP_FILTER, &body).unwrap();
+        assert_eq!(parsed, filter);
+        assert!(filter.matches(3));
+        assert!(filter.matches(15));
+        assert!(!filter.matches(6));
+    }
+
+    #[test]
+    fn range_filter_parameters_roundtrip() {
+        let filter = RangeFilter::new(
+            2,
+            Some(0x40),
+            vec![Range {
+                start: 10,
+                end: Some(20),
+            }],
+        )
+        .unwrap();
+        let entries = vec![
+            Entry {
+                kind: OBJECT_DELIVERY_TIMEOUT,
+                value: Value::VarInt(500),
+            },
+            Entry {
+                kind: OBJECT_PROPERTY_FILTER,
+                value: Value::RangeFilter(filter.clone()),
+            },
+        ];
+        let bytes = encode_parameters(&entries).unwrap();
+        let (parsed, consumed) = parse_parameters(&bytes, 2).unwrap();
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(parsed, entries);
     }
 
     #[test]
@@ -229,4 +565,43 @@ mod tests {
         varint::put(&mut bytes, 10);
         assert_eq!(parse_parameters(&bytes, 1), Err(DecodeError::NeedMore));
     }
+    #[test]
+    fn fill_parameters_roundtrip() {
+        let entries = vec![Entry {
+            kind: LOCATION_FILTER,
+            value: Value::Filter {
+                kind: 1,
+                fields: vec![1],
+            },
+        }];
+        let bytes = encode_fill_parameters(&entries).unwrap();
+        assert_eq!(bytes, [0x01, 0x21, 0x01, 0x01]);
+        assert_eq!(parse_fill_parameters(&bytes).unwrap(), entries);
+    }
+    #[test]
+    fn authorization_token_parameter_roundtrip() {
+        let token = crate::auth::Token::register(2, 7, b"secret");
+        let entries = vec![Entry {
+            kind: AUTHORIZATION_TOKEN,
+            value: Value::Bytes(token.encode().unwrap()),
+        }];
+        let bytes = encode_parameters(&entries).unwrap();
+        let (parsed, consumed) = parse_parameters(&bytes, 1).unwrap();
+        assert_eq!(consumed, bytes.len());
+        let Value::Bytes(body) = &parsed[0].value else {
+            panic!("AUTHORIZATION_TOKEN must be bytes");
+        };
+        assert_eq!(crate::auth::Token::parse(body).unwrap().0, token);
+    }
+
+    #[test]
+    fn fill_parameters_reject_other_types() {
+        let entries = vec![Entry {
+            kind: FORWARD,
+            value: Value::Uint8(1),
+        }];
+        let bytes = encode_fill_parameters(&entries).unwrap();
+        assert_eq!(parse_fill_parameters(&bytes), Err(DecodeError::Invalid));
+    }
+
 }

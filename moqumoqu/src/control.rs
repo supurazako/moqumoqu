@@ -13,6 +13,8 @@ pub const REQUEST_ERROR: u64 = 0x05;
 pub const REQUEST_OK: u64 = 0x07;
 pub const PUBLISH: u64 = 0x1D;
 pub const PUBLISH_DONE: u64 = 0x0B;
+pub const PUBLISH_STATE_NOTIFY: u64 = 0x22;
+pub const PUBLISH_SKIPPED: u64 = 0x0F;
 pub const TRACK_STATUS: u64 = 0x0D;
 pub const REQUEST_UPDATE: u64 = 0x02;
 pub const FETCH: u64 = 0x16;
@@ -25,6 +27,8 @@ pub const NAMESPACE_DONE: u64 = 0x0E;
 // SETUP option types.
 const OPTION_PATH: u64 = 0x01;
 const OPTION_AUTHORITY: u64 = 0x05;
+const OPTION_MAX_FILTER_RANGES: u64 = 0x06;
+const OPTION_MAX_REQUEST_UPDATES: u64 = 0x08;
 
 /// A parsed control message header: type, payload, and total wire length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,17 +56,69 @@ fn put_namespace(out: &mut Vec<u8>, fields: &[&[u8]]) {
     }
 }
 
+fn put_parameters(
+    out: &mut Vec<u8>,
+    parameters: &[crate::params::Entry],
+) -> Result<(), crate::InvalidData> {
+    let encoded = crate::params::encode_parameters(parameters)?;
+    varint::put(out, parameters.len() as u64);
+    out.extend_from_slice(&encoded);
+    Ok(())
+}
+
+fn put_properties(
+    out: &mut Vec<u8>,
+    properties: &[crate::params::Entry],
+) -> Result<(), crate::InvalidData> {
+    out.extend_from_slice(&crate::params::encode_properties(properties)?);
+    Ok(())
+}
+
 /// Appends one byte-string option. `type_delta` is relative to the previous type.
 fn put_bytes_option(out: &mut Vec<u8>, type_delta: u64, value: &[u8]) {
     varint::put(out, type_delta);
     put_tuple_field(out, value);
 }
 
+/// Appends one varint option (even Setup Option types).
+fn put_varint_option(out: &mut Vec<u8>, type_delta: u64, value: u64) {
+    varint::put(out, type_delta);
+    varint::put(out, value);
+}
+
 /// CLIENT_SETUP for raw QUIC, which carries PATH and AUTHORITY as options.
 pub fn encode_setup(path: &[u8], authority: &[u8]) -> Vec<u8> {
+    encode_setup_with_options(path, authority, 0, 0)
+}
+
+/// SETUP with the MAX_FILTER_RANGES and MAX_REQUEST_UPDATES options.
+/// A zero value means "not advertised", which keeps the default.
+pub fn encode_setup_with_options(
+    path: &[u8],
+    authority: &[u8],
+    max_filter_ranges: u64,
+    max_request_updates: u64,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     put_bytes_option(&mut payload, OPTION_PATH, path);
-    put_bytes_option(&mut payload, OPTION_AUTHORITY - OPTION_PATH, authority);
+    let mut previous = OPTION_PATH;
+    put_bytes_option(&mut payload, OPTION_AUTHORITY - previous, authority);
+    previous = OPTION_AUTHORITY;
+    if max_filter_ranges > 0 {
+        put_varint_option(
+            &mut payload,
+            OPTION_MAX_FILTER_RANGES - previous,
+            max_filter_ranges,
+        );
+        previous = OPTION_MAX_FILTER_RANGES;
+    }
+    if max_request_updates > 0 {
+        put_varint_option(
+            &mut payload,
+            OPTION_MAX_REQUEST_UPDATES - previous,
+            max_request_updates,
+        );
+    }
 
     let mut out = Vec::new();
     put_message(&mut out, SETUP, &payload);
@@ -95,6 +151,7 @@ pub enum LocationFilter {
     NextObject,
 }
 
+#[cfg(test)]
 fn put_location_filter(
     out: &mut Vec<u8>,
     filter: LocationFilter,
@@ -141,6 +198,70 @@ fn put_location_filter(
         LocationFilter::NextObject => varint::put(out, 5),
     }
     Ok(())
+}
+
+fn location_filter_value(
+    filter: LocationFilter,
+) -> Result<crate::params::Value, crate::InvalidData> {
+    use crate::params::Value;
+    Ok(match filter {
+        LocationFilter::None => Value::Filter {
+            kind: 0,
+            fields: Vec::new(),
+        },
+        LocationFilter::RelativeStart { start_group } => Value::Filter {
+            kind: 1,
+            fields: vec![start_group],
+        },
+        LocationFilter::AbsoluteStart { group, object } => Value::Filter {
+            kind: 2,
+            fields: vec![group, object],
+        },
+        LocationFilter::AbsoluteStartGroupEnd {
+            start_group,
+            start_object,
+            end_group,
+        } => Value::Filter {
+            kind: 3,
+            fields: vec![
+                start_group,
+                start_object,
+                end_group
+                    .checked_sub(start_group)
+                    .ok_or(crate::InvalidData)?,
+            ],
+        },
+        LocationFilter::AbsoluteRange {
+            start_group,
+            start_object,
+            end_group,
+            end_object,
+        } => Value::Filter {
+            kind: 4,
+            fields: vec![
+                start_group,
+                start_object,
+                end_group
+                    .checked_sub(start_group)
+                    .ok_or(crate::InvalidData)?,
+                end_object,
+            ],
+        },
+        LocationFilter::NextObject => Value::Filter {
+            kind: 5,
+            fields: Vec::new(),
+        },
+    })
+}
+
+/// Wraps a Location Filter as a LOCATION_FILTER parameter entry.
+pub fn location_filter_entry(
+    filter: LocationFilter,
+) -> Result<crate::params::Entry, crate::InvalidData> {
+    Ok(crate::params::Entry {
+        kind: crate::params::LOCATION_FILTER,
+        value: location_filter_value(filter)?,
+    })
 }
 
 /// Decodes a Location Filter value, including its fields.
@@ -201,44 +322,132 @@ pub fn parse_location_filter(input: &[u8]) -> DecodeResult<(LocationFilter, usiz
 }
 
 /// SUBSCRIBE asking for objects published from now on (LOCATION_FILTER NextObject).
-pub fn encode_subscribe(
-    request_id: u64,
-    namespace: &[&[u8]],
-    track: &[u8],
-) -> Vec<u8> {
-    encode_subscribe_with_filter(
-        request_id,
-        namespace,
-        track,
-        LocationFilter::NextObject,
-    )
-    .expect("NextObject is always a valid filter")
+pub fn encode_subscribe(request_id: u64, namespace: &[&[u8]], track: &[u8]) -> Vec<u8> {
+    encode_subscribe_with_filter(request_id, namespace, track, LocationFilter::NextObject)
+        .expect("NextObject is always a valid filter")
 }
 
-/// SUBSCRIBE with an explicit Location Filter. Parameters stay sorted by type
-/// delta: FORWARD (0x10), SUBSCRIBER_PRIORITY (0x20), LOCATION_FILTER (0x21),
-/// GROUP_ORDER (0x22, Ascending).
+/// SUBSCRIBE with an explicit Location Filter.
 pub fn encode_subscribe_with_filter(
     request_id: u64,
     namespace: &[&[u8]],
     track: &[u8],
     filter: LocationFilter,
 ) -> Result<Vec<u8>, crate::InvalidData> {
+    encode_subscribe_with_options(request_id, namespace, track, filter, &[], 0, 0)
+}
+
+/// SUBSCRIBE with Location Filter, Range Filters and delivery timeouts.
+///
+/// Parameters are sorted by type. A timeout of 0 means "no timeout", so the
+/// parameter is omitted.
+pub fn encode_subscribe_with_options(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    filter: LocationFilter,
+    range_filters: &[(u64, crate::params::RangeFilter)],
+    object_timeout_ms: u64,
+    subgroup_timeout_ms: u64,
+) -> Result<Vec<u8>, crate::InvalidData> {
+    encode_subscribe_with_fill_options(
+        request_id,
+        namespace,
+        track,
+        filter,
+        range_filters,
+        object_timeout_ms,
+        subgroup_timeout_ms,
+        None,
+    )
+}
+
+/// SUBSCRIBE that asks for a fill fetch stream with `fill_parameters`.
+pub fn encode_subscribe_with_fill(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    filter: LocationFilter,
+    fill_parameters: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    encode_subscribe_with_fill_options(
+        request_id,
+        namespace,
+        track,
+        filter,
+        &[],
+        0,
+        0,
+        Some(fill_parameters),
+    )
+}
+
+/// The full SUBSCRIBE encoder: options plus an optional FILL_PARAMETERS body.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_subscribe_with_fill_options(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    filter: LocationFilter,
+    range_filters: &[(u64, crate::params::RangeFilter)],
+    object_timeout_ms: u64,
+    subgroup_timeout_ms: u64,
+    fill_parameters: Option<&[crate::params::Entry]>,
+) -> Result<Vec<u8>, crate::InvalidData> {
+    use crate::params::{Entry, Value};
+
+    let mut parameters = Vec::new();
+    if object_timeout_ms > 0 {
+        parameters.push(Entry {
+            kind: crate::params::OBJECT_DELIVERY_TIMEOUT,
+            value: Value::VarInt(object_timeout_ms),
+        });
+    }
+    if subgroup_timeout_ms > 0 {
+        parameters.push(Entry {
+            kind: crate::params::SUBGROUP_DELIVERY_TIMEOUT,
+            value: Value::VarInt(subgroup_timeout_ms),
+        });
+    }
+    parameters.push(Entry {
+        kind: crate::params::FORWARD,
+        value: Value::Uint8(1),
+    });
+    parameters.push(Entry {
+        kind: crate::params::SUBSCRIBER_PRIORITY,
+        value: Value::Uint8(128),
+    });
+    parameters.push(Entry {
+        kind: crate::params::LOCATION_FILTER,
+        value: location_filter_value(filter)?,
+    });
+    parameters.push(Entry {
+        kind: crate::params::GROUP_ORDER,
+        value: Value::Uint8(1),
+    });
+    for (kind, filter) in range_filters {
+        parameters.push(Entry {
+            kind: *kind,
+            value: Value::RangeFilter(filter.clone()),
+        });
+    }
+    if let Some(fill) = fill_parameters {
+        parameters.push(Entry {
+            kind: crate::params::FILL_PARAMETERS,
+            value: Value::Bytes(crate::params::encode_fill_parameters(fill)?),
+        });
+    }
+    parameters.push(Entry {
+        kind: crate::params::INCLUDE_PROPERTIES,
+        value: Value::Uint8(1),
+    });
+    parameters.sort_by_key(|entry| entry.kind);
+
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
     put_tuple_field(&mut payload, track);
-    varint::put(&mut payload, 5);
-    varint::put(&mut payload, 0x10);
-    payload.push(1);
-    varint::put(&mut payload, 0x10);
-    payload.push(128);
-    varint::put(&mut payload, 0x01);
-    put_location_filter(&mut payload, filter)?;
-    varint::put(&mut payload, 0x01);
-    payload.push(1);
-    varint::put(&mut payload, 0x13); // INCLUDE_PROPERTIES - GROUP_ORDER
-    payload.push(1);
+    put_parameters(&mut payload, &parameters)?;
 
     let mut out = Vec::new();
     put_message(&mut out, SUBSCRIBE, &payload);
@@ -295,10 +504,7 @@ pub fn encode_subscribe_ok(track_alias: u64) -> Vec<u8> {
 }
 
 /// SUBSCRIBE_OK with an optional LARGEST_OBJECT (type 0x09) parameter.
-pub fn encode_subscribe_ok_with_largest(
-    track_alias: u64,
-    largest: Option<(u64, u64)>,
-) -> Vec<u8> {
+pub fn encode_subscribe_ok_with_largest(track_alias: u64, largest: Option<(u64, u64)>) -> Vec<u8> {
     let mut payload = Vec::new();
     varint::put(&mut payload, track_alias);
     match largest {
@@ -361,21 +567,34 @@ pub fn encode_publish(
     track: &[u8],
     track_alias: u64,
 ) -> Vec<u8> {
+    encode_publish_with_properties(request_id, namespace, track, track_alias, &[])
+        .expect("FORWARD is always a valid parameter")
+}
+
+/// PUBLISH with extra track properties, such as delivery timeouts.
+pub fn encode_publish_with_properties(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    track_alias: u64,
+    properties: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let parameters = [crate::params::Entry {
+        kind: crate::params::FORWARD,
+        value: crate::params::Value::Uint8(1),
+    }];
+
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
     put_tuple_field(&mut payload, track);
     varint::put(&mut payload, track_alias);
-
-    // One parameter: FORWARD (0x10), an 8-bit value meaning true.
-    varint::put(&mut payload, 1);
-    varint::put(&mut payload, 0x10);
-    payload.push(1);
-    // No track properties.
+    put_parameters(&mut payload, &parameters)?;
+    put_properties(&mut payload, properties)?;
 
     let mut out = Vec::new();
     put_message(&mut out, PUBLISH, &payload);
-    out
+    Ok(out)
 }
 
 /// Parses one control message header from the start of `input`.
@@ -524,6 +743,86 @@ pub fn parse_publish_done(payload: &[u8]) -> DecodeResult<PublishDone> {
     })
 }
 
+/// PUBLISH_STATE_NOTIFY: an informative publisher-to-subscriber update.
+pub fn encode_publish_state_notify(
+    parameters: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
+
+    let mut payload = Vec::new();
+    put_parameters(&mut payload, &sorted)?;
+
+    let mut out = Vec::new();
+    put_message(&mut out, PUBLISH_STATE_NOTIFY, &payload);
+    Ok(out)
+}
+
+pub fn parse_publish_state_notify(payload: &[u8]) -> DecodeResult<Vec<crate::params::Entry>> {
+    let (count, a) = varint::get(payload)?;
+    let (parameters, used) = crate::params::parse_parameters(&payload[a..], count)?;
+    if a + used != payload.len() {
+        return Err(DecodeError::Invalid);
+    }
+    if parameters.iter().any(|entry| {
+        !matches!(
+            entry.kind,
+            crate::params::LARGEST_OBJECT
+                | crate::params::FORWARD
+                | crate::params::LOCATION_FILTER
+        )
+    }) {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(parameters)
+}
+
+/// PUBLISH_SKIPPED: the publisher will not publish this track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishSkipped {
+    pub namespace_suffix: Vec<Vec<u8>>,
+    pub track: Vec<u8>,
+}
+
+pub fn encode_publish_skipped(namespace_suffix: &[&[u8]], track: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_namespace(&mut payload, namespace_suffix);
+    put_tuple_field(&mut payload, track);
+
+    let mut out = Vec::new();
+    put_message(&mut out, PUBLISH_SKIPPED, &payload);
+    out
+}
+
+pub fn parse_publish_skipped(payload: &[u8]) -> DecodeResult<PublishSkipped> {
+    let (fields, a) = varint::get(payload)?;
+    let mut offset = a;
+    let mut namespace_suffix = Vec::new();
+    for _ in 0..fields {
+        let (len, n) = varint::get(&payload[offset..])?;
+        offset += n;
+        let len = len as usize;
+        if payload.len() < offset + len {
+            return Err(DecodeError::NeedMore);
+        }
+        namespace_suffix.push(payload[offset..offset + len].to_vec());
+        offset += len;
+    }
+    let (len, n) = varint::get(&payload[offset..])?;
+    offset += n;
+    let len = len as usize;
+    if payload.len() < offset + len {
+        return Err(DecodeError::NeedMore);
+    }
+    if offset + len != payload.len() {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(PublishSkipped {
+        namespace_suffix,
+        track: payload[offset..offset + len].to_vec(),
+    })
+}
+
 /// TRACK_STATUS has the same body as SUBSCRIBE. This encoder sends no
 /// parameters, which asks for the track's status without delivery options.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -603,15 +902,31 @@ pub fn encode_request_update_priority(request_id: u64, priority: u8) -> Vec<u8> 
 }
 
 pub fn encode_request_update_forward(request_id: u64, forward: bool) -> Vec<u8> {
+    encode_request_update_with_parameters(
+        request_id,
+        &[crate::params::Entry {
+            kind: crate::params::FORWARD,
+            value: crate::params::Value::Uint8(u8::from(forward)),
+        }],
+    )
+    .expect("FORWARD is always a valid parameter")
+}
+
+/// REQUEST_UPDATE with an explicit parameter list, sorted by type.
+pub fn encode_request_update_with_parameters(
+    request_id: u64,
+    parameters: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
+
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
-    varint::put(&mut payload, 1);
-    varint::put(&mut payload, 0x10); // FORWARD
-    payload.push(u8::from(forward));
+    put_parameters(&mut payload, &sorted)?;
 
     let mut out = Vec::new();
     put_message(&mut out, REQUEST_UPDATE, &payload);
-    out
+    Ok(out)
 }
 
 pub fn parse_request_update(payload: &[u8]) -> DecodeResult<RequestUpdate> {
@@ -624,6 +939,27 @@ pub fn parse_request_update(payload: &[u8]) -> DecodeResult<RequestUpdate> {
     })
 }
 
+/// FETCH with an explicit parameter list. Parameters are sorted by type.
+pub fn encode_fetch_with_parameters(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    parameters: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
+
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, namespace);
+    put_tuple_field(&mut payload, track);
+    put_parameters(&mut payload, &sorted)?;
+
+    let mut out = Vec::new();
+    put_message(&mut out, FETCH, &payload);
+    Ok(out)
+}
+
 /// FETCH a whole group with an AbsoluteStartGroupEnd filter (type 3).
 pub fn encode_fetch_group(
     request_id: u64,
@@ -631,20 +967,15 @@ pub fn encode_fetch_group(
     track: &[u8],
     group: u64,
 ) -> Result<Vec<u8>, crate::InvalidData> {
-    let mut payload = Vec::new();
-    varint::put(&mut payload, request_id);
-    put_namespace(&mut payload, namespace);
-    put_tuple_field(&mut payload, track);
-    varint::put(&mut payload, 1); // one parameter
-    varint::put(&mut payload, 0x21); // LOCATION_FILTER
-    varint::put(&mut payload, 3); // AbsoluteStartGroupEnd
-    varint::put(&mut payload, group); // start group
-    varint::put(&mut payload, 0); // start object
-    varint::put(&mut payload, 0); // end group delta from start
-
-    let mut out = Vec::new();
-    put_message(&mut out, FETCH, &payload);
-    Ok(out)
+    let parameters = [crate::params::Entry {
+        kind: crate::params::LOCATION_FILTER,
+        value: location_filter_value(LocationFilter::AbsoluteStartGroupEnd {
+            start_group: group,
+            start_object: 0,
+            end_group: group,
+        })?,
+    }];
+    encode_fetch_with_parameters(request_id, namespace, track, &parameters)
 }
 
 /// FETCH an inclusive absolute range with an AbsoluteRange filter (type 4).
@@ -657,24 +988,16 @@ pub fn encode_fetch_range(
     end_group: u64,
     end_object: u64,
 ) -> Result<Vec<u8>, crate::InvalidData> {
-    let mut payload = Vec::new();
-    varint::put(&mut payload, request_id);
-    put_namespace(&mut payload, namespace);
-    put_tuple_field(&mut payload, track);
-    varint::put(&mut payload, 1);
-    varint::put(&mut payload, 0x21); // LOCATION_FILTER
-    varint::put(&mut payload, 4); // AbsoluteRange
-    let delta = end_group
-        .checked_sub(start_group)
-        .ok_or(crate::InvalidData)?;
-    varint::put(&mut payload, start_group);
-    varint::put(&mut payload, start_object);
-    varint::put(&mut payload, delta);
-    varint::put(&mut payload, end_object);
-
-    let mut out = Vec::new();
-    put_message(&mut out, FETCH, &payload);
-    Ok(out)
+    let parameters = [crate::params::Entry {
+        kind: crate::params::LOCATION_FILTER,
+        value: location_filter_value(LocationFilter::AbsoluteRange {
+            start_group,
+            start_object,
+            end_group,
+            end_object,
+        })?,
+    }];
+    encode_fetch_with_parameters(request_id, namespace, track, &parameters)
 }
 
 /// FETCH_OK: end-of-track flag, the last covered Location, then parameters and
@@ -720,14 +1043,27 @@ pub fn encode_subscribe_namespace(request_id: u64, prefix: &[&[u8]]) -> Vec<u8> 
 }
 
 pub fn encode_subscribe_tracks(request_id: u64, prefix: &[&[u8]]) -> Vec<u8> {
+    encode_subscribe_tracks_with_parameters(request_id, prefix, &[])
+        .expect("an empty parameter list is valid")
+}
+
+/// SUBSCRIBE_TRACKS with Range Filters (for example TRACK_PROPERTY_FILTER).
+pub fn encode_subscribe_tracks_with_parameters(
+    request_id: u64,
+    prefix: &[&[u8]],
+    parameters: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
+
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, prefix);
-    varint::put(&mut payload, 0);
+    put_parameters(&mut payload, &sorted)?;
 
     let mut out = Vec::new();
     put_message(&mut out, SUBSCRIBE_TRACKS, &payload);
-    out
+    Ok(out)
 }
 
 /// NAMESPACE carries the suffix below the subscribed prefix, and optionally a
@@ -784,10 +1120,7 @@ mod tests {
         let (kind, n) = varint::get(options).unwrap();
         assert_eq!(kind, OPTION_AUTHORITY - OPTION_PATH);
         let (len, m) = varint::get(&options[n..]).unwrap();
-        assert_eq!(
-            &options[n + m..n + m + len as usize],
-            b"192.0.2.1:14434"
-        );
+        assert_eq!(&options[n + m..n + m + len as usize], b"192.0.2.1:14434");
     }
 
     #[test]
@@ -886,7 +1219,12 @@ mod tests {
         let bytes = encode_subscribe_ok(7);
         let message = parse_message(&bytes).unwrap();
         assert_eq!(message.kind, SUBSCRIBE_OK);
-        assert_eq!(parse_subscribe_ok_full(message.payload).unwrap().track_alias, 7);
+        assert_eq!(
+            parse_subscribe_ok_full(message.payload)
+                .unwrap()
+                .track_alias,
+            7
+        );
     }
 
     #[test]
@@ -912,7 +1250,10 @@ mod tests {
         assert_eq!(ok.parameters.len(), 1);
         assert_eq!(
             ok.parameters[0].value,
-            crate::params::Value::Location { group: 10, object: 3 }
+            crate::params::Value::Location {
+                group: 10,
+                object: 3
+            }
         );
         assert_eq!(ok.properties.len(), 1);
         assert_eq!(ok.properties[0].value, crate::params::Value::VarInt(7));
@@ -1072,7 +1413,7 @@ mod tests {
             end_object: 3,
         };
         let mut bytes = Vec::new();
-        put_location_filter(&mut bytes, filter);
+        put_location_filter(&mut bytes, filter).unwrap();
         let (parsed, used) = parse_location_filter(&bytes).unwrap();
         assert_eq!(parsed, filter);
         assert_eq!(used, bytes.len());
@@ -1084,8 +1425,7 @@ mod tests {
             group: 42,
             object: 0,
         };
-        let bytes =
-            encode_subscribe_with_filter(1, &[b"moqumoqu"], b"video", filter).unwrap();
+        let bytes = encode_subscribe_with_filter(1, &[b"moqumoqu"], b"video", filter).unwrap();
         let message = parse_message(&bytes).unwrap();
         assert_eq!(message.kind, SUBSCRIBE);
 
@@ -1130,7 +1470,7 @@ mod tests {
     fn relative_start_filter_roundtrip() {
         let filter = LocationFilter::RelativeStart { start_group: 3 };
         let mut bytes = Vec::new();
-        put_location_filter(&mut bytes, filter);
+        put_location_filter(&mut bytes, filter).unwrap();
         let (parsed, _) = parse_location_filter(&bytes).unwrap();
         assert_eq!(parsed, filter);
     }
@@ -1180,10 +1520,172 @@ mod tests {
             end_group: 9,
             end_object: 0,
         };
-        assert!(
-            encode_subscribe_with_filter(1, &[b"moqumoqu"], b"video", filter).is_err()
-        );
+        assert!(encode_subscribe_with_filter(1, &[b"moqumoqu"], b"video", filter).is_err());
         assert!(encode_fetch_range(1, &[b"moqumoqu"], b"video", 10, 0, 9, 0).is_err());
     }
 
+    #[test]
+    fn publish_state_notify_roundtrip() {
+        let parameters = [
+            crate::params::Entry {
+                kind: crate::params::LARGEST_OBJECT,
+                value: crate::params::Value::Location {
+                    group: 10,
+                    object: 2,
+                },
+            },
+            crate::params::Entry {
+                kind: crate::params::FORWARD,
+                value: crate::params::Value::Uint8(1),
+            },
+        ];
+        let bytes = encode_publish_state_notify(&parameters).unwrap();
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, PUBLISH_STATE_NOTIFY);
+        assert_eq!(
+            parse_publish_state_notify(message.payload).unwrap(),
+            parameters
+        );
+    }
+
+    #[test]
+    fn publish_skipped_roundtrip() {
+        let bytes = encode_publish_skipped(&[b"room"], b"video");
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, PUBLISH_SKIPPED);
+        assert_eq!(
+            parse_publish_skipped(message.payload).unwrap(),
+            PublishSkipped {
+                namespace_suffix: vec![b"room".to_vec()],
+                track: b"video".to_vec(),
+            }
+        );
+    }
+
+    #[test]
+    fn subscribe_options_carry_range_filters_and_timeouts() {
+        let filter = crate::params::RangeFilter::new(
+            1,
+            None,
+            vec![crate::params::Range {
+                start: 10,
+                end: Some(20),
+            }],
+        )
+        .unwrap();
+        let bytes = encode_subscribe_with_options(
+            1,
+            &[b"moqumoqu"],
+            b"video",
+            LocationFilter::NextObject,
+            &[(crate::params::OBJECT_ID_FILTER, filter.clone())],
+            500,
+            1_000,
+        )
+        .unwrap();
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE);
+
+        let (_, a) = varint::get(message.payload).unwrap();
+        let (fields, b) = varint::get(&message.payload[a..]).unwrap();
+        let mut offset = a + b;
+        for _ in 0..fields {
+            let (len, n) = varint::get(&message.payload[offset..]).unwrap();
+            offset += n + len as usize;
+        }
+        let (len, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n + len as usize;
+        let (count, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n;
+        let (parameters, _) =
+            crate::params::parse_parameters(&message.payload[offset..], count).unwrap();
+        assert!(parameters.contains(&crate::params::Entry {
+            kind: crate::params::OBJECT_DELIVERY_TIMEOUT,
+            value: crate::params::Value::VarInt(500),
+        }));
+        assert!(parameters.contains(&crate::params::Entry {
+            kind: crate::params::SUBGROUP_DELIVERY_TIMEOUT,
+            value: crate::params::Value::VarInt(1_000),
+        }));
+        assert!(parameters.contains(&crate::params::Entry {
+            kind: crate::params::OBJECT_ID_FILTER,
+            value: crate::params::Value::RangeFilter(filter),
+        }));
+    }
+
+    #[test]
+    fn setup_advertises_filter_and_update_limits() {
+        let bytes = encode_setup_with_options(b"/", b"host:1", 32, 4);
+        let message = parse_message(&bytes).unwrap();
+        let mut options = message.payload;
+        let mut kinds = Vec::new();
+        let mut previous = 0u64;
+        while !options.is_empty() {
+            let (delta, a) = varint::get(options).unwrap();
+            let kind = previous + delta;
+            let consumed = if kind % 2 == 0 {
+                let (value, n) = varint::get(&options[a..]).unwrap();
+                if kind == OPTION_MAX_FILTER_RANGES {
+                    assert_eq!(value, 32);
+                }
+                if kind == OPTION_MAX_REQUEST_UPDATES {
+                    assert_eq!(value, 4);
+                }
+                a + n
+            } else {
+                let (len, b) = varint::get(&options[a..]).unwrap();
+                a + b + len as usize
+            };
+            kinds.push(kind);
+            previous = kind;
+            options = &options[consumed..];
+        }
+        assert_eq!(
+            kinds,
+            vec![
+                OPTION_PATH,
+                OPTION_AUTHORITY,
+                OPTION_MAX_FILTER_RANGES,
+                OPTION_MAX_REQUEST_UPDATES
+            ]
+        );
+    }
+
+    #[test]
+    fn subscribe_fill_parameters_roundtrip() {
+        let fill =
+            [location_filter_entry(LocationFilter::RelativeStart { start_group: 1 }).unwrap()];
+        let bytes = encode_subscribe_with_fill(
+            0,
+            &[b"moqumoqu"],
+            b"video",
+            LocationFilter::NextObject,
+            &fill,
+        )
+        .unwrap();
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE);
+
+        let (_, a) = varint::get(message.payload).unwrap();
+        let (fields, b) = varint::get(&message.payload[a..]).unwrap();
+        let mut offset = a + b;
+        for _ in 0..fields {
+            let (len, n) = varint::get(&message.payload[offset..]).unwrap();
+            offset += n + len as usize;
+        }
+        let (len, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n + len as usize;
+        let (count, n) = varint::get(&message.payload[offset..]).unwrap();
+        offset += n;
+        let (parameters, _) =
+            crate::params::parse_parameters(&message.payload[offset..], count).unwrap();
+        let entry = parameters
+            .iter()
+            .find(|entry| entry.kind == crate::params::FILL_PARAMETERS)
+            .unwrap();
+        let crate::params::Value::Bytes(inner) = &entry.value else {
+            panic!("FILL_PARAMETERS must be bytes");
+        };
+        assert_eq!(crate::params::parse_fill_parameters(inner).unwrap(), fill);
+    }
 }

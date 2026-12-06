@@ -14,24 +14,31 @@ not implement every draft-22 feature.
 | Variable-length integers | Section 8.1: leading-one length, 1-9 bytes, `0xFF` + 8 bytes | conformant |
 | Control framing | Section 9: type (vi64) + 16-bit length + body | conformant |
 | Message types | Table 5 | conformant for implemented messages |
-| SETUP | Section 9.1: PATH 0x01, AUTHORITY 0x05, KVP deltas | conformant for native QUIC |
+| SETUP | Section 9.1: PATH, AUTHORITY, MAX_FILTER_RANGES, MAX_REQUEST_UPDATES | conformant for native QUIC |
 | Request IDs | Section 6.4.2.1: client even, +2 per request | conformant |
 | SUBSCRIBE / SUBSCRIBE_OK | Sections 9.6-9.7 | conformant, including LARGEST_OBJECT |
 | PUBLISH / PUBLISH_DONE | Sections 9.8-9.9 | conformant, including Stream Count |
+| PUBLISH_STATE_NOTIFY | Section 9.10 | encode/parse; firmware logs it |
+| PUBLISH_SKIPPED | Section 9.19 | encode/parse; host logs it |
 | TRACK_STATUS | Section 9.13 | conformant, including LARGEST_OBJECT |
 | REQUEST_UPDATE | Section 9.5 | conformant, including FORWARD and LARGEST_OBJECT |
-| FETCH / FETCH_OK | Sections 9.11-9.12 | conformant for cached ascending ranges |
+| FETCH / FETCH_OK | Sections 9.11-9.12 | conformant for cached ascending and descending ranges |
 | FETCH_CANCEL | Section 12.5: stream reset CANCELLED 0x1 | conformant |
 | PUBLISH_NAMESPACE | Section 9.14 | conformant |
 | SUBSCRIBE_NAMESPACE / TRACKS | Sections 9.15, 9.18 | conformant on the host |
 | NAMESPACE / NAMESPACE_DONE | Sections 9.16-9.17 | NAMESPACE conformant |
 | Message parameters | Section 9.20 | types and shapes conformant |
 | Location filters | Section 9.20.9 | types 0-5, checked EndGroupDelta |
+| Range filters | Sections 3.3.2, 8.6, 9.20.10-9.20.14 | types 0x25-0x29, SetID, property type, delta ranges |
+| FILL_PARAMETERS | Sections 3.4, 9.20.15 | count + inner parameters; host fill fetch |
+| Delivery timeouts | Sections 5.2, 9.20.3-9.20.4, 10.1-10.2 | parameters and properties; object timeout check |
 | Subgroup header/object | Section 11.3.1 | flags, fields and all Subgroup ID modes |
 | Object Status | Section 11.1.1 | exposed; unknown values rejected |
 | Object datagram | Section 11.2.1 | flags, fields and properties conformant |
 | Fetch header/objects | Section 11.4 | ascending and descending forms |
 | Properties | Section 8.3 | parity (even varint, odd bytes) conformant |
+| Authorization Token | Section 8.9 | Token structure, Alias Types 0x0-0x3 |
+| Padding | Section 11.5 | stream 0x132B3E28, datagram 0x132B3E29; firmware discards |
 | Protocol violations | Section 12 | `DecodeError::Invalid`; the firmware closes with 0x3 |
 
 ## Fixes applied during the audit
@@ -72,15 +79,57 @@ not implement every draft-22 feature.
    rejected, and `parse_fetch_object_with_order` handles descending Group
    Order.
 
+9. **SETUP option encoding** (Section 9.1). Even option types carry a bare
+   varint, odd types carry a length-prefixed byte string. The client advertises
+   MAX_FILTER_RANGES=32 and MAX_REQUEST_UPDATES=4 before using range filters.
+
+10. **PUBLISH_STATE_NOTIFY** (Section 9.10). Added encode/parse for
+    LARGEST_OBJECT, FORWARD and LOCATION_FILTER parameters. The firmware logs
+    it. The publisher can send it with `--state-notify`; the MOQtail relay does
+    not understand 0x22 yet, so it is off by default.
+
+11. **PUBLISH_SKIPPED** (Section 9.19). Added the namespace-suffix and track
+    body encoder/parser, and the host discovery tool logs skipped tracks.
+
+12. **Range filters** (Sections 3.3.2, 8.6). Added `RangeFilter` with SetID,
+    optional property type, delta-encoded inclusive ranges, matching and
+    validation. SUBSCRIBE, FETCH and SUBSCRIBE_TRACKS can carry 0x25-0x29.
+    The host `subscribe` command accepts `--range-filter` values.
+
+13. **Delivery timeouts** (Sections 5.2, 10.1-10.2). Added the parameter and
+    property types 0x02/0x06, PUBLISH track properties, and an object timeout
+    check before sending. Subgroup FIN/ack timing is not available from the
+    demo transport, so only the object check is exercised.
+
+14. **Fill** (Sections 3.4, 9.20.15). Added FILL_PARAMETERS (0x23) encoding and
+    parsing. The host `subscribe --fill` requests a fill fetch stream and reads
+    its FETCH_HEADER and fetch objects. The MOQtail relay serves the fill from
+    its cache.
+
+15. **Padding** (Section 11.5). Added padding stream and datagram encoders.
+    The firmware discards both before subgroup/datagram parsing. The host has a
+    `padding` command; padding datagrams are opt-in with `--padding-datagram`
+    because the MOQtail relay rejects that type.
+
+16. **Authorization Token** (Section 8.9). Added the Token structure for
+    DELETE, REGISTER, USE_ALIAS and USE_VALUE, including length checks. Token
+    alias caching and authorization policy are not implemented.
+
 ## Remaining scope
 
-These draft-22 features are not implemented and are outside the current demo:
-
-- PUBLISH_STATE_NOTIFY (0x22) and PUBLISH_SKIPPED (0xF);
-- fill semantics (Section 3.4) and delivery timeouts (Section 5.2);
-- range filters (SUBGROUP/OBJECTID/PRIORITY/PROPERTY);
-- padding, authorization tokens, WebTransport, 0-RTT and GOAWAY request
-  migration.
+- WebTransport, 0-RTT and GOAWAY request migration are transport features; the
+  demo uses native QUIC through `noq`, and the relay handles GOAWAY by closing
+  the session.
+- Fill is implemented on the subscriber side and by the relay, not by the
+  in-repo video publisher.
+- Authorization Tokens are wire-compatible but there is no token cache or
+  authorization policy.
+- Delivery timeout enforcement covers the object send check, not the QUIC
+  FIN/ack timer for subgroups.
+- MAX_FILTER_RANGES is advertised by the client; the relay enforces it, while
+  the library only validates individual filters.
+- Track Property Filters are encoded and parsed but the demo does not filter
+  PUBLISH messages by track properties.
 
 The host tools are deliberately lenient: they skip malformed data rather than
 closing the session. The library and the M5Stack firmware enforce the
@@ -94,16 +143,23 @@ inter-frame delta; end-to-end latency is measured on the host.
 
 ## Second pass
 
-The fixed areas were re-checked against Sections 6.4.2.1, 9.7, 9.9, 9.13,
-11.1.1, 11.2.1, 11.3.1, 11.4.1 and 12. No remaining wire-format mismatches were
-found in the implemented subset. The remaining items are the unimplemented
-features listed above and the deliberate host-side leniency.
+The fixed areas were re-checked against Sections 3.3.2, 3.4, 6.4.2.1, 8.6,
+8.9, 9.1, 9.7, 9.9, 9.10, 9.13, 9.19, 9.20, 10.1-10.2, 11.1.1, 11.2.1,
+11.3.1, 11.4.1, 11.5 and 12. No remaining wire-format mismatches were found in
+the implemented subset. The remaining items are the scope limits listed above
+and the deliberate host-side leniency.
 
 ## Regression
 
 After the fixes:
 
-- `cargo test -p moqumoqu`: 58 passed;
+- `cargo test -p moqumoqu`: 72 passed;
 - interop client: 7/7 cases against the MOQtail relay;
 - M5Stack: cache FETCH, live datagram video, telemetry/control, and
-  SUBSCRIBE_UPDATE pause/resume all work.
+  SUBSCRIBE_UPDATE pause/resume all work;
+- range filters against the relay: priority 0-100 delivered 0 frames,
+  priority 190-210 delivered 40; ObjectID and Subgroup filters excluded all
+  video, and an object-property filter selected 25 of 25 cached frames;
+- fill: `subscribe --fill` received a fill fetch stream plus live frames;
+- padding: the relay accepted a 64-byte padding stream;
+- delivery timeout parameters were accepted in SUBSCRIBE and PUBLISH.

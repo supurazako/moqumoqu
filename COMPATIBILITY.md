@@ -12,11 +12,13 @@ no = not implemented.
 
 | Feature | MOQtail client | `moqumoqu` | ESP32 demo |
 |---|---|---|---|
-| SETUP / GOAWAY | yes | yes | yes |
+| SETUP / GOAWAY | yes | yes (filter/update limits) | yes |
 | PUBLISH / REQUEST_OK / REQUEST_ERROR | yes | yes | yes |
 | SUBSCRIBE / SUBSCRIBE_OK | yes | yes | yes |
 | PUBLISH_NAMESPACE / PUBLISH_NAMESPACE_DONE | yes | yes | no |
 | PUBLISH_DONE | yes | yes | yes (receive/log) |
+| PUBLISH_STATE_NOTIFY | no | yes (library) | yes (receive/log) |
+| PUBLISH_SKIPPED | yes | yes (library/host) | no |
 | SUBSCRIBE_UPDATE | yes | yes | yes (FORWARD pause/resume) |
 | TRACK_STATUS | yes | yes | yes (cache join) |
 | SUBSCRIBE_NAMESPACE | yes | yes (host CLI) | no |
@@ -27,13 +29,18 @@ no = not implemented.
 | OBJECT_DATAGRAM | yes | yes | yes (video/bench) |
 | Publisher priority | yes | yes | yes |
 | Subscriber priority | yes | yes (fixed 128) | yes (fixed 128) |
-| Priority update | yes | no | no |
+| Priority update | yes | yes (host CLI) | no |
 | LOCATION_FILTER NextObject | yes | yes | yes |
-| Absolute / range filters | yes | yes (SUBSCRIBE and FETCH) | yes (video filter env) |
+| Location filters | yes | yes (SUBSCRIBE and FETCH) | yes (video filter env) |
+| Range filters 0x25-0x29 | yes | yes (host CLI) | no |
+| FILL_PARAMETERS / fill fetch | yes | yes (host CLI) | no |
+| Delivery timeout parameters | yes | partial (object check) | no |
+| Padding stream/datagram | partial | yes (library/host) | yes (discard) |
+| Authorization Token | yes | partial (wire format) | no |
 | Object properties | yes | yes (parity; LOC timestamp) | partial (timestamp/delta) |
 | End of group | yes | yes | yes |
-| End of track | yes | no | no |
-| Fetch header / fetch objects | yes | yes (ascending) | yes (first object) |
+| End of track | yes | partial (status) | partial (parse) |
+| Fetch header / fetch objects | yes | yes (ascending/descending) | yes (first object) |
 | QUIC datagram delivery | yes | yes | yes |
 | WebTransport | yes | no | no |
 
@@ -54,13 +61,15 @@ plane, not the media plane above.
 3. **Cache join** (done for cached ranges): FETCH, FETCH_OK, fetch headers and
    objects; a host `fetch` command; and an ESP32 path that fetches the latest
    cached video group before subscribing. FETCH_CANCEL is a stream reset.
-   Upstream fill and descending fetch order remain.
+   Descending fetch order and subscriber-side fill are now implemented;
+   publisher-side fill remains with the relay.
 4. **Discovery** (done on the host): SUBSCRIBE_NAMESPACE and
    SUBSCRIBE_TRACKS; the host prints namespace catch-up and accepts pushed
    PUBLISH. Device discovery is not needed for the demo.
 5. **Filters and properties** (host and firmware filters done): NextObject,
-   RelativeStart, AbsoluteStart, AbsoluteStartGroupEnd, and AbsoluteRange; LOC
-   Timestamp properties and host-side latency. The ESP32 video filter is
+   RelativeStart, AbsoluteStart, AbsoluteStartGroupEnd, and AbsoluteRange;
+   Range Filters 0x25-0x29; FILL_PARAMETERS; LOC Timestamp properties and
+   host-side latency. The ESP32 video filter is
    build-time configurable. The ESP32 has no synchronized clock, so it logs the
    publisher timestamp and the inter-frame delta; end-to-end latency is measured
    on the host.

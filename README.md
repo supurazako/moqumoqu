@@ -25,11 +25,12 @@ firmware configuration, and the PC subscriber).
 ## Status
 
 MOQT draft-22 over raw QUIC. The library covers the control plane used by the
-demo, subgroup streams, publisher/subscriber priority, the NextObject filter,
-object datagrams, cached FETCH, namespace/track discovery, range filters, and
-LOC timestamp properties. The M5Stack Basic demo in this repository
-publishes and subscribes to a text track; the separate video demo adds video,
-telemetry, control, benchmark tracks, and a cache-join FETCH.
+demo, subgroup streams, publisher/subscriber priority, Location and Range
+Filters, object datagrams, cached FETCH, fill fetch streams, namespace/track
+discovery, delivery timeouts, padding, authorization-token framing, and LOC
+timestamp properties. The M5Stack Basic demo in this repository publishes and
+subscribes to a text track; the separate video demo adds video, telemetry,
+control, benchmark tracks, and a cache-join FETCH.
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for the feature matrix against the
 MOQtail reference client and the parity plan.
@@ -48,11 +49,17 @@ Known limitations:
 - The relay certificate is pinned and its validity period is not checked, so
   the device does not need a synchronized clock.
 - The relay is an external implementation (MOQtail); no relay is included.
-- WebTransport is not implemented. FETCH handles cached ranges; FETCH_CANCEL
-  and upstream fill are not implemented.
-- SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, range filters, and latency reporting
-  are exercised by the host tools; the ESP32 demo uses NextObject and parses
-  but does not display properties.
+- WebTransport, 0-RTT, and GOAWAY request migration are not implemented.
+  FETCH handles cached ranges and FETCH_CANCEL; fill is implemented on the
+  subscriber side and served by the relay, not by the in-repo publisher.
+- Authorization Tokens are wire-compatible, but there is no token cache or
+  authorization policy. Delivery-timeout enforcement covers the object send
+  check, not the QUIC FIN/ack timer.
+- SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, range filters, fill, padding, and
+  latency reporting are exercised by the host tools; the ESP32 demo uses
+  NextObject and parses but does not display properties. The current MOQtail
+  relay does not understand PUBLISH_STATE_NOTIFY, so the publisher sends it
+  only with `--state-notify`.
 - The main text firmware uses one track (`moqumoqu/text`) and one object per
   subgroup stream. The video demo uses several tracks and both subgroup and
   datagram delivery.
