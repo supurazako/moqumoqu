@@ -125,13 +125,22 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    if let Some(plan) = bench_plan() {
+    let bench = bench_plan();
+    if let Some(plan) = bench.clone() {
         let bench_connection = connection.clone();
         tokio::spawn(async move {
             if let Err(error) = bench_publish(bench_connection, plan).await {
                 log::warn!("bench ended: {error}");
             }
         });
+    }
+
+    if bench.is_some() {
+        // Bench mode measures the publish path only: keep the connection open
+        // without subscribing to our own track.
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
     }
 
     let (mut request_send, mut request_recv) = connection.open_bi().await?;
@@ -258,6 +267,7 @@ fn bench_plan() -> Option<Vec<(usize, u64)>> {
             (4096, count),
             (8192, count),
             (16384, count),
+            (32768, count),
         ]);
     }
     let size = option_env!("BENCH_OBJECT_SIZE")?.parse().ok()?;
