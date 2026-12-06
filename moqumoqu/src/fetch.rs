@@ -31,6 +31,7 @@ pub fn encode_fetch_header(request_id: u64) -> Vec<u8> {
 pub struct FetchObjectInput<'a> {
     pub group_id: u64,
     pub object_id: u64,
+    pub subgroup_id: Option<u64>,
     pub publisher_priority: u8,
     pub properties: &'a [u8],
     pub payload: &'a [u8],
@@ -48,7 +49,7 @@ pub fn encode_fetch_object(
     let mut flags = PRIORITY_PRESENT;
     if input.datagram {
         flags |= DATAGRAM;
-    } else {
+    } else if input.subgroup_id.is_some() {
         flags |= 0x03; // explicit Subgroup ID
     }
     if !input.properties.is_empty() {
@@ -81,7 +82,7 @@ pub fn encode_fetch_object(
         varint::put(&mut out, delta);
     }
     if flags & 0x03 == 0x03 {
-        varint::put(&mut out, 0); // explicit Subgroup ID 0
+        varint::put(&mut out, input.subgroup_id.unwrap_or(0));
     }
     if flags & OBJECT_ID_PRESENT != 0 {
         let delta = match previous {
@@ -496,6 +497,7 @@ mod tests {
         let first = FetchObjectInput {
             group_id: 10,
             object_id: 0,
+            subgroup_id: None,
             publisher_priority: 200,
             properties: &[],
             payload: b"a",
@@ -518,6 +520,7 @@ mod tests {
         let same_group = FetchObjectInput {
             group_id: 10,
             object_id: 1,
+            subgroup_id: None,
             publisher_priority: 200,
             properties: &[],
             payload: b"b",
@@ -539,6 +542,7 @@ mod tests {
         let next_group = FetchObjectInput {
             group_id: 11,
             object_id: 0,
+            subgroup_id: None,
             publisher_priority: 200,
             properties: &[],
             payload: b"c",
@@ -567,6 +571,7 @@ mod tests {
         let input = FetchObjectInput {
             group_id: 9,
             object_id: 0,
+            subgroup_id: None,
             publisher_priority: 200,
             properties: &[],
             payload: b"x",

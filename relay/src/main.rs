@@ -1,6 +1,7 @@
 //! Local MOQT relay for the Bad Apple demo. M1: SETUP, PUBLISH_NAMESPACE,
 //! PUBLISH, SUBSCRIBE and subgroup/datagram forwarding.
 
+mod cache;
 mod session;
 mod state;
 

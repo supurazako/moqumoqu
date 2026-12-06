@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use noq::Connection;
+use noq::{Connection, SendStream};
 use tokio::sync::{Mutex, RwLock};
+
+use crate::cache::{CachedObject, ObjectCache};
 
 pub type SessionId = u64;
 pub type Shared = Arc<RwLock<RelayState>>;
@@ -43,6 +45,7 @@ pub struct Subscription {
     pub request_id: u64,
     pub track_alias: u64,
     pub connection: Connection,
+    pub control: Arc<Mutex<SendStream>>,
     pub forward: bool,
 }
 
@@ -50,6 +53,8 @@ pub struct Track {
     pub publisher: Option<Publisher>,
     pub subscriptions: HashMap<(SessionId, u64), Subscription>,
     pub largest: Option<(u64, u64)>,
+    pub cache: ObjectCache,
+    pub end_of_track: bool,
 }
 
 impl Track {
@@ -58,8 +63,16 @@ impl Track {
             publisher: None,
             subscriptions: HashMap::new(),
             largest: None,
+            cache: ObjectCache::new(600, 4 * 1024 * 1024),
+            end_of_track: false,
         }
     }
+}
+
+pub struct FetchResult {
+    pub objects: Vec<CachedObject>,
+    pub largest: Option<(u64, u64)>,
+    pub end_of_track: bool,
 }
 
 #[derive(Clone)]
@@ -104,17 +117,7 @@ impl RelayState {
     pub fn add_publisher(&mut self, track: TrackName, publisher: Publisher) {
         let entry = self.tracks.entry(track).or_insert_with(Track::new);
         entry.publisher = Some(publisher);
-    }
-
-    pub fn remove_publisher(&mut self, track: &TrackName, session_id: SessionId) {
-        if let Some(entry) = self.tracks.get_mut(track)
-            && entry
-                .publisher
-                .as_ref()
-                .is_some_and(|publisher| publisher.session_id == session_id)
-        {
-            entry.publisher = None;
-        }
+        entry.end_of_track = false;
     }
 
     pub fn add_subscription(
@@ -153,6 +156,52 @@ impl RelayState {
             .get(track)
             .map(|entry| entry.subscriptions.values().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Returns `None` when the track is unknown, otherwise the largest
+    /// Location (which may be unknown).
+    pub fn track_status(&self, track: &TrackName) -> Option<Option<(u64, u64)>> {
+        self.tracks.get(track).map(|entry| entry.largest)
+    }
+
+    pub fn fetch(
+        &self,
+        track: &TrackName,
+        filter: Option<&moqumoqu::control::LocationFilter>,
+    ) -> Option<FetchResult> {
+        let entry = self.tracks.get(track)?;
+        Some(FetchResult {
+            objects: entry.cache.select(filter, entry.largest),
+            largest: entry.largest,
+            end_of_track: entry.end_of_track,
+        })
+    }
+
+    pub fn cache_object(&mut self, track: &TrackName, object: CachedObject) {
+        if let Some(entry) = self.tracks.get_mut(track) {
+            let location = (object.group, object.object);
+            if entry.largest.is_none_or(|current| location > current) {
+                entry.largest = Some(location);
+            }
+            entry.cache.insert(object);
+        }
+    }
+
+    /// Marks the track ended and returns the subscriptions to notify.
+    pub fn end_track(&mut self, track: &TrackName, session_id: SessionId) -> Vec<Subscription> {
+        let Some(entry) = self.tracks.get_mut(track) else {
+            return Vec::new();
+        };
+        if !entry
+            .publisher
+            .as_ref()
+            .is_some_and(|publisher| publisher.session_id == session_id)
+        {
+            return Vec::new();
+        }
+        entry.publisher = None;
+        entry.end_of_track = true;
+        entry.subscriptions.values().cloned().collect()
     }
 
     fn cleanup_session(&mut self, session_id: SessionId) {
@@ -239,5 +288,38 @@ mod tests {
         assert!(state.tracks.contains_key(&track));
         state.cleanup_session(1);
         assert!(!state.tracks.contains_key(&track));
+    }
+    #[test]
+    fn cache_updates_status_and_fetch() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
+        state.add_publisher(track.clone(), Publisher { session_id: 1 });
+        state.cache_object(
+            &track,
+            CachedObject {
+                group: 5,
+                object: 0,
+                subgroup_id: None,
+                priority: 200,
+                properties: bytes::Bytes::new(),
+                payload: bytes::Bytes::from_static(b"frame"),
+                datagram: true,
+            },
+        );
+        assert_eq!(state.track_status(&track), Some(Some((5, 0))));
+        let result = state.fetch(&track, None).unwrap();
+        assert_eq!(result.objects.len(), 1);
+        assert_eq!(result.largest, Some((5, 0)));
+        assert!(!result.end_of_track);
+    }
+
+    #[test]
+    fn end_track_sets_the_fetch_end_flag() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
+        state.add_publisher(track.clone(), Publisher { session_id: 1 });
+        assert!(state.end_track(&track, 1).is_empty());
+        let result = state.fetch(&track, None).unwrap();
+        assert!(result.end_of_track);
     }
 }

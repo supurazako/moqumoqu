@@ -4,10 +4,12 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 
-use moqumoqu::{control, data, datagram, params, varint};
+use bytes::Bytes;
+use moqumoqu::{control, data, datagram, fetch, params, varint};
 use noq::{Connection, RecvStream, SendStream};
 use tokio::sync::Mutex;
 
+use crate::cache::CachedObject;
 use crate::state::{Publisher, SessionHandle, SessionId, Shared, Subscription, TrackName};
 
 /// Reads complete control messages while preserving any bytes that belong to
@@ -170,6 +172,8 @@ enum RequestAction {
     PublishNamespace,
     Publish,
     Subscribe,
+    TrackStatus,
+    Fetch,
     RejectNotSupported,
     CloseSession,
 }
@@ -179,6 +183,8 @@ fn classify_request(kind: u64) -> RequestAction {
         control::PUBLISH_NAMESPACE => RequestAction::PublishNamespace,
         control::PUBLISH => RequestAction::Publish,
         control::SUBSCRIBE => RequestAction::Subscribe,
+        control::TRACK_STATUS => RequestAction::TrackStatus,
+        control::FETCH => RequestAction::Fetch,
         kind if control::is_request_first(kind) => RequestAction::RejectNotSupported,
         _ => RequestAction::CloseSession,
     }
@@ -246,15 +252,28 @@ async fn handle_request(
                 loop {
                     match reader.next().await {
                         Ok((control::PUBLISH_DONE, payload)) => {
+                            let done = control::parse_publish_done(&payload).ok();
                             log::info!(
                                 "session {session_id}: PUBLISH_DONE {}: {:?}",
                                 publish_track.label(),
-                                control::parse_publish_done(&payload).ok()
+                                done
                             );
-                            publish_state
-                                .write()
-                                .await
-                                .remove_publisher(&publish_track, session_id);
+                            let status = done
+                                .as_ref()
+                                .map(|done| done.status_code)
+                                .unwrap_or(control::publish_done_status::TRACK_ENDED);
+                            let reason = done
+                                .as_ref()
+                                .map(|done| done.reason.as_bytes().to_vec())
+                                .unwrap_or_default();
+                            finish_track(
+                                &publish_state,
+                                &publish_track,
+                                session_id,
+                                status,
+                                &reason,
+                            )
+                            .await;
                             break;
                         }
                         Ok((kind, _)) => {
@@ -262,7 +281,17 @@ async fn handle_request(
                                 "session {session_id}: unexpected PUBLISH message {kind:#x}"
                             );
                         }
-                        Err(_) => break,
+                        Err(_) => {
+                            finish_track(
+                                &publish_state,
+                                &publish_track,
+                                session_id,
+                                control::publish_done_status::TRACK_ENDED,
+                                b"publisher disconnected",
+                            )
+                            .await;
+                            break;
+                        }
                     }
                 }
                 let _ = send.finish();
@@ -272,11 +301,13 @@ async fn handle_request(
             let request = control::parse_track_status(&payload)?;
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
             let track_alias = state.read().await.next_alias();
+            let control = Arc::new(Mutex::new(send));
             let subscription = Subscription {
                 session_id,
                 request_id: request.request_id,
                 track_alias,
                 connection: connection.clone(),
+                control: control.clone(),
                 forward: true,
             };
             let largest = {
@@ -290,12 +321,15 @@ async fn handle_request(
                         "session {session_id}: SUBSCRIBE {} rejected: {error}",
                         track.label()
                     );
-                    send.write_all(&control::encode_request_error(
-                        control::request_error_code::DOES_NOT_EXIST,
-                        0,
-                        b"track not found",
-                    ))
-                    .await?;
+                    control
+                        .lock()
+                        .await
+                        .write_all(&control::encode_request_error(
+                            control::request_error_code::DOES_NOT_EXIST,
+                            0,
+                            b"track not found",
+                        ))
+                        .await?;
                     return Ok(());
                 }
             };
@@ -304,18 +338,20 @@ async fn handle_request(
                 track.label(),
                 track_alias
             );
-            send.write_all(&control::encode_subscribe_ok_with_largest(
-                track_alias,
-                largest,
-            ))
-            .await?;
+            control
+                .lock()
+                .await
+                .write_all(&control::encode_subscribe_ok_with_largest(
+                    track_alias,
+                    largest,
+                ))
+                .await?;
 
             let close_connection = connection.clone();
             let subscribe_state = state.clone();
             let subscribe_track = track.clone();
             let key = (session_id, request.request_id);
             tokio::spawn(async move {
-                let mut send = send;
                 loop {
                     match reader.next().await {
                         Ok((control::REQUEST_UPDATE, payload)) => {
@@ -332,7 +368,11 @@ async fn handle_request(
                                     }
                                 }
                             }
-                            if let Err(error) = send.write_all(&control::encode_request_ok()).await
+                            if let Err(error) = control
+                                .lock()
+                                .await
+                                .write_all(&control::encode_request_ok())
+                                .await
                             {
                                 log::warn!("could not answer REQUEST_UPDATE: {error}");
                                 break;
@@ -352,8 +392,92 @@ async fn handle_request(
                     .write()
                     .await
                     .remove_subscription(&subscribe_track, key);
-                let _ = send.finish();
+                let _ = control.lock().await.finish();
             });
+        }
+        RequestAction::TrackStatus => {
+            let request = control::parse_track_status(&payload)?;
+            let track = TrackName::new(request.namespace.clone(), request.track.clone());
+            let status = state.read().await.track_status(&track);
+            log::info!(
+                "session {session_id}: TRACK_STATUS {} -> {:?}",
+                track.label(),
+                status
+            );
+            match status {
+                Some(largest) => {
+                    send.write_all(&control::encode_request_ok_largest(largest))
+                        .await?;
+                }
+                None => {
+                    send.write_all(&control::encode_request_error(
+                        control::request_error_code::DOES_NOT_EXIST,
+                        0,
+                        b"track not found",
+                    ))
+                    .await?;
+                }
+            }
+        }
+        RequestAction::Fetch => {
+            let request = control::parse_fetch(&payload)?;
+            let track = TrackName::new(request.namespace.clone(), request.track.clone());
+            let filter = request
+                .parameters
+                .iter()
+                .find_map(control::location_filter_from_entry);
+            let result = state.read().await.fetch(&track, filter.as_ref());
+            let Some(result) = result else {
+                send.write_all(&control::encode_request_error(
+                    control::request_error_code::DOES_NOT_EXIST,
+                    0,
+                    b"track not found",
+                ))
+                .await?;
+                return Ok(());
+            };
+            let end = result
+                .objects
+                .last()
+                .map(|object| (object.group, object.object))
+                .or(result.largest)
+                .unwrap_or((0, 0));
+            log::info!(
+                "session {session_id}: FETCH {} -> {} objects, end {}:{}",
+                track.label(),
+                result.objects.len(),
+                end.0,
+                end.1
+            );
+            let fetch_ok = control::encode_fetch_ok(result.end_of_track, end.0, end.1, &[], &[])?;
+            send.write_all(&fetch_ok).await?;
+
+            let mut bytes = fetch::encode_fetch_header(request.request_id);
+            let mut previous = None;
+            for object in result.objects {
+                let input = fetch::FetchObjectInput {
+                    group_id: object.group,
+                    object_id: object.object,
+                    subgroup_id: object.subgroup_id,
+                    publisher_priority: object.priority,
+                    properties: &object.properties,
+                    payload: &object.payload,
+                    datagram: object.datagram,
+                };
+                match fetch::encode_fetch_object(input, previous.as_ref(), false) {
+                    Ok((encoded, context)) => {
+                        bytes.extend_from_slice(&encoded);
+                        previous = Some(context);
+                    }
+                    Err(error) => {
+                        log::warn!("could not encode cached object: {error}");
+                        break;
+                    }
+                }
+            }
+            let mut stream = connection.open_uni().await?;
+            stream.write_all(&bytes).await?;
+            stream.finish()?;
         }
         RequestAction::RejectNotSupported => {
             log::info!("session {session_id}: unsupported request {kind:#x}");
@@ -371,6 +495,25 @@ async fn handle_request(
     }
 
     Ok(())
+}
+
+/// Marks a track ended and tells every subscriber with PUBLISH_DONE.
+async fn finish_track(
+    state: &Shared,
+    track: &TrackName,
+    session_id: SessionId,
+    status: u64,
+    reason: &[u8],
+) {
+    let subscriptions = state.write().await.end_track(track, session_id);
+    let message = control::encode_publish_done(status, u64::MAX, reason);
+    for subscription in subscriptions {
+        let mut send = subscription.control.lock().await;
+        if let Err(error) = send.write_all(&message).await {
+            log::warn!("could not forward PUBLISH_DONE: {error}");
+        }
+        let _ = send.finish();
+    }
 }
 
 async fn forward_data_stream(
@@ -414,6 +557,47 @@ async fn forward_data_stream(
         log::warn!("data stream for unknown track alias {}", header.track_alias);
         return Ok(());
     };
+
+    // Parse complete objects for the cache. The raw bytes are still forwarded
+    // unchanged, so object-ID deltas, properties and payloads stay intact.
+    let mut cached = Vec::new();
+    let mut offset = header_len;
+    let mut previous = None;
+    let mut first_object_id = None;
+    while offset < buffer.len() {
+        let Ok((object, used)) =
+            data::parse_object(&buffer[offset..], previous, header.has_properties)
+        else {
+            break;
+        };
+        if first_object_id.is_none() {
+            first_object_id = Some(object.object_id);
+        }
+        if let Some(payload) = object.payload
+            && let Ok(properties) = params::encode_properties(&object.properties)
+        {
+            let subgroup_id =
+                header.resolved_subgroup_id(first_object_id.unwrap_or(object.object_id));
+            cached.push(CachedObject {
+                group: header.group_id,
+                object: object.object_id,
+                subgroup_id: Some(subgroup_id),
+                priority: header.publisher_priority.unwrap_or(128),
+                properties: Bytes::from(properties),
+                payload: Bytes::copy_from_slice(payload),
+                datagram: false,
+            });
+        }
+        previous = Some(object.object_id);
+        offset += used;
+    }
+    if !cached.is_empty() {
+        let mut state = state.write().await;
+        for object in cached {
+            state.cache_object(&track, object);
+        }
+    }
+
     let subscriptions = state.read().await.subscriptions_for(&track);
     if subscriptions.is_empty() {
         return Ok(());
@@ -450,14 +634,14 @@ async fn forward_datagram(
     if data::is_padding_datagram(data) {
         return Ok(());
     }
-    match datagram::parse_datagram(data) {
-        Ok(_) => {}
+    let (parsed, _) = match datagram::parse_datagram(data) {
+        Ok(parsed) => parsed,
         Err(moqumoqu::DecodeError::Invalid) => {
             connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
             return Err("invalid datagram".into());
         }
         Err(_) => return Ok(()),
-    }
+    };
 
     let (kind, a) = varint::get(data)?;
     let (upstream_alias, b) = varint::get(&data[a..])?;
@@ -466,6 +650,20 @@ async fn forward_datagram(
         log::warn!("datagram for unknown track alias {upstream_alias}");
         return Ok(());
     };
+    if let Some(payload) = parsed.payload
+        && let Ok(properties) = params::encode_properties(&parsed.properties)
+    {
+        let object = CachedObject {
+            group: parsed.group_id,
+            object: parsed.object_id,
+            subgroup_id: None,
+            priority: parsed.publisher_priority.unwrap_or(128),
+            properties: Bytes::from(properties),
+            payload: Bytes::copy_from_slice(payload),
+            datagram: true,
+        };
+        state.write().await.cache_object(&track, object);
+    }
     let subscriptions = state.read().await.subscriptions_for(&track);
     if subscriptions.is_empty() {
         return Ok(());
@@ -503,9 +701,10 @@ mod tests {
             RequestAction::Subscribe
         );
         assert_eq!(
-            classify_request(control::FETCH),
-            RequestAction::RejectNotSupported
+            classify_request(control::TRACK_STATUS),
+            RequestAction::TrackStatus
         );
+        assert_eq!(classify_request(control::FETCH), RequestAction::Fetch);
         assert_eq!(
             classify_request(control::SUBSCRIBE_NAMESPACE),
             RequestAction::RejectNotSupported

@@ -1,6 +1,6 @@
 # Local MOQT relay design
 
-Status: M1 implemented as a demo relay. M2-M5 are planned.
+Status: M2 implemented as a demo relay. M3-M5 are planned.
 
 The first implementation target is [relay-goal.md](relay-goal.md) (M1), now
 implemented in [`relay/`](../relay/README.md).
@@ -254,11 +254,13 @@ On SIGTERM or Ctrl-C:
 - Skeleton, TLS, SETUP, PUBLISH_NAMESPACE, PUBLISH, SUBSCRIBE, data fan-out.
 - Test: host video publisher and host subscriber exchange subgroup frames.
 
-### M2: demo parity
+### M2: demo parity (implemented)
 
 - TRACK_STATUS, cache, FETCH/FETCH_OK, PUBLISH_DONE.
-- Test: `demo.sh smoke` without MOQtail, including FETCH of the latest group.
+- Test: host track-status and FETCH of the latest cached group.
 - Test: ESP32 FETCH and datagram video against the new relay.
+- Result: the ESP32 draws one cached frame, then continues with live
+  datagrams; PUBLISH_DONE is forwarded to subscribers.
 
 ### M3: multiple subscribers and discovery
 
