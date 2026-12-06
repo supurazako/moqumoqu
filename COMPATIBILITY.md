@@ -13,9 +13,9 @@ no = not implemented.
 | PUBLISH / REQUEST_OK / REQUEST_ERROR | yes | yes | yes |
 | SUBSCRIBE / SUBSCRIBE_OK | yes | yes | yes |
 | PUBLISH_NAMESPACE / PUBLISH_NAMESPACE_DONE | yes | yes | no |
-| PUBLISH_DONE | yes | no | no |
-| SUBSCRIBE_UPDATE | yes | no | no |
-| TRACK_STATUS | yes | no | no |
+| PUBLISH_DONE | yes | yes | yes (receive/log) |
+| SUBSCRIBE_UPDATE | yes | yes (priority/forward helpers) | no |
+| TRACK_STATUS | yes | yes (empty-parameter request) | no |
 | SUBSCRIBE_NAMESPACE | yes | no | no |
 | SUBSCRIBE_TRACKS | yes | no | no |
 | FETCH / FETCH_OK / FETCH_CANCEL | yes | no | no |
@@ -42,7 +42,11 @@ plane, not the media plane above.
 
 1. **Datagram data plane** (done): encode/decode, host publish/subscribe, and
    ESP32 video/bench receive.
-2. **Control completeness**: PUBLISH_DONE, TRACK_STATUS, SUBSCRIBE_UPDATE.
+2. **Control completeness** (done on the host, PUBLISH_DONE on the device):
+   PUBLISH_DONE, TRACK_STATUS, SUBSCRIBE_UPDATE codecs; the host publisher
+   answers TRACK_STATUS, `track-status` queries the relay, and a priority
+   update and PUBLISH_DONE are exercised end to end. The device logs
+   PUBLISH_DONE; TRACK_STATUS and SUBSCRIBE_UPDATE on the device are next.
 3. **Cache join**: FETCH, FETCH_OK, FETCH_CANCEL, fetch headers and objects;
    a host `fetch` command and an ESP32 "join the latest cached group" path.
 4. **Discovery**: SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS.
@@ -53,3 +57,12 @@ plane, not the media plane above.
 
 Until the gaps above are filled, describe the project as a **MOQT draft-22
 subset for live low-rate media**, not as a complete MOQT implementation.
+
+## ESP32 datagram budget
+
+noq's default datagram receive buffer is 1.25 MB, which does not fit the
+ESP32. The firmware sets it to 2 KiB, shrinks the stream windows in datagram
+mode, and keeps the crypto buffer at 4 KiB. That is enough for 1-bit video at
+5 fps (174-334 byte frames) but not for a 90 obj/s benchmark: the relay's
+datagrams arrive faster than the queue drains, so most are dropped. This is a
+deliberate trade for heap, not a protocol limitation.

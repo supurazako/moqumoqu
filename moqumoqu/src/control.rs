@@ -12,6 +12,9 @@ pub const SUBSCRIBE_OK: u64 = 0x04;
 pub const REQUEST_ERROR: u64 = 0x05;
 pub const REQUEST_OK: u64 = 0x07;
 pub const PUBLISH: u64 = 0x1D;
+pub const PUBLISH_DONE: u64 = 0x0B;
+pub const TRACK_STATUS: u64 = 0x0D;
+pub const REQUEST_UPDATE: u64 = 0x02;
 
 // SETUP option types.
 const OPTION_PATH: u64 = 0x01;
@@ -281,6 +284,155 @@ pub fn parse_request_error(payload: &[u8]) -> DecodeResult<RequestError> {
     })
 }
 
+/// PUBLISH_DONE status codes (draft-22).
+pub mod publish_done_status {
+    pub const INTERNAL_ERROR: u64 = 0x0;
+    pub const UNAUTHORIZED: u64 = 0x1;
+    pub const TRACK_ENDED: u64 = 0x2;
+    pub const GOING_AWAY: u64 = 0x4;
+    pub const TOO_FAR_BEHIND: u64 = 0x5;
+    pub const EXPIRED: u64 = 0x6;
+    pub const UPDATE_FAILED: u64 = 0x8;
+    pub const EXCESSIVE_LOAD: u64 = 0x9;
+    pub const MALFORMED_TRACK: u64 = 0x12;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishDone {
+    pub status_code: u64,
+    pub stream_count: u64,
+    pub reason: String,
+}
+
+/// PUBLISH_DONE: the publisher has ended the track.
+pub fn encode_publish_done(status_code: u64, stream_count: u64, reason: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, status_code);
+    varint::put(&mut payload, stream_count);
+    varint::put(&mut payload, reason.len() as u64);
+    payload.extend_from_slice(reason);
+
+    let mut out = Vec::new();
+    put_message(&mut out, PUBLISH_DONE, &payload);
+    out
+}
+
+pub fn parse_publish_done(payload: &[u8]) -> DecodeResult<PublishDone> {
+    let (status_code, a) = varint::get(payload)?;
+    let (stream_count, b) = varint::get(&payload[a..])?;
+    let (len, c) = varint::get(&payload[a + b..])?;
+    let start = a + b + c;
+    let len = len as usize;
+    if payload.len() < start + len {
+        return Err(NeedMore);
+    }
+    Ok(PublishDone {
+        status_code,
+        stream_count,
+        reason: String::from_utf8_lossy(&payload[start..start + len]).into_owned(),
+    })
+}
+
+/// TRACK_STATUS has the same body as SUBSCRIBE. This encoder sends no
+/// parameters, which asks for the track's status without delivery options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackStatus {
+    pub request_id: u64,
+    pub namespace: Vec<Vec<u8>>,
+    pub track: Vec<u8>,
+    pub parameters: Vec<crate::params::Entry>,
+}
+
+pub fn encode_track_status(request_id: u64, namespace: &[&[u8]], track: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, namespace);
+    put_tuple_field(&mut payload, track);
+    varint::put(&mut payload, 0); // no parameters
+
+    let mut out = Vec::new();
+    put_message(&mut out, TRACK_STATUS, &payload);
+    out
+}
+
+pub fn parse_track_status(payload: &[u8]) -> DecodeResult<TrackStatus> {
+    let (request_id, a) = varint::get(payload)?;
+    let (fields, b) = varint::get(&payload[a..])?;
+    let mut offset = a + b;
+    let mut namespace = Vec::new();
+    for _ in 0..fields {
+        let (len, n) = varint::get(&payload[offset..])?;
+        offset += n;
+        let len = len as usize;
+        if payload.len() < offset + len {
+            return Err(NeedMore);
+        }
+        namespace.push(payload[offset..offset + len].to_vec());
+        offset += len;
+    }
+
+    let (len, n) = varint::get(&payload[offset..])?;
+    offset += n;
+    let len = len as usize;
+    if payload.len() < offset + len {
+        return Err(NeedMore);
+    }
+    let track = payload[offset..offset + len].to_vec();
+    offset += len;
+
+    let (param_count, n) = varint::get(&payload[offset..])?;
+    offset += n;
+    let (parameters, _) = crate::params::parse_parameters(&payload[offset..], param_count)?;
+    Ok(TrackStatus {
+        request_id,
+        namespace,
+        track,
+        parameters,
+    })
+}
+
+/// REQUEST_UPDATE, including SUBSCRIBE_UPDATE. Parameters are delta-encoded;
+/// the helpers below send one parameter at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestUpdate {
+    pub request_id: u64,
+    pub parameters: Vec<crate::params::Entry>,
+}
+
+pub fn encode_request_update_priority(request_id: u64, priority: u8) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    varint::put(&mut payload, 1); // one parameter
+    varint::put(&mut payload, 0x20); // SUBSCRIBER_PRIORITY
+    payload.push(priority);
+
+    let mut out = Vec::new();
+    put_message(&mut out, REQUEST_UPDATE, &payload);
+    out
+}
+
+pub fn encode_request_update_forward(request_id: u64, forward: bool) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    varint::put(&mut payload, 1);
+    varint::put(&mut payload, 0x10); // FORWARD
+    payload.push(u8::from(forward));
+
+    let mut out = Vec::new();
+    put_message(&mut out, REQUEST_UPDATE, &payload);
+    out
+}
+
+pub fn parse_request_update(payload: &[u8]) -> DecodeResult<RequestUpdate> {
+    let (request_id, a) = varint::get(payload)?;
+    let (param_count, b) = varint::get(&payload[a..])?;
+    let (parameters, _) = crate::params::parse_parameters(&payload[a + b..], param_count)?;
+    Ok(RequestUpdate {
+        request_id,
+        parameters,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,4 +634,57 @@ mod tests {
         let name = &payload[a + b + c..a + b + c + field_len as usize];
         assert_eq!(name, b"moqumoqu");
     }
+    #[test]
+    fn publish_done_roundtrip() {
+        let bytes = encode_publish_done(publish_done_status::TRACK_ENDED, 12, b"done");
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, PUBLISH_DONE);
+        let done = parse_publish_done(message.payload).unwrap();
+        assert_eq!(done.status_code, publish_done_status::TRACK_ENDED);
+        assert_eq!(done.stream_count, 12);
+        assert_eq!(done.reason, "done");
+    }
+
+    #[test]
+    fn track_status_roundtrip() {
+        let bytes = encode_track_status(9, &[b"moqumoqu"], b"video");
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, TRACK_STATUS);
+        let status = parse_track_status(message.payload).unwrap();
+        assert_eq!(status.request_id, 9);
+        assert_eq!(status.namespace, vec![b"moqumoqu".to_vec()]);
+        assert_eq!(status.track, b"video");
+        assert!(status.parameters.is_empty());
+    }
+
+    #[test]
+    fn request_update_priority_roundtrip() {
+        let bytes = encode_request_update_priority(3, 42);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, REQUEST_UPDATE);
+        let update = parse_request_update(message.payload).unwrap();
+        assert_eq!(update.request_id, 3);
+        assert_eq!(
+            update.parameters,
+            vec![crate::params::Entry {
+                kind: 0x20,
+                value: crate::params::Value::Uint8(42),
+            }]
+        );
+    }
+
+    #[test]
+    fn request_update_forward_roundtrip() {
+        let bytes = encode_request_update_forward(4, false);
+        let message = parse_message(&bytes).unwrap();
+        let update = parse_request_update(message.payload).unwrap();
+        assert_eq!(
+            update.parameters,
+            vec![crate::params::Entry {
+                kind: 0x10,
+                value: crate::params::Value::Uint8(0),
+            }]
+        );
+    }
+
 }
