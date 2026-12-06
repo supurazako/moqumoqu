@@ -4,6 +4,9 @@ Reference client: MOQtail 0.19.0 (`apps/client`), because it targets the same
 relay and draft-22 wire format as this project. Parity here means the protocol
 features the reference client exposes, not its browser/load-test tooling.
 
+See [CONFORMANCE.md](CONFORMANCE.md) for the draft-22 wire-format audit and
+open gaps.
+
 Legend: yes = implemented and exercised, partial = implemented for a subset,
 no = not implemented.
 
