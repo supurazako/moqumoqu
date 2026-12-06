@@ -86,6 +86,36 @@ pub fn encode_subscribe(
     out
 }
 
+/// SUBSCRIBE with a RENDEZVOUS_TIMEOUT parameter (milliseconds).
+///
+/// Parameters stay sorted by type: RENDEZVOUS_TIMEOUT (0x04) comes first.
+pub fn encode_subscribe_with_rendezvous_timeout(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    timeout_ms: u64,
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, namespace);
+    put_tuple_field(&mut payload, track);
+    varint::put(&mut payload, 5);
+    varint::put(&mut payload, 0x04);
+    varint::put(&mut payload, timeout_ms);
+    varint::put(&mut payload, 0x0C); // FORWARD - RENDEZVOUS_TIMEOUT
+    payload.push(1);
+    varint::put(&mut payload, 0x10); // SUBSCRIBER_PRIORITY - FORWARD
+    payload.push(128);
+    varint::put(&mut payload, 0x01); // LOCATION_FILTER - SUBSCRIBER_PRIORITY
+    payload.push(5);
+    varint::put(&mut payload, 0x01); // GROUP_ORDER - LOCATION_FILTER
+    payload.push(1);
+
+    let mut out = Vec::new();
+    put_message(&mut out, SUBSCRIBE, &payload);
+    out
+}
+
 /// REQUEST_OK with no parameters and no track properties.
 pub fn encode_request_ok() -> Vec<u8> {
     let mut out = Vec::new();
@@ -270,6 +300,36 @@ mod tests {
                 0x01, 0x01, // GROUP_ORDER Ascending
             ]
         );
+    }
+
+    #[test]
+    fn subscribe_with_rendezvous_timeout() {
+        let bytes = encode_subscribe_with_rendezvous_timeout(
+            0,
+            &[b"nonexistent", b"rendezvous"],
+            b"test-track",
+            500,
+        );
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE);
+        let payload = message.payload;
+        let (_, a) = varint::get(payload).unwrap();
+        let (field_count, b) = varint::get(&payload[a..]).unwrap();
+        assert_eq!(field_count, 2);
+        let mut offset = a + b;
+        for _ in 0..field_count {
+            let (len, n) = varint::get(&payload[offset..]).unwrap();
+            offset += n + len as usize;
+        }
+        let (track_len, n) = varint::get(&payload[offset..]).unwrap();
+        offset += n + track_len as usize;
+        let (param_count, n) = varint::get(&payload[offset..]).unwrap();
+        assert_eq!(param_count, 5);
+        offset += n;
+        let (kind, n) = varint::get(&payload[offset..]).unwrap();
+        assert_eq!(kind, 0x04);
+        let (timeout, _) = varint::get(&payload[offset + n..]).unwrap();
+        assert_eq!(timeout, 500);
     }
 
     #[test]
