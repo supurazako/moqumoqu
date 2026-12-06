@@ -3,7 +3,7 @@
 //! Both are lists of key-value pairs whose types are delta-encoded: each entry
 //! stores the difference from the previous entry's type.
 
-use crate::{DecodeResult, NeedMore, varint};
+use crate::{DecodeError, DecodeResult, NeedMore, varint};
 
 const LARGEST_OBJECT: u64 = 0x09;
 const FORWARD: u64 = 0x10;
@@ -75,8 +75,11 @@ fn parse_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)> {
         Shape::Bytes => {
             let (len, a) = varint::get(input)?;
             let len = len as usize;
+            if len > u16::MAX as usize {
+                return Err(DecodeError::Invalid);
+            }
             if input.len() < a + len {
-                return Err(NeedMore);
+                return Err(DecodeError::NeedMore);
             }
             Ok((Value::Bytes(input[a..a + len].to_vec()), a + len))
         }
@@ -93,7 +96,7 @@ fn parse_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)> {
                 2 => 2,
                 3 => 3,
                 4 => 4,
-                _ => return Err(NeedMore),
+                _ => return Err(DecodeError::Invalid),
             };
             let mut consumed = a;
             for _ in 0..fields {
@@ -109,7 +112,7 @@ fn parse_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)> {
                 let (len, b) = varint::get(&input[consumed..])?;
                 consumed += b + len as usize;
                 if input.len() < consumed {
-                    return Err(NeedMore);
+                    return Err(DecodeError::NeedMore);
                 }
             }
             Ok((Value::Bytes(input[a..consumed].to_vec()), consumed))
@@ -144,8 +147,11 @@ fn parse_property_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)>
     } else {
         let (len, a) = varint::get(input)?;
         let len = len as usize;
+        if len > u16::MAX as usize {
+            return Err(DecodeError::Invalid);
+        }
         if input.len() < a + len {
-            return Err(NeedMore);
+            return Err(DecodeError::NeedMore);
         }
         Ok((Value::Bytes(input[a..a + len].to_vec()), a + len))
     }
@@ -221,6 +227,6 @@ mod tests {
         let mut bytes = Vec::new();
         varint::put(&mut bytes, LARGEST_OBJECT);
         varint::put(&mut bytes, 10);
-        assert_eq!(parse_parameters(&bytes, 1), Err(NeedMore));
+        assert_eq!(parse_parameters(&bytes, 1), Err(DecodeError::NeedMore));
     }
 }

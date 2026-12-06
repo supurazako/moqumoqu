@@ -1,6 +1,6 @@
 //! Subgroup data streams: header and object framing.
 
-use crate::{DecodeResult, NeedMore, varint};
+use crate::{DecodeError, DecodeResult, NeedMore, varint};
 
 const PROPERTIES: u8 = 0x01;
 const SUBGROUP_ID_MODE_MASK: u8 = 0x06;
@@ -10,15 +10,34 @@ const REQUIRED_BIT: u8 = 0x10;
 const DEFAULT_PRIORITY: u8 = 0x20;
 const FIRST_OBJECT: u8 = 0x40;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubgroupIdMode {
+    Zero,
+    FirstObject,
+    Explicit,
+}
+
 /// A parsed subgroup stream header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubgroupHeader {
     pub track_alias: u64,
     pub group_id: u64,
     pub subgroup_id: Option<u64>,
+    pub subgroup_id_mode: SubgroupIdMode,
     pub publisher_priority: Option<u8>,
     pub has_properties: bool,
     pub end_of_group: bool,
+}
+
+impl SubgroupHeader {
+    /// Resolve a mode-0b01 Subgroup ID to the first Object ID on the stream.
+    pub fn resolved_subgroup_id(&self, first_object_id: u64) -> u64 {
+        match self.subgroup_id_mode {
+            SubgroupIdMode::Zero => 0,
+            SubgroupIdMode::FirstObject => first_object_id,
+            SubgroupIdMode::Explicit => self.subgroup_id.unwrap_or(0),
+        }
+    }
 }
 
 /// True when this data stream type carries a subgroup.
@@ -29,26 +48,27 @@ pub fn is_subgroup_type(kind: u64) -> bool {
 pub fn parse_subgroup_header(input: &[u8]) -> DecodeResult<(SubgroupHeader, usize)> {
     let (kind, a) = varint::get(input)?;
     if kind > u64::from(u8::MAX) {
-        return Err(crate::NeedMore);
+        return Err(DecodeError::Invalid);
     }
     let kind = kind as u8;
     if kind & REQUIRED_BIT == 0 || kind & 0x80 != 0 || kind & SUBGROUP_ID_MODE_MASK == SUBGROUP_ID_MODE_MASK {
-        return Err(crate::NeedMore);
+        return Err(DecodeError::Invalid);
     }
 
     let (track_alias, b) = varint::get(&input[a..])?;
     let (group_id, c) = varint::get(&input[a + b..])?;
     let mut offset = a + b + c;
 
-    let subgroup_id = if kind & SUBGROUP_ID_MODE_MASK == SUBGROUP_ID_MODE_EXPLICIT {
-        let (id, n) = varint::get(&input[offset..])?;
-        offset += n;
-        Some(id)
-    } else if kind & SUBGROUP_ID_MODE_MASK == 0 {
-        Some(0)
-    } else {
-        None
-    };
+    let (subgroup_id, subgroup_id_mode) =
+        if kind & SUBGROUP_ID_MODE_MASK == SUBGROUP_ID_MODE_EXPLICIT {
+            let (id, n) = varint::get(&input[offset..])?;
+            offset += n;
+            (Some(id), SubgroupIdMode::Explicit)
+        } else if kind & SUBGROUP_ID_MODE_MASK == 0 {
+            (Some(0), SubgroupIdMode::Zero)
+        } else {
+            (None, SubgroupIdMode::FirstObject)
+        };
 
     let publisher_priority = if kind & DEFAULT_PRIORITY != 0 {
         None
@@ -63,6 +83,7 @@ pub fn parse_subgroup_header(input: &[u8]) -> DecodeResult<(SubgroupHeader, usiz
             track_alias,
             group_id,
             subgroup_id,
+            subgroup_id_mode,
             publisher_priority,
             has_properties: kind & PROPERTIES != 0,
             end_of_group: kind & END_OF_GROUP != 0,
@@ -163,7 +184,10 @@ pub fn parse_object_header(
 ) -> DecodeResult<ObjectHeader> {
     let (delta, a) = varint::get(input)?;
     let object_id = match previous_object_id {
-        Some(id) => id.wrapping_add(delta).wrapping_add(1),
+        Some(id) => id
+            .checked_add(delta)
+            .and_then(|value| value.checked_add(1))
+            .ok_or(DecodeError::Invalid)?,
         None => delta,
     };
     let mut offset = a;
@@ -171,8 +195,11 @@ pub fn parse_object_header(
     if has_properties {
         let (len, n) = varint::get(&input[offset..])?;
         let len = len as usize;
+        if len > u16::MAX as usize {
+            return Err(DecodeError::Invalid);
+        }
         if input.len() < offset + n + len {
-            return Err(NeedMore);
+            return Err(DecodeError::NeedMore);
         }
         offset += n + len;
     }
@@ -199,12 +226,21 @@ pub fn parse_object_header(
     }
 }
 
-/// One decoded object. `payload` is `None` for objects carrying only a status.
+/// Object Status values from draft-22, Section 11.1.1.
+pub mod object_status {
+    pub const NORMAL: u64 = 0x0;
+    pub const END_OF_GROUP: u64 = 0x3;
+    pub const END_OF_TRACK: u64 = 0x4;
+}
+
+/// One decoded object. `payload` is `None` for objects carrying only a status;
+/// `status` is `None` for a Normal object with a payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Object<'a> {
     pub object_id: u64,
     pub payload: Option<&'a [u8]>,
     pub properties: Vec<crate::params::Entry>,
+    pub status: Option<u64>,
 }
 
 /// Decodes one object from the start of `input`.
@@ -217,7 +253,10 @@ pub fn parse_object<'a>(
 ) -> DecodeResult<(Object<'a>, usize)> {
     let (delta, a) = varint::get(input)?;
     let object_id = match previous_object_id {
-        Some(id) => id.wrapping_add(delta).wrapping_add(1),
+        Some(id) => id
+            .checked_add(delta)
+            .and_then(|value| value.checked_add(1))
+            .ok_or(DecodeError::Invalid)?,
         None => delta,
     };
     let mut offset = a;
@@ -226,8 +265,11 @@ pub fn parse_object<'a>(
     if has_properties {
         let (len, n) = varint::get(&input[offset..])?;
         let len = len as usize;
+        if len > u16::MAX as usize {
+            return Err(DecodeError::Invalid);
+        }
         if input.len() < offset + n + len {
-            return Err(NeedMore);
+            return Err(DecodeError::NeedMore);
         }
         properties = crate::params::parse_properties(&input[offset + n..offset + n + len])?;
         offset += n + len;
@@ -238,20 +280,30 @@ pub fn parse_object<'a>(
     offset += n;
 
     if payload_len == 0 {
-        let (_, status_len) = varint::get(&input[offset..])?;
+        let (status, status_len) = varint::get(&input[offset..])?;
         offset += status_len;
+        if !matches!(
+            status,
+            object_status::NORMAL | object_status::END_OF_GROUP | object_status::END_OF_TRACK
+        ) {
+            return Err(DecodeError::Invalid);
+        }
+        if !properties.is_empty() && status != object_status::NORMAL {
+            return Err(DecodeError::Invalid);
+        }
         return Ok((
             Object {
                 object_id,
                 payload: None,
                 properties,
+                status: Some(status),
             },
             offset,
         ));
     }
 
     if input.len() < offset + payload_len {
-        return Err(NeedMore);
+        return Err(DecodeError::NeedMore);
     }
     let payload = &input[offset..offset + payload_len];
     offset += payload_len;
@@ -260,6 +312,7 @@ pub fn parse_object<'a>(
             object_id,
             payload: Some(payload),
             properties,
+            status: None,
         },
         offset,
     ))
@@ -354,7 +407,7 @@ mod tests {
     #[test]
     fn partial_object_needs_more() {
         let bytes = encode_object(0, b"hello");
-        assert_eq!(parse_object(&bytes[..3], None, false), Err(NeedMore));
+        assert_eq!(parse_object(&bytes[..3], None, false), Err(DecodeError::NeedMore));
     }
 
     #[test]
@@ -391,6 +444,34 @@ mod tests {
             object.properties[0].value,
             crate::params::Value::VarInt(123_456)
         );
+    }
+
+    #[test]
+    fn end_of_group_status_is_exposed() {
+        let mut bytes = Vec::new();
+        varint::put(&mut bytes, 0); // object id delta
+        varint::put(&mut bytes, 0); // payload length: status follows
+        varint::put(&mut bytes, object_status::END_OF_GROUP);
+        let (object, used) = parse_object(&bytes, None, false).unwrap();
+        assert_eq!(used, bytes.len());
+        assert_eq!(object.status, Some(object_status::END_OF_GROUP));
+        assert!(object.payload.is_none());
+    }
+
+    #[test]
+    fn first_object_subgroup_id_mode() {
+        let mut bytes = Vec::new();
+        varint::put(
+            &mut bytes,
+            u64::from(REQUIRED_BIT | FIRST_OBJECT | (1 << 1)),
+        );
+        varint::put(&mut bytes, 7);
+        varint::put(&mut bytes, 9);
+        bytes.push(128);
+        let (header, _) = parse_subgroup_header(&bytes).unwrap();
+        assert_eq!(header.subgroup_id_mode, SubgroupIdMode::FirstObject);
+        assert_eq!(header.subgroup_id, None);
+        assert_eq!(header.resolved_subgroup_id(42), 42);
     }
 
 }

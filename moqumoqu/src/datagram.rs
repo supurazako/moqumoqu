@@ -9,7 +9,7 @@
 //! - `0x08` publisher priority omitted
 //! - `0x20` status replaces the payload
 
-use crate::{DecodeResult, NeedMore, params, varint};
+use crate::{DecodeError, DecodeResult, NeedMore, params, varint};
 
 const PROPERTIES: u8 = 0x01;
 const END_OF_GROUP: u8 = 0x02;
@@ -101,11 +101,11 @@ pub fn encode_datagram_with_properties(
 pub fn parse_datagram(input: &[u8]) -> DecodeResult<(ObjectDatagram<'_>, usize)> {
     let (kind, a) = varint::get(input)?;
     if kind > u64::from(u8::MAX) {
-        return Err(NeedMore);
+        return Err(DecodeError::Invalid);
     }
     let kind = kind as u8;
     if kind & INVALID_BITS != 0 || (kind & STATUS != 0 && kind & END_OF_GROUP != 0) {
-        return Err(NeedMore);
+        return Err(DecodeError::Invalid);
     }
 
     let (track_alias, b) = varint::get(&input[a..])?;
@@ -131,12 +131,12 @@ pub fn parse_datagram(input: &[u8]) -> DecodeResult<(ObjectDatagram<'_>, usize)>
     let properties = if kind & PROPERTIES != 0 {
         let (len, n) = varint::get(&input[offset..])?;
         let len = len as usize;
-        if len == 0 {
-            return Err(NeedMore);
+        if len == 0 || len > u16::MAX as usize {
+            return Err(DecodeError::Invalid);
         }
         let start = offset + n;
         if input.len() < start + len {
-            return Err(NeedMore);
+            return Err(DecodeError::NeedMore);
         }
         let entries = params::parse_properties(&input[start..start + len])?;
         offset = start + len;
@@ -148,6 +148,12 @@ pub fn parse_datagram(input: &[u8]) -> DecodeResult<(ObjectDatagram<'_>, usize)>
     let (status, payload) = if kind & STATUS != 0 {
         let (status, n) = varint::get(&input[offset..])?;
         offset += n;
+        if !matches!(status, 0 | 3 | 4) {
+            return Err(DecodeError::Invalid);
+        }
+        if !properties.is_empty() && status != 0 {
+            return Err(DecodeError::Invalid);
+        }
         (Some(status), None)
     } else {
         (None, Some(&input[offset..]))

@@ -21,7 +21,40 @@ pub struct NeedMore;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidData;
 
-pub type DecodeResult<T> = Result<T, NeedMore>;
+impl std::fmt::Display for InvalidData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid MOQT data")
+    }
+}
+
+impl std::error::Error for InvalidData {}
+
+/// A decoding failure: either more bytes are needed, or the bytes are a
+/// protocol violation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeError {
+    NeedMore,
+    Invalid,
+}
+
+pub type DecodeResult<T> = Result<T, DecodeError>;
+
+impl From<NeedMore> for DecodeError {
+    fn from(_: NeedMore) -> Self {
+        DecodeError::NeedMore
+    }
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DecodeError::NeedMore => f.write_str("not enough bytes to decode the message"),
+            DecodeError::Invalid => f.write_str("protocol violation"),
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
 
 impl std::fmt::Display for NeedMore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

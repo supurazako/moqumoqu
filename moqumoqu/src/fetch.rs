@@ -1,6 +1,6 @@
 //! FETCH data streams: the fetch header and the objects that follow it.
 
-use crate::{DecodeResult, NeedMore, varint};
+use crate::{DecodeError, DecodeResult, NeedMore, varint};
 
 const FETCH_HEADER_TYPE: u64 = 0x05;
 const SUBGROUP_MODE_MASK: u8 = 0x03;
@@ -23,7 +23,7 @@ pub struct FetchHeader {
 pub fn parse_fetch_header(input: &[u8]) -> DecodeResult<(FetchHeader, usize)> {
     let (kind, a) = varint::get(input)?;
     if kind != FETCH_HEADER_TYPE {
-        return Err(NeedMore);
+        return Err(DecodeError::Invalid);
     }
     let (request_id, b) = varint::get(&input[a..])?;
     Ok((FetchHeader { request_id }, a + b))
@@ -62,6 +62,16 @@ pub fn parse_fetch_object<'a>(
     input: &'a [u8],
     previous: Option<&FetchContext>,
 ) -> DecodeResult<(FetchObject<'a>, FetchContext, usize)> {
+    parse_fetch_object_with_order(input, previous, false)
+}
+
+/// Decodes one FETCH object with the requested Group Order. `descending`
+/// reverses the Group ID delta direction.
+pub fn parse_fetch_object_with_order<'a>(
+    input: &'a [u8],
+    previous: Option<&FetchContext>,
+    descending: bool,
+) -> DecodeResult<(FetchObject<'a>, FetchContext, usize)> {
     let (flags_raw, a) = varint::get(input)?;
     if matches!(
         flags_raw,
@@ -87,7 +97,12 @@ pub fn parse_fetch_object<'a>(
     }
 
     if flags_raw > u64::from(u8::MAX) {
-        return Err(NeedMore);
+        return Err(DecodeError::NeedMore);
+    }
+    if flags_raw >= 128 {
+        // Values 128-255 are reserved for range markers; only the three
+        // values above are defined.
+        return Err(DecodeError::Invalid);
     }
     let flags = flags_raw as u8;
     let subgroup_mode = flags & SUBGROUP_MODE_MASK;
@@ -98,7 +113,7 @@ pub fn parse_fetch_object<'a>(
     let is_datagram = flags & DATAGRAM != 0;
 
     if previous.is_none() && (!has_object_id || !has_group_id || !has_priority) {
-        return Err(NeedMore);
+        return Err(DecodeError::Invalid);
     }
 
     let mut offset = a;
@@ -108,11 +123,15 @@ pub fn parse_fetch_object<'a>(
         offset += n;
         match previous {
             None => delta,
+            Some(p) if descending => p
+                .group_id
+                .checked_sub(delta.checked_add(1).ok_or(DecodeError::Invalid)?)
+                .ok_or(DecodeError::Invalid)?,
             Some(p) => p
                 .group_id
                 .checked_add(delta)
                 .and_then(|value| value.checked_add(1))
-                .ok_or(NeedMore)?,
+                .ok_or(DecodeError::Invalid)?,
         }
     } else {
         previous.ok_or(NeedMore)?.group_id
@@ -123,12 +142,16 @@ pub fn parse_fetch_object<'a>(
     } else {
         match subgroup_mode {
             0 => Some(0),
-            1 => Some(previous.and_then(|p| p.subgroup_id).ok_or(NeedMore)?),
+            1 => Some(
+                previous
+                    .and_then(|p| p.subgroup_id)
+                    .ok_or(DecodeError::Invalid)?,
+            ),
             2 => Some(
                 previous
                     .and_then(|p| p.subgroup_id)
                     .and_then(|id| id.checked_add(1))
-                    .ok_or(NeedMore)?,
+                    .ok_or(DecodeError::Invalid)?,
             ),
             3 => {
                 let (id, n) = varint::get(&input[offset..])?;
@@ -145,14 +168,14 @@ pub fn parse_fetch_object<'a>(
         match previous {
             None => delta,
             Some(_) if has_group_id => delta,
-            Some(p) => p.object_id.checked_add(delta).ok_or(NeedMore)?,
+            Some(p) => p.object_id.checked_add(delta).ok_or(DecodeError::Invalid)?,
         }
     } else {
         previous
             .ok_or(NeedMore)?
             .object_id
             .checked_add(1)
-            .ok_or(NeedMore)?
+            .ok_or(DecodeError::Invalid)?
     };
 
     let publisher_priority = if has_priority {
@@ -162,15 +185,18 @@ pub fn parse_fetch_object<'a>(
     } else {
         previous
             .and_then(|p| p.publisher_priority)
-            .ok_or(NeedMore)?
+            .ok_or(DecodeError::Invalid)?
     };
 
     if has_properties {
         let (len, n) = varint::get(&input[offset..])?;
         offset += n;
         let len = len as usize;
+        if len > u16::MAX as usize {
+            return Err(DecodeError::Invalid);
+        }
         if input.len() < offset + len {
-            return Err(NeedMore);
+            return Err(DecodeError::NeedMore);
         }
         offset += len;
     }
@@ -179,7 +205,7 @@ pub fn parse_fetch_object<'a>(
     offset += n;
     let payload_len = payload_len as usize;
     if input.len() < offset + payload_len {
-        return Err(NeedMore);
+        return Err(DecodeError::NeedMore);
     }
     let payload = &input[offset..offset + payload_len];
     offset += payload_len;
@@ -330,4 +356,37 @@ mod tests {
         varint::put(&mut bytes, u64::from(SUBGROUP_MODE_MASK));
         assert!(parse_fetch_object(&bytes, None).is_err());
     }
+    #[test]
+    fn descending_group_delta() {
+        let first = FetchContext {
+            group_id: 10,
+            subgroup_id: Some(0),
+            object_id: 0,
+            publisher_priority: Some(128),
+        };
+        let mut bytes = Vec::new();
+        // Group delta (0x08), object ID (0x04), priority (0x10).
+        push_object(
+            &mut bytes,
+            0x08 | OBJECT_ID_PRESENT | PRIORITY_PRESENT,
+            Some(1),
+            None,
+            Some(0),
+            Some(128),
+            b"x",
+        );
+        let (object, context, _) =
+            parse_fetch_object_with_order(&bytes, Some(&first), true).unwrap();
+        assert_eq!(context.group_id, 8);
+        assert_eq!(context.object_id, 0);
+        assert!(matches!(object, FetchObject::Object { group_id: 8, .. }));
+    }
+
+    #[test]
+    fn rejects_unknown_range_flags() {
+        let mut bytes = Vec::new();
+        varint::put(&mut bytes, 0x80);
+        assert!(parse_fetch_object(&bytes, None).is_err());
+    }
+
 }

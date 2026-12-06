@@ -2,7 +2,7 @@
 //!
 //! Every message is a varint Type, a 16-bit Length, then the payload.
 
-use crate::{DecodeResult, NeedMore, varint};
+use crate::{DecodeError, DecodeResult, NeedMore, varint};
 
 pub const GOAWAY: u64 = 0x10;
 pub const PUBLISH_NAMESPACE: u64 = 0x06;
@@ -95,7 +95,10 @@ pub enum LocationFilter {
     NextObject,
 }
 
-fn put_location_filter(out: &mut Vec<u8>, filter: LocationFilter) {
+fn put_location_filter(
+    out: &mut Vec<u8>,
+    filter: LocationFilter,
+) -> Result<(), crate::InvalidData> {
     match filter {
         LocationFilter::None => varint::put(out, 0),
         LocationFilter::RelativeStart { start_group } => {
@@ -112,10 +115,13 @@ fn put_location_filter(out: &mut Vec<u8>, filter: LocationFilter) {
             start_object,
             end_group,
         } => {
+            let delta = end_group
+                .checked_sub(start_group)
+                .ok_or(crate::InvalidData)?;
             varint::put(out, 3);
             varint::put(out, start_group);
             varint::put(out, start_object);
-            varint::put(out, end_group.saturating_sub(start_group));
+            varint::put(out, delta);
         }
         LocationFilter::AbsoluteRange {
             start_group,
@@ -123,14 +129,18 @@ fn put_location_filter(out: &mut Vec<u8>, filter: LocationFilter) {
             end_group,
             end_object,
         } => {
+            let delta = end_group
+                .checked_sub(start_group)
+                .ok_or(crate::InvalidData)?;
             varint::put(out, 4);
             varint::put(out, start_group);
             varint::put(out, start_object);
-            varint::put(out, end_group.saturating_sub(start_group));
+            varint::put(out, delta);
             varint::put(out, end_object);
         }
         LocationFilter::NextObject => varint::put(out, 5),
     }
+    Ok(())
 }
 
 /// Decodes a Location Filter value, including its fields.
@@ -161,7 +171,9 @@ pub fn parse_location_filter(input: &[u8]) -> DecodeResult<(LocationFilter, usiz
             LocationFilter::AbsoluteStartGroupEnd {
                 start_group,
                 start_object,
-                end_group: start_group.saturating_add(end_delta),
+                end_group: start_group
+                    .checked_add(end_delta)
+                    .ok_or(DecodeError::Invalid)?,
             }
         }
         4 => {
@@ -176,12 +188,14 @@ pub fn parse_location_filter(input: &[u8]) -> DecodeResult<(LocationFilter, usiz
             LocationFilter::AbsoluteRange {
                 start_group,
                 start_object,
-                end_group: start_group.saturating_add(end_delta),
+                end_group: start_group
+                    .checked_add(end_delta)
+                    .ok_or(DecodeError::Invalid)?,
                 end_object,
             }
         }
         5 => LocationFilter::NextObject,
-        _ => return Err(NeedMore),
+        _ => return Err(DecodeError::Invalid),
     };
     Ok((filter, offset))
 }
@@ -198,6 +212,7 @@ pub fn encode_subscribe(
         track,
         LocationFilter::NextObject,
     )
+    .expect("NextObject is always a valid filter")
 }
 
 /// SUBSCRIBE with an explicit Location Filter. Parameters stay sorted by type
@@ -208,7 +223,7 @@ pub fn encode_subscribe_with_filter(
     namespace: &[&[u8]],
     track: &[u8],
     filter: LocationFilter,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, crate::InvalidData> {
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
@@ -219,7 +234,7 @@ pub fn encode_subscribe_with_filter(
     varint::put(&mut payload, 0x10);
     payload.push(128);
     varint::put(&mut payload, 0x01);
-    put_location_filter(&mut payload, filter);
+    put_location_filter(&mut payload, filter)?;
     varint::put(&mut payload, 0x01);
     payload.push(1);
     varint::put(&mut payload, 0x13); // INCLUDE_PROPERTIES - GROUP_ORDER
@@ -227,7 +242,7 @@ pub fn encode_subscribe_with_filter(
 
     let mut out = Vec::new();
     put_message(&mut out, SUBSCRIBE, &payload);
-    out
+    Ok(out)
 }
 
 /// SUBSCRIBE with a RENDEZVOUS_TIMEOUT parameter (milliseconds).
@@ -276,9 +291,25 @@ pub fn encode_publish_namespace(request_id: u64, namespace: &[&[u8]]) -> Vec<u8>
 
 /// SUBSCRIBE_OK with a track alias, no parameters, and no properties.
 pub fn encode_subscribe_ok(track_alias: u64) -> Vec<u8> {
+    encode_subscribe_ok_with_largest(track_alias, None)
+}
+
+/// SUBSCRIBE_OK with an optional LARGEST_OBJECT (type 0x09) parameter.
+pub fn encode_subscribe_ok_with_largest(
+    track_alias: u64,
+    largest: Option<(u64, u64)>,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     varint::put(&mut payload, track_alias);
-    varint::put(&mut payload, 0); // no parameters
+    match largest {
+        Some((group, object)) => {
+            varint::put(&mut payload, 1);
+            varint::put(&mut payload, 0x09);
+            varint::put(&mut payload, group);
+            varint::put(&mut payload, object);
+        }
+        None => varint::put(&mut payload, 0),
+    }
     let mut out = Vec::new();
     put_message(&mut out, SUBSCRIBE_OK, &payload);
     out
@@ -303,8 +334,23 @@ pub fn parse_request_ok(payload: &[u8]) -> DecodeResult<RequestOk> {
 
 /// REQUEST_OK with no parameters and no track properties.
 pub fn encode_request_ok() -> Vec<u8> {
+    encode_request_ok_largest(None)
+}
+
+/// REQUEST_OK with an optional LARGEST_OBJECT (type 0x09) parameter.
+pub fn encode_request_ok_largest(largest: Option<(u64, u64)>) -> Vec<u8> {
+    let mut payload = Vec::new();
+    match largest {
+        Some((group, object)) => {
+            varint::put(&mut payload, 1);
+            varint::put(&mut payload, 0x09);
+            varint::put(&mut payload, group);
+            varint::put(&mut payload, object);
+        }
+        None => varint::put(&mut payload, 0),
+    }
     let mut out = Vec::new();
-    put_message(&mut out, REQUEST_OK, &[0x00]);
+    put_message(&mut out, REQUEST_OK, &payload);
     out
 }
 
@@ -336,12 +382,12 @@ pub fn encode_publish(
 pub fn parse_message(input: &[u8]) -> DecodeResult<Message<'_>> {
     let (kind, kind_len) = varint::get(input)?;
     if input.len() < kind_len + 2 {
-        return Err(NeedMore);
+        return Err(DecodeError::NeedMore);
     }
     let length = u16::from_be_bytes([input[kind_len], input[kind_len + 1]]) as usize;
     let start = kind_len + 2;
     if input.len() < start + length {
-        return Err(NeedMore);
+        return Err(DecodeError::NeedMore);
     }
     Ok(Message {
         kind,
@@ -387,8 +433,11 @@ pub struct GoAway {
 pub fn parse_goaway(payload: &[u8]) -> DecodeResult<GoAway> {
     let (uri_len, a) = varint::get(payload)?;
     let uri_len = uri_len as usize;
+    if uri_len > 8_192 {
+        return Err(DecodeError::Invalid);
+    }
     if payload.len() < a + uri_len {
-        return Err(NeedMore);
+        return Err(DecodeError::NeedMore);
     }
     let new_session_uri = if uri_len == 0 {
         None
@@ -417,7 +466,7 @@ pub fn parse_request_error(payload: &[u8]) -> DecodeResult<RequestError> {
     let start = a + b + c;
     let reason_len = reason_len as usize;
     if payload.len() < start + reason_len {
-        return Err(NeedMore);
+        return Err(DecodeError::NeedMore);
     }
     Ok(RequestError {
         code,
@@ -466,7 +515,7 @@ pub fn parse_publish_done(payload: &[u8]) -> DecodeResult<PublishDone> {
     let start = a + b + c;
     let len = len as usize;
     if payload.len() < start + len {
-        return Err(NeedMore);
+        return Err(DecodeError::NeedMore);
     }
     Ok(PublishDone {
         status_code,
@@ -507,7 +556,7 @@ pub fn parse_track_status(payload: &[u8]) -> DecodeResult<TrackStatus> {
         offset += n;
         let len = len as usize;
         if payload.len() < offset + len {
-            return Err(NeedMore);
+            return Err(DecodeError::NeedMore);
         }
         namespace.push(payload[offset..offset + len].to_vec());
         offset += len;
@@ -517,7 +566,7 @@ pub fn parse_track_status(payload: &[u8]) -> DecodeResult<TrackStatus> {
     offset += n;
     let len = len as usize;
     if payload.len() < offset + len {
-        return Err(NeedMore);
+        return Err(DecodeError::NeedMore);
     }
     let track = payload[offset..offset + len].to_vec();
     offset += len;
@@ -581,7 +630,7 @@ pub fn encode_fetch_group(
     namespace: &[&[u8]],
     track: &[u8],
     group: u64,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, crate::InvalidData> {
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
@@ -595,7 +644,7 @@ pub fn encode_fetch_group(
 
     let mut out = Vec::new();
     put_message(&mut out, FETCH, &payload);
-    out
+    Ok(out)
 }
 
 /// FETCH an inclusive absolute range with an AbsoluteRange filter (type 4).
@@ -607,7 +656,7 @@ pub fn encode_fetch_range(
     start_object: u64,
     end_group: u64,
     end_object: u64,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, crate::InvalidData> {
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
@@ -615,14 +664,17 @@ pub fn encode_fetch_range(
     varint::put(&mut payload, 1);
     varint::put(&mut payload, 0x21); // LOCATION_FILTER
     varint::put(&mut payload, 4); // AbsoluteRange
+    let delta = end_group
+        .checked_sub(start_group)
+        .ok_or(crate::InvalidData)?;
     varint::put(&mut payload, start_group);
     varint::put(&mut payload, start_object);
-    varint::put(&mut payload, end_group.saturating_sub(start_group)); // delta
+    varint::put(&mut payload, delta);
     varint::put(&mut payload, end_object);
 
     let mut out = Vec::new();
     put_message(&mut out, FETCH, &payload);
-    out
+    Ok(out)
 }
 
 /// FETCH_OK: end-of-track flag, the last covered Location, then parameters and
@@ -638,7 +690,7 @@ pub struct FetchOk {
 pub fn parse_fetch_ok(payload: &[u8]) -> DecodeResult<FetchOk> {
     let end_of_track = *payload.first().ok_or(NeedMore)?;
     if end_of_track > 1 {
-        return Err(NeedMore);
+        return Err(DecodeError::Invalid);
     }
     let (end_group, a) = varint::get(&payload[1..])?;
     let (end_object, b) = varint::get(&payload[1 + a..])?;
@@ -695,7 +747,7 @@ pub fn parse_namespace(payload: &[u8]) -> DecodeResult<Namespace> {
         offset += n;
         let len = len as usize;
         if payload.len() < offset + len {
-            return Err(NeedMore);
+            return Err(DecodeError::NeedMore);
         }
         suffix.push(payload[offset..offset + len].to_vec());
         offset += len;
@@ -840,7 +892,7 @@ mod tests {
     #[test]
     fn truncated_message_needs_more() {
         let bytes = encode_setup(b"/", b"host:1");
-        assert_eq!(parse_message(&bytes[..4]), Err(NeedMore));
+        assert_eq!(parse_message(&bytes[..4]), Err(DecodeError::NeedMore));
     }
 
     #[test]
@@ -968,7 +1020,7 @@ mod tests {
 
     #[test]
     fn fetch_group_roundtrip() {
-        let bytes = encode_fetch_group(5, &[b"moqumoqu"], b"video", 99);
+        let bytes = encode_fetch_group(5, &[b"moqumoqu"], b"video", 99).unwrap();
         let message = parse_message(&bytes).unwrap();
         assert_eq!(message.kind, FETCH);
         let (request_id, _) = varint::get(message.payload).unwrap();
@@ -1032,7 +1084,8 @@ mod tests {
             group: 42,
             object: 0,
         };
-        let bytes = encode_subscribe_with_filter(1, &[b"moqumoqu"], b"video", filter);
+        let bytes =
+            encode_subscribe_with_filter(1, &[b"moqumoqu"], b"video", filter).unwrap();
         let message = parse_message(&bytes).unwrap();
         assert_eq!(message.kind, SUBSCRIBE);
 
@@ -1080,6 +1133,57 @@ mod tests {
         put_location_filter(&mut bytes, filter);
         let (parsed, _) = parse_location_filter(&bytes).unwrap();
         assert_eq!(parsed, filter);
+    }
+
+    #[test]
+    fn subscribe_ok_with_largest_object() {
+        let bytes = encode_subscribe_ok_with_largest(7, Some((10, 2)));
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE_OK);
+        let ok = parse_subscribe_ok_full(message.payload).unwrap();
+        assert_eq!(ok.track_alias, 7);
+        assert_eq!(
+            ok.parameters,
+            vec![crate::params::Entry {
+                kind: 0x09,
+                value: crate::params::Value::Location {
+                    group: 10,
+                    object: 2,
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn request_ok_with_largest_object() {
+        let bytes = encode_request_ok_largest(Some((10, 2)));
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, REQUEST_OK);
+        let ok = parse_request_ok(message.payload).unwrap();
+        assert_eq!(
+            ok.parameters,
+            vec![crate::params::Entry {
+                kind: 0x09,
+                value: crate::params::Value::Location {
+                    group: 10,
+                    object: 2,
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn range_with_end_before_start_is_rejected() {
+        let filter = LocationFilter::AbsoluteRange {
+            start_group: 10,
+            start_object: 0,
+            end_group: 9,
+            end_object: 0,
+        };
+        assert!(
+            encode_subscribe_with_filter(1, &[b"moqumoqu"], b"video", filter).is_err()
+        );
+        assert!(encode_fetch_range(1, &[b"moqumoqu"], b"video", 10, 0, 9, 0).is_err());
     }
 
 }
