@@ -2,6 +2,8 @@
 
 Status: design only. No relay code yet.
 
+The first implementation target is [relay-goal.md](relay-goal.md) (M1).
+
 ## Goal
 
 Replace the external MOQtail relay for the Bad Apple demo with an in-repo Rust

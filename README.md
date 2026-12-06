@@ -39,9 +39,11 @@ MOQtail reference client and the parity plan.
 ## Relay
 
 The demo currently uses an external MOQtail relay. A local relay design is in
-[docs/relay-design.md](docs/relay-design.md). It is not implemented yet; the
-design starts with a demo relay and only claims full relay conformance after
-the final milestone. Until then, do not describe it as a conformant relay.
+[docs/relay-design.md](docs/relay-design.md), with the first implementation
+target in [docs/relay-goal.md](docs/relay-goal.md). It is not implemented yet;
+the design starts with a demo relay and only claims full relay conformance
+after the final milestone. Until then, do not describe it as a conformant
+relay.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 
