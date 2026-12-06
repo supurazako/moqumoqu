@@ -136,6 +136,15 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
         }
     });
 
+    if let Some((size, count)) = bench_config() {
+        let bench_connection = connection.clone();
+        tokio::spawn(async move {
+            if let Err(error) = bench_publish(bench_connection, size, count).await {
+                log::warn!("bench ended: {error}");
+            }
+        });
+    }
+
     let (mut request_send, mut request_recv) = connection.open_bi().await?;
     request_send
         .write_all(&moqumoqu::control::encode_subscribe(
@@ -248,6 +257,53 @@ async fn serve_requests(connection: noq::Connection) -> Result<(), Box<dyn Error
     }
 }
 
+fn bench_config() -> Option<(usize, u64)> {
+    let size = option_env!("BENCH_OBJECT_SIZE")?.parse().ok()?;
+    let count = option_env!("BENCH_OBJECT_COUNT")?.parse().ok()?;
+    Some((size, count))
+}
+
+fn free_internal_heap() -> u32 {
+    // Reads heap statistics only.
+    unsafe { esp_idf_svc::sys::esp_get_free_internal_heap_size() }
+}
+
+/// Publishes a fixed-size burst on the text track, for measuring limits.
+async fn bench_publish(
+    connection: noq::Connection,
+    size: usize,
+    count: u64,
+) -> Result<(), Box<dyn Error>> {
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    log::info!(
+        "bench: {count} objects of {size} bytes, free heap {}",
+        free_internal_heap()
+    );
+    let mut group_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+
+    for index in 0..count {
+        let start = Instant::now();
+        let payload = vec![b'x'; size];
+        let mut bytes = moqumoqu::data::encode_subgroup_header(1, group_id, 128, true);
+        bytes.extend_from_slice(&moqumoqu::data::encode_object(0, &payload));
+        let mut stream = connection.open_uni().await?;
+        stream.write_all(&bytes).await?;
+        stream.finish()?;
+        log::info!(
+            "bench {index}: {size} bytes in {} ms, free heap {}",
+            start.elapsed().as_millis(),
+            free_internal_heap()
+        );
+        group_id += 1;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    log::info!("bench complete");
+    Ok(())
+}
+
 /// Publishes one subgroup stream per queued text message.
 async fn publish_text_objects(
     connection: noq::Connection,
@@ -313,11 +369,15 @@ async fn read_data_stream(mut stream: noq::RecvStream) -> Result<(), Box<dyn Err
                 moqumoqu::data::parse_object(&buffer, previous_object_id, parsed.has_properties)
             {
                 if let Some(payload) = object.payload {
-                    let text = String::from_utf8_lossy(payload);
-                    log::info!("Text object: {text}");
-                    if let Ok(mut last) = LAST_MESSAGE.lock() {
-                        last.clear();
-                        last.push_str(&text);
+                    if payload.len() > 256 {
+                        log::info!("Object: {} bytes", payload.len());
+                    } else {
+                        let text = String::from_utf8_lossy(payload);
+                        log::info!("Text object: {text}");
+                        if let Ok(mut last) = LAST_MESSAGE.lock() {
+                            last.clear();
+                            last.push_str(&text);
+                        }
                     }
                 }
                 previous_object_id = Some(object.object_id);

@@ -31,6 +31,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut namespace = "moqumoqu".to_string();
     let mut track = "text".to_string();
     let mut lines = Vec::new();
+    let mut stats = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -38,6 +39,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "--server" => server = Some(args.next().ok_or("--server needs an address")?),
             "--namespace" => namespace = args.next().ok_or("--namespace needs a value")?,
             "--track" => track = args.next().ok_or("--track needs a value")?,
+            "--stats" => stats = true,
             other => lines.push(other.to_string()),
         }
     }
@@ -53,7 +55,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let result = match command.as_str() {
         "publish" => publish(&connection, &namespace, &track, lines).await,
-        "subscribe" => subscribe(&connection, &namespace, &track).await,
+        "subscribe" => subscribe(&connection, &namespace, &track, stats).await,
         other => Err(format!("unknown command: {other}").into()),
     };
 
@@ -204,6 +206,7 @@ async fn subscribe(
     connection: &Connection,
     namespace: &str,
     track: &str,
+    stats: bool,
 ) -> Result<(), Box<dyn Error>> {
     let request = moqumoqu::control::encode_subscribe(0, &[namespace.as_bytes()], track.as_bytes());
     let (mut send, mut recv) = connection.open_bi().await?;
@@ -234,14 +237,14 @@ async fn subscribe(
     loop {
         let stream = connection.accept_uni().await?;
         tokio::spawn(async move {
-            if let Err(error) = read_data_stream(stream).await {
+            if let Err(error) = read_data_stream(stream, stats).await {
                 eprintln!("data stream ended: {error}");
             }
         });
     }
 }
 
-async fn read_data_stream(mut stream: RecvStream) -> Result<(), Box<dyn Error>> {
+async fn read_data_stream(mut stream: RecvStream, stats: bool) -> Result<(), Box<dyn Error>> {
     let mut buffer = Vec::new();
     let mut header: Option<moqumoqu::data::SubgroupHeader> = None;
     let mut previous_object_id = None;
@@ -260,10 +263,14 @@ async fn read_data_stream(mut stream: RecvStream) -> Result<(), Box<dyn Error>> 
                 moqumoqu::data::parse_object(&buffer, previous_object_id, parsed.has_properties)
             {
                 if let Some(payload) = object.payload {
-                    let mut out = std::io::stdout();
-                    out.write_all(payload)?;
-                    out.write_all(b"\n")?;
-                    out.flush()?;
+                    if stats {
+                        eprintln!("object: {} bytes", payload.len());
+                    } else {
+                        let mut out = std::io::stdout();
+                        out.write_all(payload)?;
+                        out.write_all(b"\n")?;
+                        out.flush()?;
+                    }
                 }
                 previous_object_id = Some(object.object_id);
                 buffer.drain(..consumed);
