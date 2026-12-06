@@ -21,3 +21,26 @@ The detailed requirements and implementation approach are still to be discussed.
 
 See `demo/README.md` for the repeatable text demo (relay, certificate setup,
 firmware configuration, and the PC subscriber).
+
+## Status
+
+MOQT draft-22 over raw QUIC. The M5Stack Basic publishes and subscribes to one
+text track through an external MOQtail relay.
+
+Measured envelope (M5Stack Basic, display and client threads running):
+
+| Object size | Publish time | Notes |
+|---|---|---|
+| up to 1 KiB | a few ms | recommended for interactive use |
+| 8 KiB | about 350 ms | limited by the QUIC send window |
+| 16 KiB | about 750 ms | free heap falls to about 11 KiB |
+| larger | rejected | received objects over 16 KiB are dropped with a log |
+
+Known limitations:
+
+- The relay certificate is pinned and its validity period is not checked, so
+  the device does not need a synchronized clock.
+- The relay is an external implementation (MOQtail); no relay is included.
+- WebTransport, media, FETCH and datagrams are not implemented.
+- One track (`moqumoqu/text`), one object per subgroup stream.
+- The device starts one MOQT session at boot; reconnection is not implemented.

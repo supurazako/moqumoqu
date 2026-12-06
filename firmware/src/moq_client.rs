@@ -24,6 +24,9 @@ use crate::quic_crypto_provider;
 const NAMESPACE: &[u8] = b"moqumoqu";
 const TRACK: &[u8] = b"text";
 const REQUEST_ID: u64 = 0;
+/// Largest object payload we accept; larger objects are rejected by header.
+const MAX_OBJECT_BYTES: usize = 16 * 1024;
+const MAX_RECEIVE_BUFFER: usize = MAX_OBJECT_BYTES + 1024;
 
 /// Most recent text object, for the display to show.
 pub static LAST_MESSAGE: Mutex<String> = Mutex::new(String::new());
@@ -123,6 +126,12 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
         if let Err(error) = publish_text_objects(publish_connection, publish_rx).await {
             log::warn!("publish_text_objects ended: {error}");
         }
+    });
+
+    tokio::spawn(async {
+        // Give a PC subscriber time to attach, then announce the device.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        publish_text("M5Stack ready");
     });
 
     let bench = bench_plan();
@@ -394,6 +403,22 @@ async fn read_data_stream(mut stream: noq::RecvStream) -> Result<(), Box<dyn Err
         }
 
         if let Some(parsed) = header {
+            if let Ok(object_header) = moqumoqu::data::parse_object_header(
+                &buffer,
+                previous_object_id,
+                parsed.has_properties,
+            ) {
+                if let Some(payload_len) = object_header.payload_len {
+                    if payload_len > MAX_OBJECT_BYTES {
+                        log::warn!(
+                            "Object of {payload_len} bytes exceeds the {} byte limit; dropping the stream",
+                            MAX_OBJECT_BYTES
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+
             while let Ok((object, consumed)) =
                 moqumoqu::data::parse_object(&buffer, previous_object_id, parsed.has_properties)
             {
@@ -420,7 +445,16 @@ async fn read_data_stream(mut stream: noq::RecvStream) -> Result<(), Box<dyn Err
 
         let mut chunk = [0u8; 512];
         match stream.read(&mut chunk).await? {
-            Some(n) if n > 0 => buffer.extend_from_slice(&chunk[..n]),
+            Some(n) if n > 0 => {
+                if buffer.len() + n > MAX_RECEIVE_BUFFER {
+                    log::warn!(
+                        "Object exceeds {} bytes; dropping the stream",
+                        MAX_RECEIVE_BUFFER
+                    );
+                    return Ok(());
+                }
+                buffer.extend_from_slice(&chunk[..n]);
+            }
             _ => eof = true,
         }
     }

@@ -100,6 +100,62 @@ pub fn encode_object(object_id_delta: u64, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The object header, decoded before the payload arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectHeader {
+    pub object_id: u64,
+    /// Bytes before the payload.
+    pub header_len: usize,
+    /// Payload length, or `None` for a status-only object.
+    pub payload_len: Option<usize>,
+    pub status: Option<u64>,
+}
+
+/// Decodes the object header; needs the header bytes and any properties, but
+/// not the payload.
+pub fn parse_object_header(
+    input: &[u8],
+    previous_object_id: Option<u64>,
+    has_properties: bool,
+) -> DecodeResult<ObjectHeader> {
+    let (delta, a) = varint::get(input)?;
+    let object_id = match previous_object_id {
+        Some(id) => id.wrapping_add(delta).wrapping_add(1),
+        None => delta,
+    };
+    let mut offset = a;
+
+    if has_properties {
+        let (len, n) = varint::get(&input[offset..])?;
+        let len = len as usize;
+        if input.len() < offset + n + len {
+            return Err(NeedMore);
+        }
+        offset += n + len;
+    }
+
+    let (payload_len, n) = varint::get(&input[offset..])?;
+    offset += n;
+    let payload_len = payload_len as usize;
+    if payload_len == 0 {
+        let (status, m) = varint::get(&input[offset..])?;
+        offset += m;
+        Ok(ObjectHeader {
+            object_id,
+            header_len: offset,
+            payload_len: None,
+            status: Some(status),
+        })
+    } else {
+        Ok(ObjectHeader {
+            object_id,
+            header_len: offset,
+            payload_len: Some(payload_len),
+            status: None,
+        })
+    }
+}
+
 /// One decoded object. `payload` is `None` for objects carrying only a status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Object<'a> {
@@ -239,6 +295,17 @@ mod tests {
         assert_eq!(second.object_id, 3);
         assert_eq!(second.payload, Some(&b"b"[..]));
         assert_eq!(first_len + second_len, 6);
+    }
+
+    #[test]
+    fn object_header_before_payload() {
+        let mut bytes = Vec::new();
+        varint::put(&mut bytes, 0); // object id delta
+        varint::put(&mut bytes, 4096); // payload length
+        let header = parse_object_header(&bytes, None, false).unwrap();
+        assert_eq!(header.object_id, 0);
+        assert_eq!(header.payload_len, Some(4096));
+        assert_eq!(header.header_len, bytes.len());
     }
 
     #[test]
