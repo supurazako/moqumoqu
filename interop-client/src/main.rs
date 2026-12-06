@@ -16,7 +16,16 @@ use rustls::{
 };
 use tokio::time::timeout;
 
-const TESTS: [&str; 3] = ["setup-only", "subscribe-error", "rendezvous-timeout"];
+const TESTS: [&str; 5] = [
+    "setup-only",
+    "announce-only",
+    "subscribe-error",
+    "rendezvous-timeout",
+    "announce-subscribe",
+];
+
+const TEST_NAMESPACE: [&[u8]; 2] = [b"moq-test", b"interop"];
+const TEST_TRACK: &[u8] = b"test-track";
 
 struct Args {
     relay: String,
@@ -51,6 +60,7 @@ fn parse_args() -> Args {
     }
 }
 
+#[derive(Clone)]
 struct Relay {
     authority: String,
     host: String,
@@ -216,6 +226,28 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
             session.close().await;
             Ok(())
         }
+        "announce-only" => {
+            let session = connect(relay, insecure).await?;
+            let (mut send, mut recv) = session
+                .connection
+                .open_bi()
+                .await
+                .map_err(|error| error.to_string())?;
+            send.write_all(&moqumoqu::control::encode_publish_namespace(
+                0,
+                &TEST_NAMESPACE,
+            ))
+            .await
+            .map_err(|error| error.to_string())?;
+            let response = read_message(&mut recv, Duration::from_secs(2)).await?;
+            session.close().await;
+            if response.kind != moqumoqu::control::REQUEST_OK {
+                return Err(format!("expected REQUEST_OK, got {:#x}", response.kind));
+            }
+            moqumoqu::control::parse_request_ok(&response.payload)
+                .map_err(|_| "malformed REQUEST_OK".to_string())?;
+            Ok(())
+        }
         "subscribe-error" => {
             let session = connect(relay, insecure).await?;
             let (mut send, mut recv) = session
@@ -226,7 +258,7 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
             send.write_all(&moqumoqu::control::encode_subscribe(
                 0,
                 &[b"nonexistent", b"namespace"],
-                b"test-track",
+                TEST_TRACK,
             ))
             .await
             .map_err(|error| error.to_string())?;
@@ -251,7 +283,7 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
             send.write_all(&moqumoqu::control::encode_subscribe_with_rendezvous_timeout(
                 0,
                 &[b"nonexistent", b"rendezvous"],
-                b"test-track",
+                TEST_TRACK,
                 500,
             ))
             .await
@@ -275,6 +307,7 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
                 ))
             }
         }
+        "announce-subscribe" => announce_subscribe(relay, insecure).await,
         other => Err(format!("unknown test: {other}")),
     }
 }
@@ -329,6 +362,89 @@ async fn main() {
     }
 
     std::process::exit(if failed == 0 { 0 } else { 1 });
+}
+
+async fn announce_subscribe(relay: &Relay, insecure: bool) -> Result<(), String> {
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+
+    let publisher_relay = relay.clone();
+    let publisher = tokio::spawn(async move {
+        let session = connect(&publisher_relay, insecure).await?;
+        let (mut send, mut recv) = session
+            .connection
+            .open_bi()
+            .await
+            .map_err(|error| error.to_string())?;
+        send.write_all(&moqumoqu::control::encode_publish_namespace(
+            0,
+            &TEST_NAMESPACE,
+        ))
+        .await
+        .map_err(|error| error.to_string())?;
+        let response = read_message(&mut recv, Duration::from_secs(2)).await?;
+        if response.kind != moqumoqu::control::REQUEST_OK {
+            return Err(format!("expected REQUEST_OK, got {:#x}", response.kind));
+        }
+        let _ = ready_tx.send(());
+
+        loop {
+            let (mut send, mut recv) = match session.connection.accept_bi().await {
+                Ok(streams) => streams,
+                Err(_) => return Ok(()),
+            };
+            tokio::spawn(async move {
+                if let Ok(message) = read_message(&mut recv, Duration::from_secs(2)).await {
+                    if message.kind == moqumoqu::control::SUBSCRIBE {
+                        let _ = send
+                            .write_all(&moqumoqu::control::encode_subscribe_ok(1))
+                            .await;
+                        let mut buffer = [0u8; 64];
+                        while let Ok(Some(n)) = recv.read(&mut buffer).await {
+                            if n == 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let ready = timeout(Duration::from_secs(2), ready_rx)
+        .await
+        .map_err(|_| "publisher did not announce the namespace".to_string())?
+        .map_err(|_| "publisher task stopped".to_string())?;
+    let _ = ready;
+
+    let session = connect(relay, insecure).await?;
+    let (mut send, mut recv) = session
+        .connection
+        .open_bi()
+        .await
+        .map_err(|error| error.to_string())?;
+    send.write_all(&moqumoqu::control::encode_subscribe(
+        0,
+        &TEST_NAMESPACE,
+        TEST_TRACK,
+    ))
+    .await
+    .map_err(|error| error.to_string())?;
+    let response = read_message(&mut recv, Duration::from_secs(2)).await?;
+    session.close().await;
+    publisher.abort();
+
+    match response.kind {
+        moqumoqu::control::SUBSCRIBE_OK => Ok(()),
+        moqumoqu::control::REQUEST_ERROR => {
+            let error = moqumoqu::control::parse_request_error(&response.payload)
+                .map_err(|_| "malformed REQUEST_ERROR".to_string())?;
+            Err(format!(
+                "SUBSCRIBE rejected: code {:#x} ({})",
+                error.code, error.reason
+            ))
+        }
+        kind => Err(format!("expected SUBSCRIBE_OK, got {kind:#x}")),
+    }
 }
 
 fn yaml_escape(value: &str) -> String {
