@@ -92,11 +92,18 @@ ignored by peers, so using it is compatible with the extension model. The
 firmware has no synchronized clock, so it logs the publisher timestamp and the
 inter-frame delta; end-to-end latency is measured on the host.
 
+## Second pass
+
+The fixed areas were re-checked against Sections 6.4.2.1, 9.7, 9.9, 9.13,
+11.1.1, 11.2.1, 11.3.1, 11.4.1 and 12. No remaining wire-format mismatches were
+found in the implemented subset. The remaining items are the unimplemented
+features listed above and the deliberate host-side leniency.
+
 ## Regression
 
 After the fixes:
 
-- `cargo test -p moqumoqu`: 57 passed;
+- `cargo test -p moqumoqu`: 58 passed;
 - interop client: 7/7 cases against the MOQtail relay;
 - M5Stack: cache FETCH, live datagram video, telemetry/control, and
   SUBSCRIBE_UPDATE pause/resume all work.

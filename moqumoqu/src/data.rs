@@ -210,6 +210,12 @@ pub fn parse_object_header(
     if payload_len == 0 {
         let (status, m) = varint::get(&input[offset..])?;
         offset += m;
+        if !matches!(
+            status,
+            object_status::NORMAL | object_status::END_OF_GROUP | object_status::END_OF_TRACK
+        ) {
+            return Err(DecodeError::Invalid);
+        }
         Ok(ObjectHeader {
             object_id,
             header_len: offset,
@@ -472,6 +478,18 @@ mod tests {
         assert_eq!(header.subgroup_id_mode, SubgroupIdMode::FirstObject);
         assert_eq!(header.subgroup_id, None);
         assert_eq!(header.resolved_subgroup_id(42), 42);
+    }
+
+    #[test]
+    fn unknown_object_status_is_invalid() {
+        let mut bytes = Vec::new();
+        varint::put(&mut bytes, 0);
+        varint::put(&mut bytes, 0);
+        varint::put(&mut bytes, 5);
+        assert_eq!(
+            parse_object_header(&bytes, None, false),
+            Err(DecodeError::Invalid)
+        );
     }
 
 }
