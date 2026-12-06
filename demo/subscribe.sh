@@ -8,6 +8,6 @@ port=${2:-14434}
 identity=${3:-./relay-identity}
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-exec "$root/text-publisher/target/debug/text-publisher" subscribe \
+exec "$root/target/debug/text-publisher" subscribe \
     --cert "$identity/relay-cert.der" \
     --server "$ip:$port"
