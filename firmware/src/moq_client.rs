@@ -136,10 +136,10 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    if let Some((size, count)) = bench_config() {
+    if let Some(plan) = bench_plan() {
         let bench_connection = connection.clone();
         tokio::spawn(async move {
-            if let Err(error) = bench_publish(bench_connection, size, count).await {
+            if let Err(error) = bench_publish(bench_connection, plan).await {
                 log::warn!("bench ended: {error}");
             }
         });
@@ -257,10 +257,22 @@ async fn serve_requests(connection: noq::Connection) -> Result<(), Box<dyn Error
     }
 }
 
-fn bench_config() -> Option<(usize, u64)> {
+/// Benchmark groups to publish: either one size or a fixed sweep.
+fn bench_plan() -> Option<Vec<(usize, u64)>> {
+    let count = option_env!("BENCH_OBJECT_COUNT")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(10);
+    if option_env!("BENCH_SWEEP").is_some() {
+        return Some(vec![
+            (256, count),
+            (1024, count),
+            (4096, count),
+            (8192, count),
+            (16384, count),
+        ]);
+    }
     let size = option_env!("BENCH_OBJECT_SIZE")?.parse().ok()?;
-    let count = option_env!("BENCH_OBJECT_COUNT")?.parse().ok()?;
-    Some((size, count))
+    Some(vec![(size, count)])
 }
 
 fn free_internal_heap() -> u32 {
@@ -271,34 +283,40 @@ fn free_internal_heap() -> u32 {
 /// Publishes a fixed-size burst on the text track, for measuring limits.
 async fn bench_publish(
     connection: noq::Connection,
-    size: usize,
-    count: u64,
+    plan: Vec<(usize, u64)>,
 ) -> Result<(), Box<dyn Error>> {
     tokio::time::sleep(Duration::from_secs(10)).await;
-    log::info!(
-        "bench: {count} objects of {size} bytes, free heap {}",
-        free_internal_heap()
-    );
     let mut group_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
 
-    for index in 0..count {
-        let start = Instant::now();
-        let payload = vec![b'x'; size];
-        let mut bytes = moqumoqu::data::encode_subgroup_header(1, group_id, 128, true);
-        bytes.extend_from_slice(&moqumoqu::data::encode_object(0, &payload));
-        let mut stream = connection.open_uni().await?;
-        stream.write_all(&bytes).await?;
-        stream.finish()?;
+    for (size, count) in plan {
         log::info!(
-            "bench {index}: {size} bytes in {} ms, free heap {}",
-            start.elapsed().as_millis(),
+            "bench group: {count} objects of {size} bytes, free heap {}",
             free_internal_heap()
         );
-        group_id += 1;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        for index in 0..count {
+            let start = Instant::now();
+            // Build header and payload in one buffer to keep peak memory near `size`.
+            let mut bytes = moqumoqu::data::encode_subgroup_header(1, group_id, 128, true);
+            moqumoqu::varint::put(&mut bytes, 0); // object id delta
+            moqumoqu::varint::put(&mut bytes, size as u64);
+            let payload_start = bytes.len();
+            bytes.resize(payload_start + size, b'x');
+
+            let mut stream = connection.open_uni().await?;
+            stream.write_all(&bytes).await?;
+            stream.finish()?;
+            log::info!(
+                "bench {index}: {size} bytes in {} ms, free heap {}",
+                start.elapsed().as_millis(),
+                free_internal_heap()
+            );
+            group_id += 1;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
     log::info!("bench complete");
     Ok(())
