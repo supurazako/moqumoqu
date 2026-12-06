@@ -14,19 +14,19 @@ no = not implemented.
 | SUBSCRIBE / SUBSCRIBE_OK | yes | yes | yes |
 | PUBLISH_NAMESPACE / PUBLISH_NAMESPACE_DONE | yes | yes | no |
 | PUBLISH_DONE | yes | yes | yes (receive/log) |
-| SUBSCRIBE_UPDATE | yes | yes (priority/forward helpers) | no |
-| TRACK_STATUS | yes | yes (empty-parameter request) | no |
+| SUBSCRIBE_UPDATE | yes | yes | yes (FORWARD pause/resume) |
+| TRACK_STATUS | yes | yes | yes (cache join) |
 | SUBSCRIBE_NAMESPACE | yes | yes (host CLI) | no |
 | SUBSCRIBE_TRACKS | yes | yes (host CLI) | no |
 | FETCH / FETCH_OK | yes | yes (cached ranges) | yes (latest video group) |
-| FETCH_CANCEL | yes | no | no |
+| FETCH_CANCEL | yes | yes (stream reset) | yes (stream reset) |
 | Subgroup streams | yes | yes | yes |
 | OBJECT_DATAGRAM | yes | yes | yes (video/bench) |
 | Publisher priority | yes | yes | yes |
 | Subscriber priority | yes | yes (fixed 128) | yes (fixed 128) |
 | Priority update | yes | no | no |
 | LOCATION_FILTER NextObject | yes | yes | yes |
-| Absolute / range filters | yes | yes (SUBSCRIBE and FETCH) | no (firmware uses NextObject) |
+| Absolute / range filters | yes | yes (SUBSCRIBE and FETCH) | yes (video filter env) |
 | Object properties | yes | yes (parity; LOC timestamp) | partial (parse) |
 | End of group | yes | yes | yes |
 | End of track | yes | no | no |
@@ -50,15 +50,16 @@ plane, not the media plane above.
    PUBLISH_DONE; TRACK_STATUS and SUBSCRIBE_UPDATE on the device are next.
 3. **Cache join** (done for cached ranges): FETCH, FETCH_OK, fetch headers and
    objects; a host `fetch` command; and an ESP32 path that fetches the latest
-   cached video group before subscribing. FETCH_CANCEL, upstream fill, and
-   descending fetch order remain.
+   cached video group before subscribing. FETCH_CANCEL is a stream reset.
+   Upstream fill and descending fetch order remain.
 4. **Discovery** (done on the host): SUBSCRIBE_NAMESPACE and
    SUBSCRIBE_TRACKS; the host prints namespace catch-up and accepts pushed
    PUBLISH. Device discovery is not needed for the demo.
-5. **Filters and properties** (host done): NextObject, RelativeStart,
-   AbsoluteStart, AbsoluteStartGroupEnd, and AbsoluteRange; LOC Timestamp
-   properties and host-side latency. The ESP32 still subscribes with
-   NextObject and parses but does not display properties.
+5. **Filters and properties** (host and firmware filters done): NextObject,
+   RelativeStart, AbsoluteStart, AbsoluteStartGroupEnd, and AbsoluteRange; LOC
+   Timestamp properties and host-side latency. The ESP32 video filter is
+   build-time configurable; the firmware parses properties but does not display
+   latency.
 6. **Performance**: hardware AES-GCM for QUIC packets, then larger windows and
    higher object rates.
 
