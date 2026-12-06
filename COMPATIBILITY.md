@@ -16,8 +16,8 @@ no = not implemented.
 | PUBLISH_DONE | yes | yes | yes (receive/log) |
 | SUBSCRIBE_UPDATE | yes | yes (priority/forward helpers) | no |
 | TRACK_STATUS | yes | yes (empty-parameter request) | no |
-| SUBSCRIBE_NAMESPACE | yes | no | no |
-| SUBSCRIBE_TRACKS | yes | no | no |
+| SUBSCRIBE_NAMESPACE | yes | yes (host CLI) | no |
+| SUBSCRIBE_TRACKS | yes | yes (host CLI) | no |
 | FETCH / FETCH_OK | yes | yes (cached ranges) | yes (latest video group) |
 | FETCH_CANCEL | yes | no | no |
 | Subgroup streams | yes | yes | yes |
@@ -52,7 +52,9 @@ plane, not the media plane above.
    objects; a host `fetch` command; and an ESP32 path that fetches the latest
    cached video group before subscribing. FETCH_CANCEL, upstream fill, and
    descending fetch order remain.
-4. **Discovery**: SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS.
+4. **Discovery** (done on the host): SUBSCRIBE_NAMESPACE and
+   SUBSCRIBE_TRACKS; the host prints namespace catch-up and accepts pushed
+   PUBLISH. Device discovery is not needed for the demo.
 5. **Filters and properties**: absolute/range filters, end-of-track objects,
    prior-object-ID-gap properties.
 6. **Performance**: hardware AES-GCM for QUIC packets, then larger windows and
@@ -77,3 +79,11 @@ the Start Group**, not an absolute group. `encode_fetch_group` therefore writes
 `0`, and `encode_fetch_range` writes `end_group - start_group`. Writing the
 absolute group makes the relay clamp the request to the Largest Object, which
 turns a one-group FETCH into an open-ended one.
+
+## Control message framing
+
+Control messages are `type || u16 length || payload`. A single QUIC read can
+contain a response and the message that follows it (for example REQUEST_OK and
+the first NAMESPACE, or SUBSCRIBE_OK and PUBLISH_DONE). The client therefore
+reads exactly the type bytes, the two length bytes, and the declared payload,
+so the next message is not consumed and discarded.

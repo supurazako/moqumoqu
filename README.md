@@ -26,7 +26,7 @@ firmware configuration, and the PC subscriber).
 
 MOQT draft-22 over raw QUIC. The library covers the control plane used by the
 demo, subgroup streams, publisher/subscriber priority, the NextObject filter,
-object datagrams, and cached FETCH. The M5Stack Basic demo in this repository
+object datagrams, cached FETCH, and namespace/track discovery. The M5Stack Basic demo in this repository
 publishes and subscribes to a text track; the separate video demo adds video,
 telemetry, control, benchmark tracks, and a cache-join FETCH.
 
@@ -49,6 +49,8 @@ Known limitations:
 - The relay is an external implementation (MOQtail); no relay is included.
 - WebTransport is not implemented. FETCH handles cached ranges; FETCH_CANCEL
   and upstream fill are not implemented.
+- SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS are available in the host tool, not
+  on the main text firmware.
 - The main text firmware uses one track (`moqumoqu/text`) and one object per
   subgroup stream. The video demo uses several tracks and both subgroup and
   datagram delivery.

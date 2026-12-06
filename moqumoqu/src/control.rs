@@ -17,6 +17,10 @@ pub const TRACK_STATUS: u64 = 0x0D;
 pub const REQUEST_UPDATE: u64 = 0x02;
 pub const FETCH: u64 = 0x16;
 pub const FETCH_OK: u64 = 0x18;
+pub const SUBSCRIBE_NAMESPACE: u64 = 0x50;
+pub const SUBSCRIBE_TRACKS: u64 = 0x51;
+pub const NAMESPACE: u64 = 0x08;
+pub const NAMESPACE_DONE: u64 = 0x0E;
 
 // SETUP option types.
 const OPTION_PATH: u64 = 0x01;
@@ -514,6 +518,63 @@ pub fn parse_fetch_ok(payload: &[u8]) -> DecodeResult<FetchOk> {
     })
 }
 
+/// SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS share a body: request ID, a
+/// namespace prefix, and parameters.
+pub fn encode_subscribe_namespace(request_id: u64, prefix: &[&[u8]]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, prefix);
+    varint::put(&mut payload, 0); // no parameters
+
+    let mut out = Vec::new();
+    put_message(&mut out, SUBSCRIBE_NAMESPACE, &payload);
+    out
+}
+
+pub fn encode_subscribe_tracks(request_id: u64, prefix: &[&[u8]]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    varint::put(&mut payload, request_id);
+    put_namespace(&mut payload, prefix);
+    varint::put(&mut payload, 0);
+
+    let mut out = Vec::new();
+    put_message(&mut out, SUBSCRIBE_TRACKS, &payload);
+    out
+}
+
+/// NAMESPACE carries the suffix below the subscribed prefix, and optionally a
+/// parameter block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Namespace {
+    pub suffix: Vec<Vec<u8>>,
+    pub parameters: Vec<crate::params::Entry>,
+}
+
+pub fn parse_namespace(payload: &[u8]) -> DecodeResult<Namespace> {
+    let (fields, a) = varint::get(payload)?;
+    let mut offset = a;
+    let mut suffix = Vec::new();
+    for _ in 0..fields {
+        let (len, n) = varint::get(&payload[offset..])?;
+        offset += n;
+        let len = len as usize;
+        if payload.len() < offset + len {
+            return Err(NeedMore);
+        }
+        suffix.push(payload[offset..offset + len].to_vec());
+        offset += len;
+    }
+
+    let parameters = if offset < payload.len() {
+        let (count, n) = varint::get(&payload[offset..])?;
+        offset += n;
+        crate::params::parse_parameters(&payload[offset..], count)?.0
+    } else {
+        Vec::new()
+    };
+    Ok(Namespace { suffix, parameters })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,6 +850,28 @@ mod tests {
         assert_eq!(ok.end_group, 7);
         assert_eq!(ok.end_object, 8);
         assert!(ok.parameters.is_empty());
+    }
+
+    #[test]
+    fn subscribe_namespace_roundtrip() {
+        let bytes = encode_subscribe_namespace(1, &[b"moqumoqu"]);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE_NAMESPACE);
+        let (request_id, _) = varint::get(message.payload).unwrap();
+        assert_eq!(request_id, 1);
+    }
+
+    #[test]
+    fn namespace_roundtrip() {
+        let mut payload = Vec::new();
+        crate::varint::put(&mut payload, 2);
+        crate::varint::put(&mut payload, 4);
+        payload.extend_from_slice(b"room");
+        crate::varint::put(&mut payload, 5);
+        payload.extend_from_slice(b"video");
+        let namespace = parse_namespace(&payload).unwrap();
+        assert_eq!(namespace.suffix, vec![b"room".to_vec(), b"video".to_vec()]);
+        assert!(namespace.parameters.is_empty());
     }
 
 }
