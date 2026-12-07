@@ -9,7 +9,7 @@ use noq::{Connection, SendStream};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::cache::{CachedObject, ObjectCache};
-use crate::config::UpstreamConfig;
+use crate::config::{CacheConfig, UpstreamConfig};
 use crate::filters::FilterSet;
 
 pub type SessionId = u64;
@@ -75,12 +75,16 @@ pub struct Track {
 }
 
 impl Track {
-    fn new() -> Self {
+    fn new(cache_config: CacheConfig) -> Self {
         Self {
             publishers: HashMap::new(),
             subscriptions: HashMap::new(),
             largest: None,
-            cache: ObjectCache::new(600, 4 * 1024 * 1024),
+            cache: ObjectCache::new(
+                cache_config.max_objects,
+                cache_config.max_bytes,
+                cache_config.ttl,
+            ),
             end_of_track: false,
             object_timeout: None,
             subgroup_timeout: None,
@@ -182,6 +186,7 @@ pub struct RelayState {
     pub upstream: Option<Arc<UpstreamConfig>>,
     pub upstream_namespaces: HashMap<(SessionId, u64), UpstreamNamespace>,
     pub upstream_publishes: HashMap<(SessionId, u64), UpstreamPublish>,
+    cache_config: CacheConfig,
 }
 
 impl RelayState {
@@ -199,6 +204,7 @@ impl RelayState {
             upstream: None,
             upstream_namespaces: HashMap::new(),
             upstream_publishes: HashMap::new(),
+            cache_config: CacheConfig::default(),
         }
     }
 
@@ -208,6 +214,10 @@ impl RelayState {
 
     pub fn set_upstream(&mut self, upstream: Option<Arc<UpstreamConfig>>) {
         self.upstream = upstream;
+    }
+
+    pub fn set_cache_config(&mut self, cache_config: CacheConfig) {
+        self.cache_config = cache_config;
     }
 
     pub fn upstream(&self) -> Option<Arc<UpstreamConfig>> {
@@ -392,7 +402,11 @@ impl RelayState {
     /// track, meaning discovery subscribers still need a PUBLISH.
     pub fn add_publisher(&mut self, track: TrackName, publisher: Publisher) -> bool {
         let key = (publisher.session_id, publisher.request_id);
-        let entry = self.tracks.entry(track).or_insert_with(Track::new);
+        let cache_config = self.cache_config;
+        let entry = self
+            .tracks
+            .entry(track)
+            .or_insert_with(|| Track::new(cache_config));
         let first = entry.publishers.is_empty();
         entry.publishers.insert(key, publisher);
         entry.end_of_track = false;
@@ -713,6 +727,26 @@ impl RelayState {
         }
     }
 
+    /// Drops TTL-expired objects and removes tracks that no longer have a
+    /// publisher, subscriber or cached object.
+    pub fn prune_caches(&mut self) {
+        let upstream_tracks = &self.upstream_tracks;
+        let mut remove = Vec::new();
+        for (name, track) in &mut self.tracks {
+            track.cache.evict_expired();
+            if track.publishers.is_empty()
+                && track.subscriptions.is_empty()
+                && track.cache.is_empty()
+                && !upstream_tracks.contains_key(name)
+            {
+                remove.push(name.clone());
+            }
+        }
+        for name in remove {
+            self.tracks.remove(&name);
+        }
+    }
+
     fn cleanup_session(&mut self, session_id: SessionId) -> RemovedSession {
         let affected: Vec<TrackName> = self
             .tracks
@@ -992,5 +1026,22 @@ mod tests {
                 control: None,
             },
         ));
+    }
+    #[test]
+    fn prune_removes_empty_ended_tracks() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
+        state.add_publisher(
+            track.clone(),
+            Publisher {
+                session_id: 1,
+                request_id: 0,
+                control: None,
+            },
+        );
+        state.end_publish(&track, 1, 0);
+        assert!(state.tracks.contains_key(&track));
+        state.prune_caches();
+        assert!(!state.tracks.contains_key(&track));
     }
 }

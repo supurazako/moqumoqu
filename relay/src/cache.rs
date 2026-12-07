@@ -33,21 +33,24 @@ pub struct ObjectCache {
     order: VecDeque<(u64, u64)>,
     max_objects: usize,
     max_bytes: usize,
+    ttl: Option<Duration>,
     bytes: usize,
 }
 
 impl ObjectCache {
-    pub fn new(max_objects: usize, max_bytes: usize) -> Self {
+    pub fn new(max_objects: usize, max_bytes: usize, ttl: Option<Duration>) -> Self {
         Self {
             objects: BTreeMap::new(),
             order: VecDeque::new(),
             max_objects,
             max_bytes,
+            ttl,
             bytes: 0,
         }
     }
 
     pub fn insert(&mut self, object: CachedObject) {
+        self.evict_expired_front();
         let key = (object.group, object.object);
         if let Some(old) = self.objects.remove(&key) {
             self.bytes = self.bytes.saturating_sub(old.bytes());
@@ -64,6 +67,57 @@ impl ObjectCache {
                 self.bytes = self.bytes.saturating_sub(old.bytes());
             }
         }
+    }
+
+    fn evict_expired_front(&mut self) {
+        let Some(ttl) = self.ttl else {
+            return;
+        };
+        if ttl.is_zero() {
+            return;
+        }
+        while let Some(key) = self.order.front().copied() {
+            let expired = self
+                .objects
+                .get(&key)
+                .is_none_or(|object| object.is_expired(Some(ttl)));
+            if !expired {
+                break;
+            }
+            self.order.pop_front();
+            if let Some(object) = self.objects.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(object.bytes());
+            }
+        }
+    }
+
+    /// Removes objects whose age exceeds the cache TTL.
+    pub fn evict_expired(&mut self) {
+        let Some(ttl) = self.ttl else {
+            return;
+        };
+        if ttl.is_zero() {
+            return;
+        }
+        let expired: Vec<(u64, u64)> = self
+            .objects
+            .iter()
+            .filter(|(_, object)| object.is_expired(Some(ttl)))
+            .map(|(key, _)| *key)
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        for key in &expired {
+            if let Some(object) = self.objects.remove(key) {
+                self.bytes = self.bytes.saturating_sub(object.bytes());
+            }
+        }
+        self.order.retain(|key| self.objects.contains_key(key));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
     }
 
     pub fn select(
@@ -97,6 +151,7 @@ impl ObjectCache {
         };
         self.objects
             .range(start..=end)
+            .filter(|(_, object)| !object.is_expired(self.ttl))
             .map(|(_, object)| object.clone())
             .collect()
     }
@@ -121,7 +176,7 @@ mod tests {
 
     #[test]
     fn selects_a_location_range() {
-        let mut cache = ObjectCache::new(10, 1024);
+        let mut cache = ObjectCache::new(10, 1024, None);
         for group in 1..=3 {
             cache.insert(object(group, 0));
             cache.insert(object(group, 1));
@@ -142,7 +197,7 @@ mod tests {
 
     #[test]
     fn evicts_oldest_objects() {
-        let mut cache = ObjectCache::new(2, 1024);
+        let mut cache = ObjectCache::new(2, 1024, None);
         cache.insert(object(1, 0));
         cache.insert(object(2, 0));
         cache.insert(object(3, 0));
@@ -155,5 +210,18 @@ mod tests {
         assert!(object.is_expired(Some(Duration::from_millis(50))));
         assert!(!object.is_expired(Some(Duration::from_millis(200))));
         assert!(!object.is_expired(None));
+    }
+    #[test]
+    fn ttl_hides_and_evicts_old_objects() {
+        let mut cache = ObjectCache::new(10, 1024, Some(Duration::from_millis(50)));
+        let mut old = object(1, 0);
+        old.received_at = Instant::now() - Duration::from_millis(100);
+        cache.insert(old);
+        cache.insert(object(2, 0));
+        let selected = cache.select(None, Some((2, 0)));
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].group, 2);
+        cache.evict_expired();
+        assert_eq!(cache.select(None, Some((2, 0))).len(), 1);
     }
 }

@@ -33,8 +33,10 @@ RUST_LOG=info cargo run -p relay -- \
   --publish-upstream
 ```
 
-`--publish-upstream` enables the M6 push direction. The certificate must
-contain the name the client validates. The host tools
+`--publish-upstream` enables the M6 push direction. Cache limits can be
+adjusted with `--cache-objects`, `--cache-bytes` and `--cache-ttl-ms`
+(`0` disables expiry). The certificate must contain the name the client
+validates. The host tools
 connect with TLS name `localhost`, and the demo certificate includes
 `DNS:localhost`.
 
@@ -56,7 +58,8 @@ connect with TLS name `localhost`, and the demo certificate includes
   SUBSCRIBE for the requested track to that publisher.
 - Subgroup stream forwarding with the Track Alias rewritten.
 - Object datagram forwarding with the Track Alias rewritten.
-- A bounded per-track cache (600 objects / 4 MiB).
+- A bounded per-track cache (default 600 objects / 4 MiB) with a 30-second
+  TTL; expired objects are hidden from FETCH and fill.
 - TRACK_STATUS with LARGEST_OBJECT.
 - Track properties included in PUBLISH, SUBSCRIBE_OK, TRACK_STATUS_OK and
   FETCH_OK.
@@ -98,7 +101,6 @@ connect with TLS name `localhost`, and the demo certificate includes
 
 - WebTransport, 0-RTT and request migration need transport support beyond the
   demo's native QUIC path.
-- Cache eviction is count/byte bounded but has no TTL.
 - M6 uses one upstream connection per local namespace; a mesh or multiple
   upstream relays is not implemented.
 

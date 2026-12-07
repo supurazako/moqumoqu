@@ -142,3 +142,5 @@ relay must not be described as "MOQT conformant" at this point.
   are implemented. See [relay-m7.md](relay-m7.md).
 - M8: subgroup batching benchmark and the raw-object forwarding fast path
   are implemented. See [relay-m8.md](relay-m8.md).
+- M9: cache TTL, configurable per-track limits and empty-track pruning are
+  implemented. See [relay-m9.md](relay-m9.md).

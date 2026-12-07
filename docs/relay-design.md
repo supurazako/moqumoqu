@@ -340,6 +340,15 @@ On SIGTERM or Ctrl-C:
   around 370 obj/s.
 - Full scope and result: [relay-m8.md](relay-m8.md).
 
+### M9: cache TTL and limits (implemented)
+
+- Add per-track cache TTL and configurable object/byte limits.
+- Hide expired objects from FETCH and fill; prune expired objects and empty
+  tracks periodically.
+- Result: default cache is 600 objects, 4 MiB and a 30-second TTL; `0` TTL
+  disables expiry.
+- Full scope and result: [relay-m9.md](relay-m9.md).
+
 ## Test plan
 
 - Unit tests for cache selection, alias allocation, request parity and filter

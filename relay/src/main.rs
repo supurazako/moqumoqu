@@ -41,6 +41,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut upstream_cert_file = None;
     let mut upstream_authority = "localhost".to_string();
     let mut publish_upstream = false;
+    let mut cache_objects = 600usize;
+    let mut cache_bytes = 4 * 1024 * 1024usize;
+    let mut cache_ttl_ms = 30_000u64;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -62,6 +65,27 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 upstream_authority = args.next().ok_or("--upstream-authority needs a value")?;
             }
             "--publish-upstream" => publish_upstream = true,
+            "--cache-objects" => {
+                cache_objects = args
+                    .next()
+                    .ok_or("--cache-objects needs a value")?
+                    .parse()
+                    .map_err(|_| "--cache-objects needs an integer")?;
+            }
+            "--cache-bytes" => {
+                cache_bytes = args
+                    .next()
+                    .ok_or("--cache-bytes needs a value")?
+                    .parse()
+                    .map_err(|_| "--cache-bytes needs an integer")?;
+            }
+            "--cache-ttl-ms" => {
+                cache_ttl_ms = args
+                    .next()
+                    .ok_or("--cache-ttl-ms needs a value")?
+                    .parse()
+                    .map_err(|_| "--cache-ttl-ms needs an integer")?;
+            }
             "--help" | "-h" => {
                 print_usage();
                 return Ok(());
@@ -74,6 +98,14 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     if publish_upstream && upstream_addr.is_none() {
         return Err("--publish-upstream requires --upstream".into());
     }
+    if cache_objects == 0 || cache_bytes == 0 {
+        return Err("--cache-objects and --cache-bytes must be greater than zero".into());
+    }
+    let cache_config = config::CacheConfig {
+        max_objects: cache_objects,
+        max_bytes: cache_bytes,
+        ttl: (cache_ttl_ms > 0).then(|| std::time::Duration::from_millis(cache_ttl_ms)),
+    };
     let upstream = match upstream_addr {
         Some(addr) => {
             let cert_file =
@@ -108,7 +140,19 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     );
 
     let state = Arc::new(tokio::sync::RwLock::new(state::RelayState::new()));
-    state.write().await.set_upstream(upstream);
+    {
+        let mut state = state.write().await;
+        state.set_upstream(upstream);
+        state.set_cache_config(cache_config);
+    }
+    let prune_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            prune_state.write().await.prune_caches();
+        }
+    });
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
 
@@ -156,6 +200,7 @@ fn print_usage() {
     eprintln!(
         "usage: relay --cert-file <pem> --key-file <pem> [--bind <addr:port>] \
          [--upstream <addr:port> --upstream-cert-file <der> \
-         [--upstream-authority <name>] [--publish-upstream]]"
+         [--upstream-authority <name>] [--publish-upstream]] \
+         [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>]"
     );
 }

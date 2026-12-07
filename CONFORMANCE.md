@@ -208,7 +208,7 @@ and the deliberate host-side leniency.
 After the fixes:
 
 - `cargo test -p moqumoqu`: 93 passed;
-- `cargo test -p relay`: 19 passed;
+- `cargo test -p relay`: 21 passed;
 - interop client: 7/7 cases against the MOQtail relay and 7/7 against the
   local relay;
 - local pull federation: a subscriber on a downstream relay received datagram
@@ -227,6 +227,8 @@ After the fixes:
 - M8 batching: `./demo.sh bench` measured about 4.1k obj/s for one object per
   subgroup stream and about 12k obj/s for eight objects per stream in an
   unlimited local run; datagram stayed around 370 obj/s;
+- M9 cache: expired objects are hidden from FETCH and fill, expired objects
+  and empty tracks are pruned, and `--cache-ttl-ms 0` disables expiry;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first
