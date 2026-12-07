@@ -154,3 +154,5 @@ relay must not be described as "MOQT conformant" at this point.
   [relay-m13.md](relay-m13.md).
 - M14: the native QUIC 0-RTT spike is implemented behind `--enable-0rtt`.
   See [relay-m14.md](relay-m14.md).
+- M15: 0-RTT upstream reconnect with 1-RTT fallback is implemented. See
+  [relay-m15.md](relay-m15.md).

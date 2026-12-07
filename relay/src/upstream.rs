@@ -180,22 +180,35 @@ pub async fn ensure_namespace_track(
 
 async fn connect_upstream(
     config: &UpstreamConfig,
+    zero_rtt: bool,
 ) -> Result<(noq::Endpoint, noq::Connection), Box<dyn Error + Send + Sync>> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(config.cert.clone())?;
-    let mut tls = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![moqumoqu::ALPN.to_vec()];
-    let quic = noq::crypto::rustls::QuicClientConfig::try_from(tls)?;
-    let client_config = noq::ClientConfig::new(Arc::new(quic));
-
     let endpoint = noq::Endpoint::client("0.0.0.0:0".parse()?)?;
-    endpoint.set_default_client_config(client_config);
+    endpoint.set_default_client_config(config.client_config.clone());
     let connecting = endpoint.connect(config.addr, &config.authority)?;
-    let connection = tokio::time::timeout(std::time::Duration::from_secs(3), connecting)
-        .await
-        .map_err(|_| "upstream connect timed out")??;
+    let connection = if zero_rtt {
+        log::info!("upstream {}: attempting 0-RTT", config.addr);
+        match connecting.into_0rtt() {
+            Ok((connection, accepted)) => {
+                let addr = config.addr;
+                tokio::spawn(async move {
+                    let accepted = accepted.await;
+                    if accepted {
+                        log::info!("upstream {addr}: 0-RTT accepted");
+                    } else {
+                        log::warn!("upstream {addr}: 0-RTT rejected");
+                    }
+                });
+                connection
+            }
+            Err(connecting) => tokio::time::timeout(std::time::Duration::from_secs(3), connecting)
+                .await
+                .map_err(|_| "upstream connect timed out")??,
+        }
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(3), connecting)
+            .await
+            .map_err(|_| "upstream connect timed out")??
+    };
     Ok((endpoint, connection))
 }
 
@@ -302,6 +315,7 @@ pub async fn ensure_track(
     configs: Vec<Arc<UpstreamConfig>>,
     track: TrackName,
     parameters: &[params::Entry],
+    zero_rtt: bool,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     if state.read().await.has_upstream_track(&track) {
         return Ok(());
@@ -316,6 +330,7 @@ pub async fn ensure_track(
             all_configs.clone(),
             track.clone(),
             parameters,
+            zero_rtt,
         )
         .await
         {
@@ -335,8 +350,9 @@ async fn ensure_track_on(
     configs: Vec<Arc<UpstreamConfig>>,
     track: TrackName,
     parameters: &[params::Entry],
+    zero_rtt: bool,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let (endpoint, connection) = connect_upstream(&config).await?;
+    let (endpoint, connection) = connect_upstream(&config, zero_rtt).await?;
     let control_send = setup_upstream(&connection, &config).await?;
 
     let fields: Vec<&[u8]> = track
@@ -519,12 +535,49 @@ pub(crate) async fn reconnect_track(state: Shared, track: TrackName, old_session
             state.write().await.remove_upstream_subscription(&track);
             return;
         }
-        match tokio::time::timeout(
+        let early = tokio::time::timeout(
             std::time::Duration::from_secs(6),
-            ensure_track(state.clone(), configs.clone(), track.clone(), &parameters),
+            ensure_track(
+                state.clone(),
+                configs.clone(),
+                track.clone(),
+                &parameters,
+                true,
+            ),
         )
-        .await
-        {
+        .await;
+        let result = match early {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => {
+                log::warn!("upstream 0-RTT reconnect failed: {error}");
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(6),
+                    ensure_track(
+                        state.clone(),
+                        configs.clone(),
+                        track.clone(),
+                        &parameters,
+                        false,
+                    ),
+                )
+                .await
+            }
+            Err(_) => {
+                log::warn!("upstream 0-RTT reconnect timed out");
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(6),
+                    ensure_track(
+                        state.clone(),
+                        configs.clone(),
+                        track.clone(),
+                        &parameters,
+                        false,
+                    ),
+                )
+                .await
+            }
+        };
+        match result {
             Ok(Ok(())) => {
                 if state.read().await.subscriptions_for(&track).is_empty() {
                     if let Some((session_id, connection)) =
@@ -539,10 +592,10 @@ pub(crate) async fn reconnect_track(state: Shared, track: TrackName, old_session
                 return;
             }
             Ok(Err(error)) => {
-                log::warn!("upstream reconnect for {} failed: {error}", track.label());
+                log::warn!("upstream 1-RTT reconnect failed: {error}");
             }
             Err(_) => {
-                log::warn!("upstream reconnect for {} timed out", track.label());
+                log::warn!("upstream 1-RTT reconnect timed out");
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -602,7 +655,7 @@ async fn fetch_track_on(
     send: &mut noq::SendStream,
     downstream: &noq::Connection,
 ) -> Result<FetchResponse, Box<dyn Error + Send + Sync>> {
-    let (endpoint, connection) = connect_upstream(&config).await?;
+    let (endpoint, connection) = connect_upstream(&config, false).await?;
     let _endpoint = endpoint;
     setup_upstream(&connection, &config).await?;
 
@@ -694,7 +747,7 @@ async fn track_status_on(
     config: Arc<UpstreamConfig>,
     track: &TrackName,
 ) -> Result<(u64, Vec<u8>), Box<dyn Error + Send + Sync>> {
-    let (endpoint, connection) = connect_upstream(&config).await?;
+    let (endpoint, connection) = connect_upstream(&config, false).await?;
     let _endpoint = endpoint;
     setup_upstream(&connection, &config).await?;
     let fields: Vec<&[u8]> = track
@@ -724,7 +777,7 @@ pub fn forward_namespace(
         return;
     };
     tokio::spawn(async move {
-        let (endpoint, connection) = match connect_upstream(&config).await {
+        let (endpoint, connection) = match connect_upstream(&config, false).await {
             Ok(pair) => pair,
             Err(error) => {
                 log::warn!("upstream namespace connect failed: {error}");
@@ -806,7 +859,7 @@ pub fn forward_subscribe_tracks(
         return;
     };
     tokio::spawn(async move {
-        let (endpoint, connection) = match connect_upstream(&config).await {
+        let (endpoint, connection) = match connect_upstream(&config, false).await {
             Ok(pair) => pair,
             Err(error) => {
                 log::warn!("upstream tracks connect failed: {error}");
@@ -1074,7 +1127,7 @@ async fn fill_cache_on(
     fill_parameters: &[params::Entry],
     location: Option<control::LocationFilter>,
 ) -> Result<bool, Box<dyn Error + Send + Sync>> {
-    let (endpoint, connection) = connect_upstream(&config).await?;
+    let (endpoint, connection) = connect_upstream(&config, false).await?;
     let _endpoint = endpoint;
     setup_upstream(&connection, &config).await?;
 
@@ -1230,7 +1283,7 @@ async fn publish_namespace_on(
     local_session: SessionId,
     local_request: u64,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let (endpoint, connection) = connect_upstream(&config).await?;
+    let (endpoint, connection) = connect_upstream(&config, false).await?;
     let _control_send = setup_upstream(&connection, &config).await?;
 
     let fields: Vec<&[u8]> = namespace.iter().map(|field| field.as_slice()).collect();

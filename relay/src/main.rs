@@ -114,14 +114,15 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         let cert_file =
             upstream_cert_file.ok_or("--upstream-cert-file is required with --upstream")?;
         let cert = CertificateDer::from(std::fs::read(cert_file)?);
+        let client_config = upstream_client_config(cert)?;
         upstream_addrs
             .into_iter()
             .map(|addr| {
                 Arc::new(config::UpstreamConfig {
                     addr,
-                    cert: cert.clone(),
                     authority: upstream_authority.clone(),
                     publish: publish_upstream,
+                    client_config: client_config.clone(),
                 })
             })
             .collect()
@@ -236,6 +237,20 @@ async fn shutdown_signal() {
     if let Err(error) = tokio::signal::ctrl_c().await {
         log::error!("could not listen for Ctrl-C: {error}");
     }
+}
+
+fn upstream_client_config(
+    cert: CertificateDer<'static>,
+) -> Result<noq::ClientConfig, Box<dyn Error + Send + Sync>> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert)?;
+    let mut tls = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![moqumoqu::ALPN.to_vec()];
+    tls.enable_early_data = true;
+    let quic = noq::crypto::rustls::QuicClientConfig::try_from(tls)?;
+    Ok(noq::ClientConfig::new(Arc::new(quic)))
 }
 
 fn print_usage() {

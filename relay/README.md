@@ -99,7 +99,8 @@ connect with TLS name `localhost`, and the demo certificate includes
 - Unknown messages close the session; unsupported known requests get
   REQUEST_ERROR NOT_SUPPORTED.
 - Experimental native QUIC 0-RTT behind `--enable-0rtt`; non-idempotent
-  requests wait for authentication.
+  requests wait for authentication. M12 pull reconnect tries 0-RTT first and
+  falls back to 1-RTT.
 - Ctrl-C sends GOAWAY and closes the endpoint.
 
 ## What the demo still needs

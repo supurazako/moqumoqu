@@ -397,6 +397,16 @@ On SIGTERM or Ctrl-C:
   flag, the probe reports no resumption.
 - Full scope and result: [relay-m14.md](relay-m14.md).
 
+### M15: 0-RTT upstream reconnect (implemented)
+
+- Share the upstream client config and TLS resumption store across M12
+  reconnect attempts.
+- Try 0-RTT first, then fall back to 1-RTT when setup is rejected or the
+  upstream is still down.
+- Result: the same downstream subscription resumed after an upstream restart:
+  30 frames before GOAWAY and 168 after reconnect.
+- Full scope and result: [relay-m15.md](relay-m15.md).
+
 ## Transport follow-up
 
 WebTransport and 0-RTT are investigated separately in

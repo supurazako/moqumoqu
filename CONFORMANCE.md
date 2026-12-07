@@ -245,6 +245,9 @@ After the fixes:
   `zero_rtt=true` and SUBSCRIBE_OK against a running publisher; without the
   flag it reported no resumption; side-effectful requests wait for
   authentication;
+- M15 0-RTT reconnect: an upstream GOAWAY reconnect logged
+  `0-RTT accepted` and the same downstream subscription resumed from 30 to
+  168 frames; the reconnect path falls back to 1-RTT when needed;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first

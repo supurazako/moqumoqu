@@ -3,17 +3,16 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use rustls::pki_types::CertificateDer;
-
 /// A relay or publisher that the local relay can subscribe to.
 #[derive(Clone)]
 pub struct UpstreamConfig {
     pub addr: SocketAddr,
-    pub cert: CertificateDer<'static>,
     /// TLS server name and the AUTHORITY sent in SETUP.
     pub authority: String,
     /// Also publish local namespaces and tracks to this upstream relay.
     pub publish: bool,
+    /// Shared client config, including the TLS resumption store.
+    pub client_config: noq::ClientConfig,
 }
 
 /// Per-track object cache limits. A zero TTL disables expiry.
