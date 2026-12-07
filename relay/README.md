@@ -1,7 +1,7 @@
 # Local MOQT relay
 
-M3 demo relay: cache/FETCH, discovery and Range Filters on top of the basic
-publish/subscribe path.
+M4 demo relay: cache/FETCH, discovery, Range Filters, fill, auth framing,
+PUBLISH_STATE_NOTIFY and object delivery timeouts.
 
 This is **not** a conformant relay. Draft-22 requires relays to implement all
 messages; M2 implements only the path below. See
@@ -39,16 +39,24 @@ connect with TLS name `localhost`, and the demo certificate includes
   Filters, evaluated per subscription and per FETCH.
 - SUBSCRIBE_NAMESPACE with NAMESPACE/NAMESPACE_DONE updates.
 - SUBSCRIBE_TRACKS with pushed PUBLISH and PUBLISH_SKIPPED.
+- FILL_PARAMETERS with a fill fetch stream served from the cache.
+- AUTHORIZATION_TOKEN processing with a per-session alias cache; the server
+  advertises MAX_AUTH_TOKEN_CACHE_SIZE = 4096.
+- PUBLISH_STATE_NOTIFY forwarding to subscribers.
+- OBJECT_DELIVERY_TIMEOUT parameters/track properties, checked before
+  forwarding and when selecting fill objects.
+- Padding streams and datagrams are accepted and discarded.
 - Basic REQUEST_UPDATE `FORWARD` handling for pause/resume.
 - Unknown messages close the session; unsupported known requests get
   REQUEST_ERROR NOT_SUPPORTED.
 - Ctrl-C sends GOAWAY and closes the endpoint.
 
-## What M3 does not support yet
+## What M4 does not support yet
 
+- SUBGROUP_DELIVERY_TIMEOUT's FIN/ack timer (the value is parsed and logged,
+  but the transport does not expose per-stream acknowledgement).
 - Future track announcements after a SUBSCRIBE_TRACKS request.
-- Fill, authorization, delivery timeouts, padding and PUBLISH_STATE_NOTIFY
-  (M4).
+- Track Property Filters applied to track selection.
 - Upstream relay federation and full relay conformance (M5).
 - Cache eviction is count/byte bounded but has no TTL.
 
@@ -58,11 +66,11 @@ The M5Stack firmware's crypto provider is stripped to X25519 and
 TLS13_AES_128_GCM_SHA256. The relay filters its own rustls provider to the same
 two algorithms; without that, the ESP32 handshake times out.
 
-The firmware now completes its TRACK_STATUS + FETCH cache join against this
-relay: it draws one cached frame, subscribes to the live track and continues
-with datagram video. Control pause/resume also works through REQUEST_UPDATE.
-Range Filters are implemented in the relay; the ESP32 subscription filter is
-still the build-time Location Filter from the demo configuration.
+The firmware completes its TRACK_STATUS + FETCH cache join against this relay:
+it draws one cached frame, subscribes to the live track and continues with
+datagram video. Control pause/resume works through REQUEST_UPDATE. The firmware
+does not request fill or send auth tokens; those paths are exercised by the
+host tools.
 
 ## Test with the host tools
 
@@ -112,6 +120,19 @@ cd ~/workspace/moqumoqu-demos/bad-apple
 ./video-tool/target/debug/video-tool subscribe-tracks \
   --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
   --prefix moqumoqu
+
+# Fill, auth token and padding.
+./video-tool/target/debug/video-tool subscribe \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --filter next --fill --out /tmp/relay-m4-fill
+
+./video-tool/target/debug/video-tool subscribe \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --filter next --auth-token secret --out /tmp/relay-m4-auth
+
+./video-tool/target/debug/video-tool padding \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --bytes 64 --padding-datagram
 ```
 
 Repeat the publisher with `--delivery-mode subgroup` for subgroup forwarding.
@@ -129,7 +150,9 @@ session 3: SUBSCRIBE moqumoqu/video alias 10
 session 4: SUBSCRIBE_NAMESPACE prefix ["moqumoqu"]
 session 5: SUBSCRIBE_TRACKS prefix ["moqumoqu"]
 session 5: pushed PUBLISH moqumoqu/video accepted
+session 6: fill moqumoqu/video request 0: 1 objects
 ```
 
-`cargo test -p relay` covers state and cache behaviour. The media and FETCH
+`cargo test -p relay` covers state, cache, filters, request dispatch and object
+expiry. The media, cache, fill, auth, discovery, notification and padding
 paths are exercised by the host tools above.

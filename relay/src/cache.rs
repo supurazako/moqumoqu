@@ -1,6 +1,7 @@
 //! Bounded per-track object cache used by TRACK_STATUS and FETCH.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use moqumoqu::control::LocationFilter;
@@ -14,11 +15,16 @@ pub struct CachedObject {
     pub properties: Bytes,
     pub payload: Bytes,
     pub datagram: bool,
+    pub received_at: Instant,
 }
 
 impl CachedObject {
     fn bytes(&self) -> usize {
         self.properties.len() + self.payload.len()
+    }
+
+    pub fn is_expired(&self, timeout: Option<Duration>) -> bool {
+        timeout.is_some_and(|timeout| !timeout.is_zero() && self.received_at.elapsed() > timeout)
     }
 }
 
@@ -109,6 +115,7 @@ mod tests {
             properties: Bytes::new(),
             payload: Bytes::from_static(b"x"),
             datagram: true,
+            received_at: Instant::now(),
         }
     }
 
@@ -140,5 +147,13 @@ mod tests {
         cache.insert(object(2, 0));
         cache.insert(object(3, 0));
         assert_eq!(cache.select(None, Some((3, 0))).len(), 2);
+    }
+    #[test]
+    fn expired_objects_are_detected() {
+        let mut object = object(1, 0);
+        object.received_at = Instant::now() - Duration::from_millis(100);
+        assert!(object.is_expired(Some(Duration::from_millis(50))));
+        assert!(!object.is_expired(Some(Duration::from_millis(200))));
+        assert!(!object.is_expired(None));
     }
 }

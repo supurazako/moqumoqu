@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use noq::{Connection, SendStream};
 use tokio::sync::{Mutex, RwLock};
@@ -49,6 +50,7 @@ pub struct Subscription {
     pub control: Arc<Mutex<SendStream>>,
     pub forward: bool,
     pub filter: FilterSet,
+    pub object_timeout: Option<Duration>,
 }
 
 pub struct Track {
@@ -57,6 +59,7 @@ pub struct Track {
     pub largest: Option<(u64, u64)>,
     pub cache: ObjectCache,
     pub end_of_track: bool,
+    pub object_timeout: Option<Duration>,
 }
 
 impl Track {
@@ -67,6 +70,7 @@ impl Track {
             largest: None,
             cache: ObjectCache::new(600, 4 * 1024 * 1024),
             end_of_track: false,
+            object_timeout: None,
         }
     }
 }
@@ -86,6 +90,7 @@ pub struct RemovedSession {
 pub struct SessionHandle {
     pub control_send: Arc<Mutex<noq::SendStream>>,
     pub next_request: Arc<AtomicU64>,
+    pub token_cache: Arc<Mutex<moqumoqu::auth::TokenCache>>,
 }
 
 impl SessionHandle {
@@ -155,6 +160,18 @@ impl RelayState {
         let entry = self.tracks.entry(track).or_insert_with(Track::new);
         entry.publisher = Some(publisher);
         entry.end_of_track = false;
+    }
+
+    pub fn set_timeouts(&mut self, track: &TrackName, object_timeout: Option<Duration>) {
+        if let Some(entry) = self.tracks.get_mut(track) {
+            entry.object_timeout = object_timeout;
+        }
+    }
+
+    pub fn track_object_timeout(&self, track: &TrackName) -> Option<Duration> {
+        self.tracks
+            .get(track)
+            .and_then(|entry| entry.object_timeout)
     }
 
     pub fn add_subscription(
@@ -438,6 +455,7 @@ mod tests {
                 properties: bytes::Bytes::new(),
                 payload: bytes::Bytes::from_static(b"frame"),
                 datagram: true,
+                received_at: std::time::Instant::now(),
             },
         );
         assert_eq!(state.track_status(&track), Some(Some((5, 0))));

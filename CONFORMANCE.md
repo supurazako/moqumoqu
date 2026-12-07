@@ -14,9 +14,10 @@ functionality they need. This project is a **non-relay endpoint subset**: it is
 not a relay, and it does not claim to implement every message. "Conformant" in
 this document means conformant for the messages and behaviours listed below;
 anything not listed is not claimed. Relays MUST implement all messages, so relay
-conformance is the responsibility of the external MOQtail relay. A local M3 demo relay is
-implemented in [`relay/`](relay/README.md) with cache, TRACK_STATUS, FETCH,
-PUBLISH_DONE, discovery and Range Filters; it is not yet a conformant relay.
+conformance is the responsibility of the external MOQtail relay. A local M4 demo relay is
+implemented in [`relay/`](relay/README.md) with cache, FETCH, discovery, Range
+Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object timeouts and padding;
+it is not yet a conformant relay.
 
 Even a subset endpoint has mandatory behaviour for messages it does not
 implement: an unknown message type closes the session, and a known but
@@ -193,7 +194,7 @@ and the deliberate host-side leniency.
 
 After the fixes:
 
-- `cargo test -p moqumoqu`: 89 passed;
+- `cargo test -p moqumoqu`: 90 passed;
 - interop client: 7/7 cases against the MOQtail relay;
 - M5Stack: cache FETCH, live datagram video, telemetry/control, and
   SUBSCRIBE_UPDATE pause/resume all work;
@@ -205,10 +206,12 @@ After the fixes:
 - delivery timeout parameters were accepted in SUBSCRIBE and PUBLISH;
 - an AUTHORIZATION_TOKEN USE_VALUE parameter was parsed by the relay and the
   subscription still delivered 30 frames;
-- local M3 relay: two subscribers both received 49 frames; priority 0-100
+- local M4 relay: two subscribers both received 49 frames; priority 0-100
   delivered 0 and 190-210 delivered 39; namespace/track discovery returned
-  `moqumoqu`; the ESP32 cache join drew one cached frame and then live
-  datagrams;
+  `moqumoqu`; fill returned one cached frame plus live datagrams; a
+  USE_VALUE auth token was accepted; PUBLISH_STATE_NOTIFY and PUBLISH_DONE
+  reached the subscriber; padding was accepted; the ESP32 cache join drew one
+  cached frame and then live datagrams;
 - publisher-side FETCH: with the relay cache empty, the relay forwarded FETCH
   upstream and the publisher returned the cached object;
 - GOAWAY: the ESP32 reconnected after the relay restarted, retried while the

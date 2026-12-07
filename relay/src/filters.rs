@@ -9,6 +9,7 @@ use crate::cache::CachedObject;
 
 #[derive(Clone, Default)]
 pub struct FilterSet {
+    location: Option<LocationFilter>,
     start: (u64, u64),
     end: (u64, u64),
     ranges: Vec<(u64, RangeFilter)>,
@@ -71,7 +72,12 @@ impl FilterSet {
                 end_object,
             }) => ((start_group, start_object), (end_group, end_object)),
         };
-        Self { start, end, ranges }
+        Self {
+            location,
+            start,
+            end,
+            ranges,
+        }
     }
 
     pub fn matches(
@@ -86,6 +92,10 @@ impl FilterSet {
         location >= self.start
             && location <= self.end
             && self.matches_ranges(subgroup_id, object, priority, properties)
+    }
+
+    pub fn location(&self) -> Option<LocationFilter> {
+        self.location
     }
 
     pub fn matches_cached_ranges(&self, object: &CachedObject) -> bool {

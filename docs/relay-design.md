@@ -1,6 +1,6 @@
 # Local MOQT relay design
 
-Status: M3 implemented as a demo relay. M4-M5 are planned.
+Status: M4 implemented as a demo relay. M5 is planned.
 
 The first implementation target is [relay-goal.md](relay-goal.md) (M1), now
 implemented in [`relay/`](../relay/README.md).
@@ -271,12 +271,16 @@ On SIGTERM or Ctrl-C:
   subgroup and object-property filters select as expected; namespace and track
   discovery return the published namespaces and tracks.
 
-### M4: fill, auth and notifications
+### M4: fill, auth and notifications (implemented)
 
-- FILL_PARAMETERS and fill fetch streams from cache or upstream.
-- Authorization token cache and MAX_AUTH_TOKEN_CACHE_SIZE.
-- PUBLISH_STATE_NOTIFY, delivery timeouts, padding.
-- Test: auth token, fill, padding and timeout cases.
+- FILL_PARAMETERS and fill fetch streams from cache.
+- Authorization token cache and advertised MAX_AUTH_TOKEN_CACHE_SIZE.
+- PUBLISH_STATE_NOTIFY forwarding, object delivery timeouts, padding.
+- Test: auth token, fill, padding and notification cases.
+- Result: fill returned a cached frame plus live video; a USE_VALUE token was
+  accepted; PUBLISH_STATE_NOTIFY and PUBLISH_DONE reached the subscriber;
+  padding stream/datagram were accepted and ignored; 1 ms object expiry is
+  covered by a unit test.
 
 ### M5: full relay
 

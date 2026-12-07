@@ -434,6 +434,15 @@ pub fn encode_server_setup() -> Vec<u8> {
     out
 }
 
+/// Server SETUP advertising MAX_AUTH_TOKEN_CACHE_SIZE (Option Type 0x04).
+pub fn encode_server_setup_with_max_auth_token_cache(size: u64) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_varint_option(&mut payload, 0x04, size);
+    let mut out = Vec::new();
+    put_message(&mut out, SETUP, &payload);
+    out
+}
+
 /// SUBSCRIBE asking for objects published from now on (LOCATION_FILTER NextObject).
 pub fn encode_subscribe(request_id: u64, namespace: &[&[u8]], track: &[u8]) -> Vec<u8> {
     encode_subscribe_with_filter(request_id, namespace, track, LocationFilter::NextObject)
@@ -2161,5 +2170,15 @@ mod tests {
         assert_eq!(request.request_id, 0);
         assert_eq!(request.namespace, vec![b"moqumoqu".to_vec()]);
         assert!(request.parameters.is_empty());
+    }
+    #[test]
+    fn server_setup_advertises_token_cache() {
+        let bytes = encode_server_setup_with_max_auth_token_cache(4096);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SETUP);
+        let (delta, n) = varint::get(message.payload).unwrap();
+        assert_eq!(delta, 0x04);
+        let (value, _) = varint::get(&message.payload[n..]).unwrap();
+        assert_eq!(value, 4096);
     }
 }

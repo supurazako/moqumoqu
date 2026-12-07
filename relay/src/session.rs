@@ -71,7 +71,9 @@ pub async fn handle_connection(
     // The server replies with SETUP on its own control stream.
     let mut server_control = connection.open_uni().await?;
     server_control
-        .write_all(&control::encode_server_setup())
+        .write_all(&control::encode_server_setup_with_max_auth_token_cache(
+            4096,
+        ))
         .await?;
     let control_send = Arc::new(Mutex::new(server_control));
     state.write().await.add_session(
@@ -79,6 +81,7 @@ pub async fn handle_connection(
         SessionHandle {
             control_send: control_send.clone(),
             next_request: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            token_cache: Arc::new(Mutex::new(moqumoqu::auth::TokenCache::new(4096))),
         },
     );
 
@@ -210,6 +213,86 @@ fn classify_request(kind: u64) -> RequestAction {
     }
 }
 
+async fn authorize(
+    state: &Shared,
+    session_id: SessionId,
+    parameters: &[params::Entry],
+) -> Result<(), moqumoqu::auth::AuthError> {
+    let cache = {
+        state
+            .read()
+            .await
+            .sessions
+            .get(&session_id)
+            .map(|handle| handle.token_cache.clone())
+    };
+    let Some(cache) = cache else {
+        return Err(moqumoqu::auth::AuthError::InvalidToken);
+    };
+    let mut cache = cache.lock().await;
+    for entry in parameters {
+        if entry.kind == params::AUTHORIZATION_TOKEN
+            && let params::Value::Bytes(body) = &entry.value
+        {
+            let (token, _) = moqumoqu::auth::Token::parse(body)
+                .map_err(|_| moqumoqu::auth::AuthError::InvalidToken)?;
+            cache.resolve(&token)?;
+        }
+    }
+    Ok(())
+}
+
+fn auth_error_code(error: moqumoqu::auth::AuthError) -> u64 {
+    match error {
+        moqumoqu::auth::AuthError::InvalidToken => {
+            control::request_error_code::MALFORMED_AUTH_TOKEN
+        }
+        _ => control::request_error_code::UNAUTHORIZED,
+    }
+}
+
+fn timeout_parameter(parameters: &[params::Entry], kind: u64) -> Option<Duration> {
+    parameters.iter().find_map(|entry| {
+        if entry.kind == kind
+            && let params::Value::VarInt(value) = entry.value
+            && value > 0
+        {
+            Some(Duration::from_millis(value))
+        } else {
+            None
+        }
+    })
+}
+
+fn min_timeout(first: Option<Duration>, second: Option<Duration>) -> Option<Duration> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.min(second)),
+        (Some(timeout), None) | (None, Some(timeout)) => Some(timeout),
+        (None, None) => None,
+    }
+}
+
+async fn reject_unauthorized(
+    send: &mut SendStream,
+    state: &Shared,
+    session_id: SessionId,
+    parameters: &[params::Entry],
+) -> Result<bool, Box<dyn Error + Send + Sync>> {
+    match authorize(state, session_id, parameters).await {
+        Ok(()) => Ok(false),
+        Err(error) => {
+            log::warn!("session {session_id}: authorization failed: {error}");
+            send.write_all(&control::encode_request_error(
+                auth_error_code(error),
+                0,
+                b"authorization failed",
+            ))
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
 async fn handle_request(
     mut send: SendStream,
     recv: RecvStream,
@@ -224,6 +307,9 @@ async fn handle_request(
     match classify_request(kind) {
         RequestAction::PublishNamespace => {
             let request = control::parse_publish_namespace(&payload)?;
+            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+                return Ok(());
+            }
             let namespace = request.namespace.clone();
             log::info!(
                 "session {session_id}: PUBLISH_NAMESPACE {} (request {})",
@@ -265,6 +351,9 @@ async fn handle_request(
         }
         RequestAction::Publish => {
             let request = control::parse_publish(&payload)?;
+            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+                return Ok(());
+            }
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
             log::info!(
                 "session {session_id}: PUBLISH {} alias {}",
@@ -275,6 +364,18 @@ async fn handle_request(
                 .write()
                 .await
                 .add_publisher(track.clone(), Publisher { session_id });
+            let object_timeout =
+                timeout_parameter(&request.properties, params::OBJECT_DELIVERY_TIMEOUT);
+            if let Some(timeout) =
+                timeout_parameter(&request.properties, params::SUBGROUP_DELIVERY_TIMEOUT)
+            {
+                log::info!(
+                    "track {}: subgroup timeout {:?} (FIN/ack timer not enforced)",
+                    track.label(),
+                    timeout
+                );
+            }
+            state.write().await.set_timeouts(&track, object_timeout);
             aliases
                 .lock()
                 .await
@@ -287,6 +388,37 @@ async fn handle_request(
                 let mut send = send;
                 loop {
                     match reader.next().await {
+                        Ok((control::PUBLISH_STATE_NOTIFY, payload)) => {
+                            match control::parse_publish_state_notify(&payload) {
+                                Ok(parameters) => {
+                                    let message =
+                                        match control::encode_publish_state_notify(&parameters) {
+                                            Ok(message) => message,
+                                            Err(error) => {
+                                                log::warn!(
+                                                    "could not encode PUBLISH_STATE_NOTIFY: {error}"
+                                                );
+                                                continue;
+                                            }
+                                        };
+                                    let subscriptions = publish_state
+                                        .read()
+                                        .await
+                                        .subscriptions_for(&publish_track);
+                                    for subscription in subscriptions {
+                                        let mut send = subscription.control.lock().await;
+                                        if let Err(error) = send.write_all(&message).await {
+                                            log::warn!(
+                                                "could not forward PUBLISH_STATE_NOTIFY: {error}"
+                                            );
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    log::warn!("invalid PUBLISH_STATE_NOTIFY: {error}");
+                                }
+                            }
+                        }
                         Ok((control::PUBLISH_DONE, payload)) => {
                             let done = control::parse_publish_done(&payload).ok();
                             log::info!(
@@ -335,10 +467,31 @@ async fn handle_request(
         }
         RequestAction::Subscribe => {
             let request = control::parse_track_status(&payload)?;
+            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+                return Ok(());
+            }
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
             let track_alias = state.read().await.next_alias();
-            let largest = state.read().await.track_status(&track).flatten();
+            let (largest, track_timeout) = {
+                let state = state.read().await;
+                (
+                    state.track_status(&track).flatten(),
+                    state.track_object_timeout(&track),
+                )
+            };
+            let object_timeout =
+                timeout_parameter(&request.parameters, params::OBJECT_DELIVERY_TIMEOUT);
+            if let Some(timeout) =
+                timeout_parameter(&request.parameters, params::SUBGROUP_DELIVERY_TIMEOUT)
+            {
+                log::info!(
+                    "session {session_id}: subgroup timeout {:?} (FIN/ack timer not enforced)",
+                    timeout
+                );
+            }
+            let effective_object_timeout = min_timeout(object_timeout, track_timeout);
             let filter = FilterSet::from_parameters(&request.parameters, largest);
+            let subscription_location = filter.location();
             let control = Arc::new(Mutex::new(send));
             let subscription = Subscription {
                 session_id,
@@ -348,6 +501,7 @@ async fn handle_request(
                 control: control.clone(),
                 forward: true,
                 filter,
+                object_timeout,
             };
             let largest = {
                 let mut state = state.write().await;
@@ -385,6 +539,33 @@ async fn handle_request(
                     largest,
                 ))
                 .await?;
+
+            if let Some(fill_parameters) = request.parameters.iter().find_map(|entry| {
+                if entry.kind == params::FILL_PARAMETERS
+                    && let params::Value::Bytes(inner) = &entry.value
+                {
+                    params::parse_fill_parameters(inner).ok()
+                } else {
+                    None
+                }
+            }) {
+                let fill_state = state.clone();
+                let fill_track = track.clone();
+                let fill_connection = connection.clone();
+                let fill_request_id = request.request_id;
+                tokio::spawn(async move {
+                    send_fill_stream(
+                        fill_state,
+                        fill_track,
+                        fill_connection,
+                        fill_request_id,
+                        fill_parameters,
+                        subscription_location,
+                        effective_object_timeout,
+                    )
+                    .await;
+                });
+            }
 
             let close_connection = connection.clone();
             let subscribe_state = state.clone();
@@ -443,6 +624,9 @@ async fn handle_request(
         }
         RequestAction::TrackStatus => {
             let request = control::parse_track_status(&payload)?;
+            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+                return Ok(());
+            }
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
             let status = state.read().await.track_status(&track);
             log::info!(
@@ -467,6 +651,9 @@ async fn handle_request(
         }
         RequestAction::Fetch => {
             let request = control::parse_fetch(&payload)?;
+            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+                return Ok(());
+            }
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
             let filter = request
                 .parameters
@@ -641,7 +828,7 @@ async fn handle_subscribe_namespace(
 }
 
 async fn handle_subscribe_tracks(
-    send: SendStream,
+    mut send: SendStream,
     mut reader: MessageReader,
     payload: Vec<u8>,
     session_id: SessionId,
@@ -649,6 +836,9 @@ async fn handle_subscribe_tracks(
     state: Shared,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let request = control::parse_namespace_request(&payload)?;
+    if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+        return Ok(());
+    }
     let prefix = request.namespace.clone();
     log::info!(
         "session {session_id}: SUBSCRIBE_TRACKS prefix {:?}",
@@ -657,7 +847,6 @@ async fn handle_subscribe_tracks(
             .map(|field| String::from_utf8_lossy(field).into_owned())
             .collect::<Vec<_>>()
     );
-    let mut send = send;
     send.write_all(&control::encode_request_ok()).await?;
 
     let tracks = state.read().await.tracks_for_prefix(&prefix);
@@ -709,6 +898,7 @@ async fn handle_subscribe_tracks(
             control: control.clone(),
             forward: true,
             filter,
+            object_timeout: timeout_parameter(&request.parameters, params::OBJECT_DELIVERY_TIMEOUT),
         };
         if let Err(error) = state.write().await.add_subscription(&track, subscription) {
             log::warn!(
@@ -790,6 +980,70 @@ async fn handle_subscribe_tracks(
     Ok(())
 }
 
+async fn send_fill_stream(
+    state: Shared,
+    track: TrackName,
+    connection: Connection,
+    request_id: u64,
+    parameters: Vec<params::Entry>,
+    inherited_location: Option<control::LocationFilter>,
+    object_timeout: Option<Duration>,
+) {
+    let location = parameters
+        .iter()
+        .find_map(control::location_filter_from_entry)
+        .or(inherited_location);
+    let result = state.read().await.fetch(&track, location.as_ref());
+    let Some(result) = result else {
+        return;
+    };
+    let filter = FilterSet::from_parameters(&parameters, result.largest);
+    let objects: Vec<CachedObject> = result
+        .objects
+        .into_iter()
+        .filter(|object| !object.is_expired(object_timeout) && filter.matches_cached_ranges(object))
+        .collect();
+    log::info!(
+        "fill {} request {request_id}: {} objects",
+        track.label(),
+        objects.len()
+    );
+
+    let mut bytes = fetch::encode_fetch_header(request_id);
+    let mut previous = None;
+    for object in objects {
+        let input = fetch::FetchObjectInput {
+            group_id: object.group,
+            object_id: object.object,
+            subgroup_id: object.subgroup_id,
+            publisher_priority: object.priority,
+            properties: &object.properties,
+            payload: &object.payload,
+            datagram: object.datagram,
+        };
+        match fetch::encode_fetch_object(input, previous.as_ref(), false) {
+            Ok((encoded, context)) => {
+                bytes.extend_from_slice(&encoded);
+                previous = Some(context);
+            }
+            Err(error) => {
+                log::warn!("could not encode fill object: {error}");
+                break;
+            }
+        }
+    }
+
+    match connection.open_uni().await {
+        Ok(mut send) => {
+            if let Err(error) = send.write_all(&bytes).await {
+                log::warn!("could not write fill stream: {error}");
+            }
+            let _ = send.finish();
+        }
+        Err(error) => log::warn!("could not open fill stream: {error}"),
+    }
+}
+
 /// Marks a track ended and tells every subscriber with PUBLISH_DONE.
 async fn finish_track(
     state: &Shared,
@@ -838,6 +1092,7 @@ async fn forward_data_stream(
 
     let (kind, _) = varint::get(&buffer)?;
     if data::is_padding_stream(kind) {
+        log::debug!("padding stream ignored");
         return Ok(());
     }
     let (header, header_len) = match data::parse_subgroup_header(&buffer) {
@@ -883,6 +1138,7 @@ async fn forward_data_stream(
                 properties: Bytes::from(properties),
                 payload: Bytes::copy_from_slice(payload),
                 datagram: false,
+                received_at: std::time::Instant::now(),
             });
         }
         previous = Some(object.object_id);
@@ -895,7 +1151,13 @@ async fn forward_data_stream(
         }
     }
 
-    let subscriptions = state.read().await.subscriptions_for(&track);
+    let (subscriptions, track_timeout) = {
+        let state = state.read().await;
+        (
+            state.subscriptions_for(&track),
+            state.track_object_timeout(&track),
+        )
+    };
     if subscriptions.is_empty() {
         return Ok(());
     }
@@ -904,9 +1166,13 @@ async fn forward_data_stream(
         if !subscription.forward {
             continue;
         }
+        let timeout = min_timeout(subscription.object_timeout, track_timeout);
         let matched: Vec<&CachedObject> = cached
             .iter()
             .filter(|object| {
+                if object.is_expired(timeout) {
+                    return false;
+                }
                 let properties = params::parse_properties(&object.properties).unwrap_or_default();
                 subscription.filter.matches(
                     object.group,
@@ -981,6 +1247,7 @@ async fn forward_datagram(
     connection: &Connection,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     if data::is_padding_datagram(data) {
+        log::debug!("padding datagram ignored");
         return Ok(());
     }
     let (parsed, _) = match datagram::parse_datagram(data) {
@@ -999,6 +1266,7 @@ async fn forward_datagram(
         log::warn!("datagram for unknown track alias {upstream_alias}");
         return Ok(());
     };
+    let received_at = std::time::Instant::now();
     if let Some(payload) = parsed.payload
         && let Ok(properties) = params::encode_properties(&parsed.properties)
     {
@@ -1010,16 +1278,27 @@ async fn forward_datagram(
             properties: Bytes::from(properties),
             payload: Bytes::copy_from_slice(payload),
             datagram: true,
+            received_at,
         };
         state.write().await.cache_object(&track, object);
     }
-    let subscriptions = state.read().await.subscriptions_for(&track);
+    let (subscriptions, track_timeout) = {
+        let state = state.read().await;
+        (
+            state.subscriptions_for(&track),
+            state.track_object_timeout(&track),
+        )
+    };
     if subscriptions.is_empty() {
         return Ok(());
     }
 
     let rest = &data[a + b..];
     for subscription in subscriptions {
+        let timeout = min_timeout(subscription.object_timeout, track_timeout);
+        if timeout.is_some_and(|timeout| !timeout.is_zero() && received_at.elapsed() > timeout) {
+            continue;
+        }
         if !subscription.forward
             || !subscription.filter.matches(
                 parsed.group_id,
