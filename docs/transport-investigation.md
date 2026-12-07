@@ -136,14 +136,14 @@ is lost when a new `ClientConfig` is built or a process exits.
 4. Buffer pre-SETUP streams until the control streams are complete, or reset
    them. The draft requires data that arrives before SETUP to be buffered or
    reset; the current relay assumes the first uni stream is SETUP.
-5. Gate side effects. The safest first version is:
-   - allow 0-RTT for SUBSCRIBE/FETCH/TRACK_STATUS and object data;
-   - defer PUBLISH_NAMESPACE, SUBSCRIBE_TRACKS and new upstream subscriptions
-     until `connection.authenticated()` resolves;
-   - or reject 0-RTT entirely.
-6. Deduplicate replayed objects. The relay already has bounded object
-   deduplication, but a 0-RTT replay can reinsert expired objects into the
-   cache; decide whether to suppress replay-cache insertion until authenticated.
+5. Gate side effects. M16 waits for `connection.authenticated()` before
+   reading any 0-RTT request, data stream or datagram. This is stricter than
+   the original plan to allow SUBSCRIBE/FETCH/TRACK_STATUS early.
+6. Deduplicate replayed objects. M16 waits for authentication before cache
+   insertion, keeps the replay window at least as large as the cache, and
+   rejects a location that is still cached. A replay after both the cache and
+   the bounded replay window have evicted the object still needs a persistent
+   replay cache.
 7. Add tests for accepted 0-RTT, rejected 0-RTT, pre-SETUP streams, replay of
    PUBLISH, and reconnect with a shared session store.
 

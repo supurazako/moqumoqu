@@ -25,7 +25,8 @@ subscription, so an upstream GOAWAY can be recovered with one round trip less.
 - Persisting TLS tickets across relay restarts.
 - ESP32 0-RTT.
 - 0-RTT for push, discovery or FETCH.
-- Full replay/cache policy for 0-RTT object data.
+- Full replay/cache policy for 0-RTT object data. Closed by
+  [relay-m16.md](relay-m16.md).
 
 ## Result
 

@@ -20,7 +20,8 @@ enabling it by default or changing the ESP32 transport.
   `into_0rtt()`.
 - Allow SUBSCRIBE/FETCH/TRACK_STATUS in 0-RTT. Defer PUBLISH,
   PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS until
-  `Connection::authenticated()` succeeds.
+  `Connection::authenticated()` succeeds. (M16 later deferred every 0-RTT
+  request until authentication.)
 - Keep the default behavior unchanged.
 
 ## Non-goals
@@ -56,10 +57,17 @@ SUBSCRIBE succeeded on that connection, and the response was 0-RTT-safe.
   restart.
 - The probe waits briefly for the server ticket and uses a local pinned
   certificate.
-- 0-RTT object data is accepted; cache/replay policy is still a follow-up.
+- At M14 time, 0-RTT object data was accepted without a cache/replay policy;
+  M16 closes this by waiting for authentication before reading 0-RTT data.
 - The deferred side-effectful requests block in their request tasks until the
   handshake is authenticated, rather than being buffered outside the task.
 - The flag is experimental and off by default.
+
+## M16 update
+
+M16 changed the original request policy: every 0-RTT request is now read only
+after `Connection::authenticated()`, not just side-effectful requests. It also
+gates data streams and datagrams. See [relay-m16.md](relay-m16.md).
 
 ## Acceptance criteria
 

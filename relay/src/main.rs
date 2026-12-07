@@ -188,16 +188,16 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                         continue;
                     }
                 };
-                let connection = if enable_0rtt {
+                let (connection, zero_rtt) = if enable_0rtt {
                     match connecting.into_0rtt() {
                         Ok((connection, accepted)) => {
                             tokio::spawn(async move {
-                                let _ = accepted.await;
+                                log::debug!("0-RTT early data accepted={}", accepted.await);
                             });
-                            connection
+                            (connection, true)
                         }
                         Err(connecting) => match connecting.await {
-                            Ok(connection) => connection,
+                            Ok(connection) => (connection, false),
                             Err(error) => {
                                 log::warn!("QUIC handshake failed: {error}");
                                 continue;
@@ -206,7 +206,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     }
                 } else {
                     match connecting.await {
-                        Ok(connection) => connection,
+                        Ok(connection) => (connection, false),
                         Err(error) => {
                             log::warn!("QUIC handshake failed: {error}");
                             continue;
@@ -215,7 +215,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 };
                 let state = state.clone();
                 tokio::spawn(async move {
-                    if let Err(error) = session::handle_connection(connection, state).await {
+                    if let Err(error) = session::handle_connection(connection, state, zero_rtt).await {
                         log::warn!("session ended: {error}");
                     }
                 });

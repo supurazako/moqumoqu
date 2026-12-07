@@ -59,6 +59,7 @@ impl MessageReader {
 pub async fn handle_connection(
     connection: Connection,
     state: Shared,
+    zero_rtt: bool,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let session_id = state.read().await.next_session();
     log::info!("session {session_id}: connected");
@@ -143,6 +144,13 @@ pub async fn handle_connection(
     let datagram_aliases = aliases.clone();
     let datagram_state = state.clone();
     tokio::spawn(async move {
+        if zero_rtt {
+            log::info!("session {session_id}: waiting for 0-RTT authentication before datagrams");
+            if let Err(error) = datagram_connection.authenticated().await {
+                log::warn!("session {session_id}: 0-RTT datagrams discarded: {error}");
+                return;
+            }
+        }
         loop {
             let data = match datagram_connection.read_datagram().await {
                 Ok(data) => data,
@@ -325,26 +333,18 @@ async fn handle_request(
     state: Shared,
     aliases: Arc<Mutex<HashMap<u64, TrackName>>>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let is_0rtt = recv.is_0rtt();
-    let mut reader = MessageReader::new(recv);
-    let (kind, payload) = reader.next().await?;
-
-    if is_0rtt
-        && matches!(
-            kind,
-            control::PUBLISH
-                | control::PUBLISH_NAMESPACE
-                | control::SUBSCRIBE_NAMESPACE
-                | control::SUBSCRIBE_TRACKS
-        )
-    {
-        log::info!("session {session_id}: deferring side-effectful 0-RTT request {kind:#x}");
+    if recv.is_0rtt() {
+        // 0-RTT request bytes may be a replay. Wait until QUIC has proven the
+        // handshake is fresh before reading them; rejected early data is
+        // closed by QUIC and never reaches relay state.
+        log::info!("session {session_id}: waiting for 0-RTT authentication before request");
         if let Err(error) = connection.authenticated().await {
-            log::warn!("0-RTT authentication failed: {error}");
-            connection.close(0u32.into(), b"0-RTT authentication failed");
+            log::warn!("session {session_id}: 0-RTT request discarded: {error}");
             return Ok(());
         }
     }
+    let mut reader = MessageReader::new(recv);
+    let (kind, payload) = reader.next().await?;
 
     if control::is_request_first(kind) {
         let (request_id, _) = varint::get(&payload)?;
@@ -1630,6 +1630,16 @@ pub(crate) async fn forward_data_stream(
     state: Shared,
     connection: Connection,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if stream.is_0rtt() {
+        // Reading 0-RTT object data before authentication would risk caching
+        // or forwarding a replayed object. Wait for the handshake first; a
+        // rejected early-data stream is closed by QUIC and reads no bytes.
+        log::info!("data stream: waiting for 0-RTT authentication");
+        if let Err(error) = connection.authenticated().await {
+            log::warn!("discarding 0-RTT data stream: {error}");
+            return Ok(());
+        }
+    }
     let mut buffer = Vec::new();
     loop {
         let mut chunk = [0u8; 4096];

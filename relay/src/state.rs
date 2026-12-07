@@ -736,6 +736,9 @@ impl RelayState {
     /// a duplicate. The history is bounded so long-lived tracks do not grow
     /// without limit.
     pub fn mark_object(&mut self, track: &TrackName, group: u64, object: u64) -> bool {
+        // Keep at least as many locations as the cache can hold, so an object
+        // still in the cache cannot fall out of the replay window.
+        let seen_limit = self.cache_config.max_objects.max(4096);
         let Some(entry) = self.tracks.get_mut(track) else {
             return false;
         };
@@ -744,16 +747,21 @@ impl RelayState {
             return false;
         }
         entry.seen_order.push_back(location);
-        if entry.seen_order.len() > 4096
+        if entry.seen_order.len() > seen_limit
             && let Some(old) = entry.seen_order.pop_front()
         {
             entry.seen.remove(&old);
         }
-        true
+        // A cached payload is authoritative. Do not allow a replayed object
+        // to replace it and refresh its cache timestamp.
+        !entry.cache.contains(group, object)
     }
 
     pub fn cache_object(&mut self, track: &TrackName, object: CachedObject) {
         if let Some(entry) = self.tracks.get_mut(track) {
+            if entry.cache.contains(object.group, object.object) {
+                return;
+            }
             let location = (object.group, object.object);
             if entry.largest.is_none_or(|current| location > current) {
                 entry.largest = Some(location);
@@ -1062,6 +1070,80 @@ mod tests {
         assert!(!state.mark_object(&track, 5, 0));
         assert!(state.mark_object(&track, 5, 1));
     }
+    #[test]
+    fn duplicate_object_does_not_replace_cached_payload() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
+        state.add_publisher(
+            track.clone(),
+            Publisher {
+                session_id: 1,
+                request_id: 0,
+                control: None,
+            },
+        );
+        assert!(state.mark_object(&track, 5, 0));
+        state.cache_object(
+            &track,
+            CachedObject {
+                group: 5,
+                object: 0,
+                subgroup_id: None,
+                priority: 128,
+                properties: bytes::Bytes::new(),
+                payload: bytes::Bytes::from_static(b"original"),
+                datagram: true,
+                received_at: std::time::Instant::now(),
+            },
+        );
+        // A replayed object is rejected before cache insertion.
+        assert!(!state.mark_object(&track, 5, 0));
+        state.cache_object(
+            &track,
+            CachedObject {
+                group: 5,
+                object: 0,
+                subgroup_id: None,
+                priority: 128,
+                properties: bytes::Bytes::new(),
+                payload: bytes::Bytes::from_static(b"replay"),
+                datagram: true,
+                received_at: std::time::Instant::now(),
+            },
+        );
+        let fetched = state.fetch(&track, None).unwrap();
+        assert_eq!(fetched.objects.len(), 1);
+        assert_eq!(fetched.objects[0].payload, b"original"[..]);
+    }
+
+    #[test]
+    fn cached_object_is_not_forwarded_again() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
+        state.add_publisher(
+            track.clone(),
+            Publisher {
+                session_id: 1,
+                request_id: 0,
+                control: None,
+            },
+        );
+        state.cache_object(
+            &track,
+            CachedObject {
+                group: 7,
+                object: 0,
+                subgroup_id: None,
+                priority: 128,
+                properties: bytes::Bytes::new(),
+                payload: bytes::Bytes::from_static(b"cached"),
+                datagram: true,
+                received_at: std::time::Instant::now(),
+            },
+        );
+        assert!(!state.mark_object(&track, 7, 0));
+    }
+
     #[test]
     fn first_publisher_flags_discovery_announcement() {
         let mut state = RelayState::new();

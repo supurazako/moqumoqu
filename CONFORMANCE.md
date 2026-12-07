@@ -248,6 +248,10 @@ After the fixes:
 - M15 0-RTT reconnect: an upstream GOAWAY reconnect logged
   `0-RTT accepted` and the same downstream subscription resumed from 30 to
   168 frames; the reconnect path falls back to 1-RTT when needed;
+- M16 0-RTT hardening: 0-RTT requests, data streams and datagrams wait for
+  `Connection::authenticated()`; the replay window covers the cache size and
+  duplicate objects cannot replace cached payloads; the M14 probe and M15
+  reconnect still pass;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first

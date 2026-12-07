@@ -57,7 +57,8 @@ The host-only M13 WebTransport gateway spike is implemented in
 [`webtransport-gateway/`](webtransport-gateway/README.md); it is optional and
 does not change the relay or firmware. M14 adds an experimental native QUIC
 0-RTT path behind `--enable-0rtt`; M15 uses it for pull-subscription reconnect
-with a 1-RTT fallback.
+with a 1-RTT fallback, and M16 waits for authentication before applying 0-RTT
+requests, streams or datagrams.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 

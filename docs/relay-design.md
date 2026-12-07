@@ -392,7 +392,7 @@ On SIGTERM or Ctrl-C:
 - A host probe reuses a TLS resumption store and verifies the second
   connection is accepted as 0-RTT.
 - SUBSCRIBE/FETCH/TRACK_STATUS are allowed; side-effectful requests wait for
-  `authenticated()`.
+  `authenticated()`. (M16 later deferred every 0-RTT request.)
 - Result: `zero_rtt=true` and SUBSCRIBE_OK with a publisher; without the
   flag, the probe reports no resumption.
 - Full scope and result: [relay-m14.md](relay-m14.md).
@@ -406,6 +406,17 @@ On SIGTERM or Ctrl-C:
 - Result: the same downstream subscription resumed after an upstream restart:
   30 frames before GOAWAY and 168 after reconnect.
 - Full scope and result: [relay-m15.md](relay-m15.md).
+
+### M16: 0-RTT replay and cache hardening (implemented)
+
+- Read 0-RTT requests, data streams and datagrams only after
+  `Connection::authenticated()`.
+- Keep `(group, object)` deduplication before cache insertion; the replay
+  window is at least the cache size, and a cached location is always a
+  duplicate. Add regression tests for that behavior.
+- Result: the M14 probe and M15 reconnect still pass, and no 0-RTT data is
+  applied before authentication.
+- Full scope and result: [relay-m16.md](relay-m16.md).
 
 ## Transport follow-up
 

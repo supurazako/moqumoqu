@@ -156,3 +156,5 @@ relay must not be described as "MOQT conformant" at this point.
   See [relay-m14.md](relay-m14.md).
 - M15: 0-RTT upstream reconnect with 1-RTT fallback is implemented. See
   [relay-m15.md](relay-m15.md).
+- M16: 0-RTT replay and cache hardening is implemented. See
+  [relay-m16.md](relay-m16.md).

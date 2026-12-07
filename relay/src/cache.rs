@@ -120,6 +120,11 @@ impl ObjectCache {
         self.objects.is_empty()
     }
 
+    /// Returns true when the location is still present in the cache.
+    pub fn contains(&self, group: u64, object: u64) -> bool {
+        self.objects.contains_key(&(group, object))
+    }
+
     pub fn select(
         &self,
         filter: Option<&LocationFilter>,
@@ -193,6 +198,14 @@ mod tests {
         assert_eq!(selected.len(), 2);
         assert_eq!((selected[0].group, selected[0].object), (2, 1));
         assert_eq!((selected[1].group, selected[1].object), (3, 0));
+    }
+
+    #[test]
+    fn contains_tracks_cached_objects() {
+        let mut cache = ObjectCache::new(2, 1024, None);
+        cache.insert(object(1, 0));
+        assert!(cache.contains(1, 0));
+        assert!(!cache.contains(1, 1));
     }
 
     #[test]

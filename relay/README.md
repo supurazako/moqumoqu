@@ -98,9 +98,10 @@ connect with TLS name `localhost`, and the demo certificate includes
 - Range filter count validation against MAX_FILTER_RANGES.
 - Unknown messages close the session; unsupported known requests get
   REQUEST_ERROR NOT_SUPPORTED.
-- Experimental native QUIC 0-RTT behind `--enable-0rtt`; non-idempotent
-  requests wait for authentication. M12 pull reconnect tries 0-RTT first and
-  falls back to 1-RTT.
+- Experimental native QUIC 0-RTT behind `--enable-0rtt`; 0-RTT requests,
+  streams and datagrams wait for authentication before being applied. M12
+  pull reconnect tries 0-RTT first and falls back to 1-RTT. See
+  [`docs/relay-m16.md`](../docs/relay-m16.md).
 - Ctrl-C sends GOAWAY and closes the endpoint.
 
 ## What the demo still needs
