@@ -308,6 +308,16 @@ On SIGTERM or Ctrl-C:
 - Test: the seven interop-client cases pass against the local relay; the
   conformance document reports the remaining transport and publishing scope.
 
+### M6: publish federation (planned)
+
+- Forward local PUBLISH_NAMESPACE and PUBLISH to an upstream relay.
+- Rewrite aliases for the upstream direction and forward subgroup streams,
+  datagrams, PUBLISH_DONE and PUBLISH_STATE_NOTIFY.
+- Apply upstream REQUEST_UPDATE to the publish path.
+- Test: edge publisher -> upstream subscriber in datagram and subgroup modes;
+  M5 pull federation and interop stay green.
+- Full scope and acceptance criteria: [relay-m6.md](relay-m6.md).
+
 ## Test plan
 
 - Unit tests for cache selection, alias allocation, request parity and filter

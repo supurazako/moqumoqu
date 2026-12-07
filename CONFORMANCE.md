@@ -174,6 +174,7 @@ ignored. The firmware and host request handlers follow that rule.
 - The relay deduplicates objects from multiple publishers with a bounded
   per-track history. It subscribes to namespace-only publishers and supports
   per-track upstream SUBSCRIBE, FETCH, TRACK_STATUS and namespace discovery.
+  Publishing local tracks to an upstream relay is planned as M6.
 - SUBSCRIBE_TRACKS discovery and FILL_PARAMETERS are mirrored upstream. The
   local relay merges the fetched fill range into its cache before serving the
   downstream fill stream.

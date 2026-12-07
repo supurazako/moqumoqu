@@ -94,8 +94,9 @@ connect with TLS name `localhost`, and the demo certificate includes
 - WebTransport, 0-RTT and request migration need transport support beyond the
   demo's native QUIC path.
 - Cache eviction is count/byte bounded but has no TTL.
-- Relay-to-relay publishing of local namespaces upstream is not implemented;
-  the demo uses the relay as a downstream federation client.
+- Relay-to-relay publishing of local namespaces upstream is planned as M6
+  (see [`docs/relay-m6.md`](../docs/relay-m6.md)); the current demo uses the
+  relay as a downstream federation client.
 
 ## ESP32 compatibility
 

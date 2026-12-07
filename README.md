@@ -47,8 +47,8 @@ Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object and subgroup
 timeouts, future track announcements, Track Property Filters, held
 subscriptions, deduplication, namespace publishers and upstream federation
 including track discovery and fill merging. The seven interop-client cases
-pass, but transport extensions and relay-to-relay publishing remain, so it is
-**not** advertised as fully conformant.
+pass, but transport extensions and relay-to-relay publishing remain
+([M6](docs/relay-m6.md)), so it is **not** advertised as fully conformant.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 

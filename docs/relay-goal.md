@@ -136,3 +136,5 @@ relay must not be described as "MOQT conformant" at this point.
 - M3: multiple subscribers, REQUEST_UPDATE, discovery and filters.
 - M4: fill, authorization, notifications and timeouts.
 - M5: full relay conformance and upstream federation.
+- M6: publish federation (local publishers to an upstream relay). See
+  [relay-m6.md](relay-m6.md).
