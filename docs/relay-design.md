@@ -1,8 +1,8 @@
 # Local MOQT relay design
 
-Status: M5 demo relay implemented. It covers the draft-22 message set, the
+Status: M6 demo relay implemented. It covers the draft-22 message set, the
 main relay rules, multiple publishers with deduplication, namespace publishers,
-per-track upstream federation and the seven interop cases. Transport
+pull federation, M6 publish federation and the seven interop cases. Transport
 extensions remain out of scope.
 
 The first implementation target is [relay-goal.md](relay-goal.md) (M1), now
@@ -308,7 +308,7 @@ On SIGTERM or Ctrl-C:
 - Test: the seven interop-client cases pass against the local relay; the
   conformance document reports the remaining transport and publishing scope.
 
-### M6: publish federation (planned)
+### M6: publish federation (implemented)
 
 - Forward local PUBLISH_NAMESPACE and PUBLISH to an upstream relay.
 - Rewrite aliases for the upstream direction and forward subgroup streams,
@@ -316,6 +316,8 @@ On SIGTERM or Ctrl-C:
 - Apply upstream REQUEST_UPDATE to the publish path.
 - Test: edge publisher -> upstream subscriber in datagram and subgroup modes;
   M5 pull federation and interop stay green.
+- Result: 49 datagram and 40 subgroup frames arrived through the edge relay;
+  PUBLISH_DONE propagated upstream; pull federation and interop still pass.
 - Full scope and acceptance criteria: [relay-m6.md](relay-m6.md).
 
 ## Test plan

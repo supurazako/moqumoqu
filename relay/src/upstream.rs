@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -16,7 +16,9 @@ use crate::session::{
     MessageReader, announce_track, finish_track, forward_data_stream, forward_datagram,
     send_publish_done_to, timeout_parameter,
 };
-use crate::state::{Publisher, SessionHandle, SessionId, Shared, TrackName};
+use crate::state::{
+    Publisher, SessionHandle, SessionId, Shared, TrackName, UpstreamNamespace, UpstreamPublish,
+};
 
 /// Subscribes to a track on a publisher that has announced the namespace but
 /// has not sent PUBLISH for the track yet.
@@ -101,6 +103,7 @@ pub async fn ensure_namespace_track(
                 Publisher {
                     session_id: publisher_session,
                     request_id,
+                    control: None,
                 },
             );
             state.add_upstream_track(track.clone(), publisher_session);
@@ -354,6 +357,7 @@ pub async fn ensure_track(
             Publisher {
                 session_id,
                 request_id: 0,
+                control: None,
             },
         );
         state.add_upstream_track(track.clone(), session_id);
@@ -839,6 +843,7 @@ pub fn forward_subscribe_tracks(
                         Publisher {
                             session_id,
                             request_id: publish.request_id,
+                            control: None,
                         },
                     );
                     state.add_upstream_track(track.clone(), session_id);
@@ -1067,4 +1072,256 @@ pub async fn fill_cache(
     let _ = request_send.finish();
     connection.close(0u32.into(), b"fill done");
     Ok(())
+}
+
+/// Forwards a local PUBLISH_NAMESPACE to the upstream relay and stores the
+/// client session that will carry that namespace's tracks.
+pub async fn publish_namespace(
+    state: Shared,
+    config: Arc<UpstreamConfig>,
+    namespace: Vec<Vec<u8>>,
+    local_session: SessionId,
+    local_request: u64,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if !config.publish {
+        return Ok(());
+    }
+    let (endpoint, connection) = connect_upstream(&config).await?;
+    let _control_send = setup_upstream(&connection, &config).await?;
+
+    let fields: Vec<&[u8]> = namespace.iter().map(|field| field.as_slice()).collect();
+    let (mut send, recv) = connection.open_bi().await?;
+    send.write_all(&control::encode_publish_namespace(0, &fields))
+        .await?;
+    let mut reader = MessageReader::new(recv);
+    match reader.next().await {
+        Ok((control::REQUEST_OK, _)) => {}
+        Ok((kind, payload)) => {
+            log::info!(
+                "upstream publish namespace rejected {kind:#x}: {:?}",
+                control::parse_request_error(&payload).ok()
+            );
+            connection.close(0u32.into(), b"namespace rejected");
+            return Err("upstream namespace rejected".into());
+        }
+        Err(error) => {
+            connection.close(0u32.into(), b"namespace failed");
+            return Err(error);
+        }
+    }
+
+    let key = (local_session, local_request);
+    state.write().await.add_upstream_namespace(
+        key,
+        UpstreamNamespace {
+            local_session,
+            local_request,
+            namespace,
+            connection: connection.clone(),
+            control: Arc::new(Mutex::new(send)),
+            next_request: Arc::new(AtomicU64::new(2)),
+            next_alias: Arc::new(AtomicU64::new(1)),
+        },
+    );
+    log::info!("upstream publish namespace stored for request {local_request}");
+
+    let ns_state = state.clone();
+    let ns_connection = connection.clone();
+    tokio::spawn(async move {
+        let _endpoint = endpoint;
+        let _reader = reader;
+        let _ = ns_connection.closed().await;
+        ns_state.write().await.remove_upstream_namespace(key);
+    });
+    Ok(())
+}
+
+/// Forwards a local PUBLISH to the upstream namespace session and stores the
+/// upstream Track Alias for object forwarding.
+pub async fn publish_track(
+    state: Shared,
+    config: Arc<UpstreamConfig>,
+    track: TrackName,
+    local_session: SessionId,
+    local_request: u64,
+    properties: &[params::Entry],
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if !config.publish {
+        return Ok(());
+    }
+    let namespace = {
+        let state = state.read().await;
+        state.upstream_namespace_for(local_session, &track.namespace)
+    };
+    let Some(namespace) = namespace else {
+        log::debug!(
+            "no upstream namespace for local publisher {}",
+            track.label()
+        );
+        return Ok(());
+    };
+    let request_id = namespace.next_request.fetch_add(2, Ordering::Relaxed);
+    let track_alias = namespace.next_alias.fetch_add(1, Ordering::Relaxed);
+    let fields: Vec<&[u8]> = track
+        .namespace
+        .iter()
+        .map(|field| field.as_slice())
+        .collect();
+    let message = control::encode_publish_with_properties(
+        request_id,
+        &fields,
+        &track.track,
+        track_alias,
+        properties,
+    )?;
+    let (mut send, recv) = namespace.connection.open_bi().await?;
+    send.write_all(&message).await?;
+    let mut reader = MessageReader::new(recv);
+    match reader.next().await {
+        Ok((control::REQUEST_OK, _)) => {}
+        Ok((kind, payload)) => {
+            log::info!(
+                "upstream PUBLISH {} rejected {kind:#x}: {:?}",
+                track.label(),
+                control::parse_request_error(&payload).ok()
+            );
+            let _ = send.finish();
+            return Err("upstream publish rejected".into());
+        }
+        Err(error) => {
+            let _ = send.finish();
+            return Err(error);
+        }
+    }
+
+    let key = (local_session, local_request);
+    let control = Arc::new(Mutex::new(send));
+    state.write().await.add_upstream_publish(
+        key,
+        UpstreamPublish {
+            namespace_key: (namespace.local_session, namespace.local_request),
+            track: track.clone(),
+            connection: namespace.connection.clone(),
+            control: control.clone(),
+            track_alias,
+            forward: true,
+            priority: 128,
+            group_order: 1,
+        },
+    );
+    log::info!("upstream PUBLISH {} alias {}", track.label(), track_alias);
+
+    tokio::spawn(async move {
+        loop {
+            match reader.next().await {
+                Ok((control::REQUEST_UPDATE, payload)) => {
+                    apply_upstream_update(&state, key, &payload).await;
+                    if let Err(error) = control
+                        .lock()
+                        .await
+                        .write_all(&control::encode_request_ok())
+                        .await
+                    {
+                        log::warn!("upstream publish update failed: {error}");
+                        break;
+                    }
+                }
+                Ok((kind, _)) => {
+                    log::debug!("upstream publish message {kind:#x}");
+                }
+                Err(_) => break,
+            }
+        }
+        state.write().await.remove_upstream_publish(key);
+    });
+    Ok(())
+}
+
+async fn apply_upstream_update(state: &Shared, key: (SessionId, u64), payload: &[u8]) {
+    let Ok(update) = control::parse_request_update(payload) else {
+        return;
+    };
+    let mut forward = None;
+    let mut priority = None;
+    let mut group_order = None;
+    for entry in update.parameters {
+        match (entry.kind, entry.value) {
+            (params::FORWARD, params::Value::Uint8(value)) => forward = Some(value != 0),
+            (params::SUBSCRIBER_PRIORITY, params::Value::Uint8(value)) => {
+                priority = Some(value);
+            }
+            (params::GROUP_ORDER, params::Value::Uint8(value)) => {
+                group_order = Some(value);
+            }
+            _ => {}
+        }
+    }
+    log::info!(
+        "upstream publish {key:?}: forward={forward:?} priority={priority:?} group_order={group_order:?}"
+    );
+    state
+        .write()
+        .await
+        .update_upstream_publish(key, forward, priority, group_order);
+}
+
+pub async fn forward_publish_state_upstream(
+    state: &Shared,
+    local_session: SessionId,
+    local_request: u64,
+    payload: &[u8],
+) {
+    let key = (local_session, local_request);
+    let Some(publish) = state.read().await.upstream_publish(key) else {
+        return;
+    };
+    let message = control::encode_message(control::PUBLISH_STATE_NOTIFY, payload);
+    if let Err(error) = publish.control.lock().await.write_all(&message).await {
+        log::warn!("could not forward PUBLISH_STATE_NOTIFY upstream: {error}");
+    }
+}
+
+pub async fn close_publish(
+    state: &Shared,
+    local_session: SessionId,
+    local_request: u64,
+    status: u64,
+    reason: &[u8],
+) {
+    let key = (local_session, local_request);
+    let Some(publish) = state.write().await.remove_upstream_publish(key) else {
+        return;
+    };
+    let message = control::encode_publish_done(status, u64::MAX, reason);
+    let mut control = publish.control.lock().await;
+    if let Err(error) = control.write_all(&message).await {
+        log::warn!("could not send upstream PUBLISH_DONE: {error}");
+    }
+    let _ = control.finish();
+}
+
+pub async fn close_namespace(state: &Shared, local_session: SessionId, local_request: u64) {
+    let key = (local_session, local_request);
+    let Some(namespace) = state.write().await.remove_upstream_namespace(key) else {
+        return;
+    };
+    let publishes = state
+        .write()
+        .await
+        .take_upstream_publishes_for_namespace(key);
+    for publish in publishes {
+        let message = control::encode_publish_done(
+            control::publish_done_status::TRACK_ENDED,
+            u64::MAX,
+            b"namespace closed",
+        );
+        let mut control = publish.control.lock().await;
+        let _ = control.write_all(&message).await;
+        let _ = control.finish();
+    }
+    let message = control::encode_namespace_done(&[]);
+    let mut control = namespace.control.lock().await;
+    let _ = control.write_all(&message).await;
+    let _ = control.finish();
+    namespace.connection.close(0u32.into(), b"namespace closed");
 }

@@ -19,10 +19,10 @@ relay is implemented in [`relay/`](relay/README.md) with cache, FETCH,
 discovery, Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY,
 object/subgroup timeouts, future track announcements, Track Property Filters,
 multiple publishers, deduplication, held subscriptions, RENDEZVOUS_TIMEOUT,
-namespace publishers and per-track upstream federation. All seven
+namespace publishers, pull federation and M6 publish federation. All seven
 interop-client cases pass against it. Remaining limits are transport
-extensions and upstream discovery/fill merging, so it is not yet advertised as
-a fully conformant relay.
+extensions, relay meshes and cache TTL, so it is not yet advertised as a fully
+conformant relay.
 
 Even a subset endpoint has mandatory behaviour for messages it does not
 implement: an unknown message type closes the session, and a known but
@@ -173,8 +173,8 @@ ignored. The firmware and host request handlers follow that rule.
   `noq::SendStream::stopped()`, but the firmware does not.
 - The relay deduplicates objects from multiple publishers with a bounded
   per-track history. It subscribes to namespace-only publishers and supports
-  per-track upstream SUBSCRIBE, FETCH, TRACK_STATUS and namespace discovery.
-  Publishing local tracks to an upstream relay is planned as M6.
+  per-track upstream SUBSCRIBE, FETCH, TRACK_STATUS, namespace discovery and
+  M6 publish federation. Multiple upstreams and meshes are not implemented.
 - SUBSCRIBE_TRACKS discovery and FILL_PARAMETERS are mirrored upstream. The
   local relay merges the fetched fill range into its cache before serving the
   downstream fill stream.
@@ -211,11 +211,16 @@ After the fixes:
 - `cargo test -p relay`: 19 passed;
 - interop client: 7/7 cases against the MOQtail relay and 7/7 against the
   local relay;
-- local federation: a subscriber on a downstream relay received datagram and
-  subgroup video from a publisher on an upstream relay; TRACK_STATUS, FETCH,
-  SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS were served through the downstream
-  relay; a federated `--fill` subscription fetched 30 older objects upstream
-  and served them from the local fill stream;
+- local pull federation: a subscriber on a downstream relay received datagram
+  and subgroup video from a publisher on an upstream relay; TRACK_STATUS,
+  FETCH, SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS were served through the
+  downstream relay; a federated `--fill` subscription fetched 30 older objects
+  upstream and served them from the local fill stream;
+- M6 push federation: an upstream subscriber received 49 datagram and 40
+  subgroup frames from an edge publisher; PUBLISH_DONE status 2 propagated
+  upstream; the edge relay re-sent PUBLISH_NAMESPACE and PUBLISH with its own
+  aliases; `--pause-after 2 --pause-for 2` paused and resumed the upstream
+  publish path;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first

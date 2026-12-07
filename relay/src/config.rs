@@ -11,4 +11,6 @@ pub struct UpstreamConfig {
     pub cert: CertificateDer<'static>,
     /// TLS server name and the AUTHORITY sent in SETUP.
     pub authority: String,
+    /// Also publish local namespaces and tracks to this upstream relay.
+    pub publish: bool,
 }

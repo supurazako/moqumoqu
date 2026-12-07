@@ -40,6 +40,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut upstream_addr = None;
     let mut upstream_cert_file = None;
     let mut upstream_authority = "localhost".to_string();
+    let mut publish_upstream = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -60,6 +61,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             "--upstream-authority" => {
                 upstream_authority = args.next().ok_or("--upstream-authority needs a value")?;
             }
+            "--publish-upstream" => publish_upstream = true,
             "--help" | "-h" => {
                 print_usage();
                 return Ok(());
@@ -69,6 +71,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     let cert_file = cert_file.ok_or("--cert-file is required")?;
     let key_file = key_file.ok_or("--key-file is required")?;
+    if publish_upstream && upstream_addr.is_none() {
+        return Err("--publish-upstream requires --upstream".into());
+    }
     let upstream = match upstream_addr {
         Some(addr) => {
             let cert_file =
@@ -78,6 +83,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 addr,
                 cert: CertificateDer::from(cert),
                 authority: upstream_authority,
+                publish: publish_upstream,
             }))
         }
         None => None,
@@ -150,6 +156,6 @@ fn print_usage() {
     eprintln!(
         "usage: relay --cert-file <pem> --key-file <pem> [--bind <addr:port>] \
          [--upstream <addr:port> --upstream-cert-file <der> \
-         [--upstream-authority <name>]]"
+         [--upstream-authority <name>] [--publish-upstream]]"
     );
 }

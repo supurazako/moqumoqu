@@ -41,6 +41,9 @@ impl TrackName {
 pub struct Publisher {
     pub session_id: SessionId,
     pub request_id: u64,
+    /// The publisher's request stream, when the relay can send it
+    /// REQUEST_UPDATE (a local PUBLISH). Discovery-only publishers have None.
+    pub control: Option<Arc<Mutex<SendStream>>>,
 }
 
 #[derive(Clone)]
@@ -139,6 +142,31 @@ pub struct TrackSubscription {
     pub connection: Connection,
 }
 
+/// An upstream PUBLISH_NAMESPACE session owned by a local publisher.
+#[derive(Clone)]
+pub struct UpstreamNamespace {
+    pub local_session: SessionId,
+    pub local_request: u64,
+    pub namespace: Vec<Vec<u8>>,
+    pub connection: Connection,
+    pub control: Arc<Mutex<SendStream>>,
+    pub next_request: Arc<AtomicU64>,
+    pub next_alias: Arc<AtomicU64>,
+}
+
+/// One local PUBLISH forwarded to an upstream relay.
+#[derive(Clone)]
+pub struct UpstreamPublish {
+    pub namespace_key: (SessionId, u64),
+    pub track: TrackName,
+    pub connection: Connection,
+    pub control: Arc<Mutex<SendStream>>,
+    pub track_alias: u64,
+    pub forward: bool,
+    pub priority: u8,
+    pub group_order: u8,
+}
+
 pub struct RelayState {
     next_session: AtomicU64,
     next_alias: AtomicU64,
@@ -152,6 +180,8 @@ pub struct RelayState {
     /// Tracks currently subscribed to through an upstream relay.
     pub upstream_tracks: HashMap<TrackName, SessionId>,
     pub upstream: Option<Arc<UpstreamConfig>>,
+    pub upstream_namespaces: HashMap<(SessionId, u64), UpstreamNamespace>,
+    pub upstream_publishes: HashMap<(SessionId, u64), UpstreamPublish>,
 }
 
 impl RelayState {
@@ -167,6 +197,8 @@ impl RelayState {
             pending_subscriptions: HashMap::new(),
             upstream_tracks: HashMap::new(),
             upstream: None,
+            upstream_namespaces: HashMap::new(),
+            upstream_publishes: HashMap::new(),
         }
     }
 
@@ -193,6 +225,92 @@ impl RelayState {
     pub fn remove_upstream_session(&mut self, session_id: SessionId) {
         self.upstream_tracks
             .retain(|_, upstream| *upstream != session_id);
+    }
+
+    pub fn add_upstream_namespace(&mut self, key: (SessionId, u64), namespace: UpstreamNamespace) {
+        self.upstream_namespaces.insert(key, namespace);
+    }
+
+    pub fn remove_upstream_namespace(
+        &mut self,
+        key: (SessionId, u64),
+    ) -> Option<UpstreamNamespace> {
+        self.upstream_namespaces.remove(&key)
+    }
+
+    /// Returns the most specific upstream namespace for a local publisher.
+    pub fn upstream_namespace_for(
+        &self,
+        session_id: SessionId,
+        namespace: &[Vec<u8>],
+    ) -> Option<UpstreamNamespace> {
+        self.upstream_namespaces
+            .values()
+            .filter(|entry| {
+                entry.local_session == session_id
+                    && entry.namespace.len() <= namespace.len()
+                    && namespace
+                        .iter()
+                        .zip(&entry.namespace)
+                        .all(|(field, prefix)| field == prefix)
+            })
+            .max_by_key(|entry| entry.namespace.len())
+            .cloned()
+    }
+
+    pub fn add_upstream_publish(&mut self, key: (SessionId, u64), publish: UpstreamPublish) {
+        self.upstream_publishes.insert(key, publish);
+    }
+
+    pub fn upstream_publish(&self, key: (SessionId, u64)) -> Option<UpstreamPublish> {
+        self.upstream_publishes.get(&key).cloned()
+    }
+
+    pub fn remove_upstream_publish(&mut self, key: (SessionId, u64)) -> Option<UpstreamPublish> {
+        self.upstream_publishes.remove(&key)
+    }
+
+    pub fn upstream_publishes_for(&self, track: &TrackName) -> Vec<UpstreamPublish> {
+        self.upstream_publishes
+            .values()
+            .filter(|publish| &publish.track == track)
+            .cloned()
+            .collect()
+    }
+
+    pub fn update_upstream_publish(
+        &mut self,
+        key: (SessionId, u64),
+        forward: Option<bool>,
+        priority: Option<u8>,
+        group_order: Option<u8>,
+    ) {
+        if let Some(publish) = self.upstream_publishes.get_mut(&key) {
+            if let Some(forward) = forward {
+                publish.forward = forward;
+            }
+            if let Some(priority) = priority {
+                publish.priority = priority;
+            }
+            if let Some(group_order) = group_order {
+                publish.group_order = group_order;
+            }
+        }
+    }
+
+    pub fn take_upstream_publishes_for_namespace(
+        &mut self,
+        namespace_key: (SessionId, u64),
+    ) -> Vec<UpstreamPublish> {
+        let keys: Vec<(SessionId, u64)> = self
+            .upstream_publishes
+            .iter()
+            .filter(|(_, publish)| publish.namespace_key == namespace_key)
+            .map(|(key, _)| *key)
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| self.upstream_publishes.remove(&key))
+            .collect()
     }
 
     pub fn remove_upstream_track(&mut self, track: &TrackName, session_id: SessionId) {
@@ -451,6 +569,13 @@ impl RelayState {
             .unwrap_or_default()
     }
 
+    pub fn publishers_for(&self, track: &TrackName) -> Vec<Publisher> {
+        self.tracks
+            .get(track)
+            .map(|entry| entry.publishers.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
     pub fn add_namespace(
         &mut self,
         namespace: Vec<Vec<u8>>,
@@ -658,6 +783,19 @@ impl RelayState {
         self.pending_subscriptions
             .retain(|(subscriber, _), _| *subscriber != session_id);
         self.remove_upstream_session(session_id);
+        let namespaces: Vec<UpstreamNamespace> = self
+            .upstream_namespaces
+            .values()
+            .filter(|namespace| namespace.local_session == session_id)
+            .cloned()
+            .collect();
+        for namespace in namespaces {
+            namespace.connection.close(0u32.into(), b"session closed");
+        }
+        self.upstream_namespaces
+            .retain(|(session, _), _| *session != session_id);
+        self.upstream_publishes
+            .retain(|(session, _), _| *session != session_id);
         removed
     }
 }
@@ -706,6 +844,7 @@ mod tests {
             Publisher {
                 session_id: 1,
                 request_id: 0,
+                control: None,
             },
         );
         assert!(state.tracks.contains_key(&track));
@@ -722,6 +861,7 @@ mod tests {
             Publisher {
                 session_id: 1,
                 request_id: 0,
+                control: None,
             },
         );
         state.cache_object(
@@ -753,6 +893,7 @@ mod tests {
             Publisher {
                 session_id: 1,
                 request_id: 0,
+                control: None,
             },
         );
         assert!(state.end_publish(&track, 1, 0).is_empty());
@@ -770,6 +911,7 @@ mod tests {
                 Publisher {
                     session_id,
                     request_id,
+                    control: None,
                 },
             );
         }
@@ -792,6 +934,7 @@ mod tests {
                 Publisher {
                     session_id,
                     request_id,
+                    control: None,
                 },
             );
         }
@@ -822,6 +965,7 @@ mod tests {
             Publisher {
                 session_id: 1,
                 request_id: 0,
+                control: None,
             },
         );
         assert!(state.mark_object(&track, 5, 0));
@@ -837,6 +981,7 @@ mod tests {
             Publisher {
                 session_id: 1,
                 request_id: 2,
+                control: None,
             },
         ));
         assert!(!state.add_publisher(
@@ -844,6 +989,7 @@ mod tests {
             Publisher {
                 session_id: 2,
                 request_id: 2,
+                control: None,
             },
         ));
     }

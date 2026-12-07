@@ -353,6 +353,23 @@ async fn handle_request(
                 .write()
                 .await
                 .add_namespace(namespace.clone(), session_id, request.request_id);
+            let upstream_config = {
+                let state = state.read().await;
+                state.upstream()
+            };
+            if let Some(config) = upstream_config
+                && config.publish
+                && let Err(error) = upstream::publish_namespace(
+                    state.clone(),
+                    config,
+                    namespace.clone(),
+                    session_id,
+                    request.request_id,
+                )
+                .await
+            {
+                log::warn!("session {session_id}: could not publish namespace upstream: {error}");
+            }
             send.write_all(&control::encode_request_ok()).await?;
             notify_namespaces(&state, &namespace, false).await;
 
@@ -373,6 +390,7 @@ async fn handle_request(
                         Err(_) => break,
                     }
                 }
+                upstream::close_namespace(&task_state, session_id, request.request_id).await;
                 let removed = task_state
                     .write()
                     .await
@@ -406,11 +424,13 @@ async fn handle_request(
                 aliases.insert(request.track_alias, track.clone());
             }
             let publish_request_id = request.request_id;
+            let publish_control = Arc::new(Mutex::new(send));
             let first_publisher = state.write().await.add_publisher(
                 track.clone(),
                 Publisher {
                     session_id,
                     request_id: publish_request_id,
+                    control: Some(publish_control.clone()),
                 },
             );
             let object_timeout =
@@ -425,7 +445,32 @@ async fn handle_request(
                 .write()
                 .await
                 .set_track_properties(&track, request.properties.clone());
-            send.write_all(&control::encode_request_ok()).await?;
+            let upstream_config = {
+                let state = state.read().await;
+                state.upstream()
+            };
+            if let Some(config) = upstream_config
+                && config.publish
+                && let Err(error) = upstream::publish_track(
+                    state.clone(),
+                    config,
+                    track.clone(),
+                    session_id,
+                    publish_request_id,
+                    &request.properties,
+                )
+                .await
+            {
+                log::warn!(
+                    "session {session_id}: could not publish {} upstream: {error}",
+                    track.label()
+                );
+            }
+            publish_control
+                .lock()
+                .await
+                .write_all(&control::encode_request_ok())
+                .await?;
 
             if first_publisher {
                 announce_track(&state, &track, session_id).await;
@@ -434,11 +479,17 @@ async fn handle_request(
             let publish_state = state.clone();
             let publish_track = track.clone();
             tokio::spawn(async move {
-                let mut send = send;
                 loop {
                     match reader.next().await {
                         Ok((control::PUBLISH_STATE_NOTIFY, payload)) => {
                             forward_publish_state(&publish_state, &publish_track, &payload).await;
+                            upstream::forward_publish_state_upstream(
+                                &publish_state,
+                                session_id,
+                                publish_request_id,
+                                &payload,
+                            )
+                            .await;
                         }
                         Ok((control::PUBLISH_DONE, payload)) => {
                             let done = control::parse_publish_done(&payload).ok();
@@ -455,6 +506,14 @@ async fn handle_request(
                                 .as_ref()
                                 .map(|done| done.reason.as_bytes().to_vec())
                                 .unwrap_or_default();
+                            upstream::close_publish(
+                                &publish_state,
+                                session_id,
+                                publish_request_id,
+                                status,
+                                &reason,
+                            )
+                            .await;
                             finish_track(
                                 &publish_state,
                                 &publish_track,
@@ -472,6 +531,14 @@ async fn handle_request(
                             );
                         }
                         Err(_) => {
+                            upstream::close_publish(
+                                &publish_state,
+                                session_id,
+                                publish_request_id,
+                                control::publish_done_status::TRACK_ENDED,
+                                b"publisher disconnected",
+                            )
+                            .await;
                             finish_track(
                                 &publish_state,
                                 &publish_track,
@@ -485,7 +552,7 @@ async fn handle_request(
                         }
                     }
                 }
-                let _ = send.finish();
+                let _ = publish_control.lock().await.finish();
             });
         }
         RequestAction::Subscribe => {
@@ -1100,6 +1167,46 @@ async fn apply_request_update(
         .write()
         .await
         .update_subscription(track, key, forward, priority, group_order);
+
+    let mut forwarded = Vec::new();
+    if let Some(forward) = forward {
+        forwarded.push(params::Entry {
+            kind: params::FORWARD,
+            value: params::Value::Uint8(u8::from(forward)),
+        });
+    }
+    if let Some(priority) = priority {
+        forwarded.push(params::Entry {
+            kind: params::SUBSCRIBER_PRIORITY,
+            value: params::Value::Uint8(priority),
+        });
+    }
+    if let Some(group_order) = group_order {
+        forwarded.push(params::Entry {
+            kind: params::GROUP_ORDER,
+            value: params::Value::Uint8(group_order),
+        });
+    }
+    if forwarded.is_empty() {
+        return;
+    }
+    let publishers = state.read().await.publishers_for(track);
+    for publisher in publishers {
+        let Some(control) = publisher.control else {
+            continue;
+        };
+        let Ok(message) =
+            control::encode_request_update_with_parameters(publisher.request_id, &forwarded)
+        else {
+            continue;
+        };
+        if let Err(error) = control.lock().await.write_all(&message).await {
+            log::warn!(
+                "could not forward REQUEST_UPDATE to session {}: {error}",
+                publisher.session_id
+            );
+        }
+    }
 }
 
 pub(crate) async fn announce_track(
@@ -1594,15 +1701,16 @@ pub(crate) async fn forward_data_stream(
     let deduped = fresh.len() != object_count;
     let cached = fresh;
 
-    let (subscriptions, track_timeout, track_subgroup_timeout) = {
+    let (subscriptions, upstream_publishes, track_timeout, track_subgroup_timeout) = {
         let state = state.read().await;
         (
             state.subscriptions_for(&track),
+            state.upstream_publishes_for(&track),
             state.track_object_timeout(&track),
             state.track_subgroup_timeout(&track),
         )
     };
-    if subscriptions.is_empty() {
+    if subscriptions.is_empty() && upstream_publishes.is_empty() {
         return Ok(());
     }
 
@@ -1631,58 +1739,86 @@ pub(crate) async fn forward_data_stream(
             continue;
         }
 
-        let mut out_header = header;
-        out_header.end_of_group = header.end_of_group && !deduped && matched.len() == cached.len();
-        out_header.first_object = header.first_object
-            && !deduped
-            && matched.first().map(|object| object.object)
-                == cached.first().map(|object| object.object);
-        if out_header.subgroup_id_mode == data::SubgroupIdMode::FirstObject
-            && matched.first().map(|object| object.object)
-                != cached.first().map(|object| object.object)
-        {
-            let original = header
-                .resolved_subgroup_id(cached.first().map(|object| object.object).unwrap_or(0));
-            out_header.subgroup_id_mode = data::SubgroupIdMode::Explicit;
-            out_header.subgroup_id = Some(original);
-        }
-
-        let mut out = data::encode_subgroup_header_for(&out_header, subscription.track_alias);
-        let mut previous: Option<u64> = None;
-        for object in matched {
-            let delta = match previous {
-                None => object.object,
-                Some(previous) => object
-                    .object
-                    .checked_sub(previous)
-                    .and_then(|delta| delta.checked_sub(1))
-                    .unwrap_or(0),
-            };
-            if header.has_properties {
-                out.extend(data::encode_object_with_properties(
-                    delta,
-                    &object.properties,
-                    &object.payload,
-                ));
-            } else {
-                out.extend(data::encode_object(delta, &object.payload));
-            }
-            previous = Some(object.object);
-        }
-
+        let out = encode_subgroup_for(header, subscription.track_alias, &matched, &cached, deduped);
         let subgroup_timeout = min_timeout(subscription.subgroup_timeout, track_subgroup_timeout);
-        tokio::spawn(forward_subgroup_to(subscription, out, subgroup_timeout));
+        tokio::spawn(forward_subgroup_to(
+            subscription.connection,
+            out,
+            subgroup_timeout,
+        ));
+    }
+
+    if !upstream_publishes.is_empty() {
+        let all: Vec<&CachedObject> = cached.iter().collect();
+        for publish in upstream_publishes {
+            if !publish.forward {
+                continue;
+            }
+            let out = encode_subgroup_for(header, publish.track_alias, &all, &cached, deduped);
+            tokio::spawn(forward_subgroup_to(
+                publish.connection,
+                out,
+                track_subgroup_timeout,
+            ));
+        }
     }
     Ok(())
 }
 
+fn encode_subgroup_for(
+    header: data::SubgroupHeader,
+    alias: u64,
+    objects: &[&CachedObject],
+    all_objects: &[CachedObject],
+    deduped: bool,
+) -> Vec<u8> {
+    let mut out_header = header;
+    out_header.end_of_group = header.end_of_group && !deduped && objects.len() == all_objects.len();
+    out_header.first_object = header.first_object
+        && !deduped
+        && objects.first().map(|object| object.object)
+            == all_objects.first().map(|object| object.object);
+    if out_header.subgroup_id_mode == data::SubgroupIdMode::FirstObject
+        && objects.first().map(|object| object.object)
+            != all_objects.first().map(|object| object.object)
+    {
+        let original = header
+            .resolved_subgroup_id(all_objects.first().map(|object| object.object).unwrap_or(0));
+        out_header.subgroup_id_mode = data::SubgroupIdMode::Explicit;
+        out_header.subgroup_id = Some(original);
+    }
+
+    let mut out = data::encode_subgroup_header_for(&out_header, alias);
+    let mut previous: Option<u64> = None;
+    for object in objects {
+        let delta = match previous {
+            None => object.object,
+            Some(previous) => object
+                .object
+                .checked_sub(previous)
+                .and_then(|delta| delta.checked_sub(1))
+                .unwrap_or(0),
+        };
+        if header.has_properties {
+            out.extend(data::encode_object_with_properties(
+                delta,
+                &object.properties,
+                &object.payload,
+            ));
+        } else {
+            out.extend(data::encode_object(delta, &object.payload));
+        }
+        previous = Some(object.object);
+    }
+    out
+}
+
 async fn forward_subgroup_to(
-    subscription: Subscription,
+    connection: Connection,
     bytes: Vec<u8>,
     subgroup_timeout: Option<Duration>,
 ) {
-    let opened =
-        tokio::time::timeout(Duration::from_secs(1), subscription.connection.open_uni()).await;
+    let opened = tokio::time::timeout(Duration::from_secs(1), connection.open_uni()).await;
     let Ok(Ok(mut send)) = opened else {
         return;
     };
@@ -1752,14 +1888,15 @@ pub(crate) async fn forward_datagram(
         };
         state.write().await.cache_object(&track, object);
     }
-    let (subscriptions, track_timeout) = {
+    let (subscriptions, upstream_publishes, track_timeout) = {
         let state = state.read().await;
         (
             state.subscriptions_for(&track),
+            state.upstream_publishes_for(&track),
             state.track_object_timeout(&track),
         )
     };
-    if subscriptions.is_empty() {
+    if subscriptions.is_empty() && upstream_publishes.is_empty() {
         return Ok(());
     }
 
@@ -1786,6 +1923,19 @@ pub(crate) async fn forward_datagram(
         out.extend_from_slice(rest);
         if let Err(error) = subscription.connection.send_datagram(out.into()) {
             log::warn!("could not forward datagram: {error}");
+        }
+    }
+
+    for publish in upstream_publishes {
+        if !publish.forward {
+            continue;
+        }
+        let mut out = Vec::with_capacity(data.len() + 4);
+        varint::put(&mut out, kind);
+        varint::put(&mut out, publish.track_alias);
+        out.extend_from_slice(rest);
+        if let Err(error) = publish.connection.send_datagram(out.into()) {
+            log::warn!("could not forward datagram upstream: {error}");
         }
     }
     Ok(())

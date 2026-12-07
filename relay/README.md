@@ -1,9 +1,9 @@
 # Local MOQT relay
 
-M5 demo relay: the draft-22 message set, multiple publishers, deduplication,
-held subscriptions, upstream federation and the seven interop cases are
-covered. Transport extensions such as WebTransport, 0-RTT and request
-migration are not part of this native-QUIC demo.
+M6 demo relay: the draft-22 message set, multiple publishers, deduplication,
+held subscriptions, pull federation, publish federation and the seven interop
+cases are covered. Transport extensions such as WebTransport, 0-RTT and
+request migration are not part of this native-QUIC demo.
 
 This is **not** yet a fully conformant relay. See
 [`docs/relay-design.md`](../docs/relay-design.md) and
@@ -29,10 +29,12 @@ RUST_LOG=info cargo run -p relay -- \
   --cert-file ~/moqumoqu-relay/relay-cert.pem \
   --key-file ~/moqumoqu-relay/relay-key.pem \
   --upstream 127.0.0.1:14440 \
-  --upstream-cert-file ~/moqumoqu-relay-cert.der
+  --upstream-cert-file ~/moqumoqu-relay-cert.der \
+  --publish-upstream
 ```
 
-The certificate must contain the name the client validates. The host tools
+`--publish-upstream` enables the M6 push direction. The certificate must
+contain the name the client validates. The host tools
 connect with TLS name `localhost`, and the demo certificate includes
 `DNS:localhost`.
 
@@ -70,6 +72,9 @@ connect with TLS name `localhost`, and the demo certificate includes
   announcements, mirrored upstream when federation is configured.
 - Upstream federation for SUBSCRIBE, FETCH and TRACK_STATUS on tracks that are
   not local, plus upstream namespace and track discovery.
+- Publish federation: local PUBLISH_NAMESPACE and PUBLISH can be forwarded to
+  an upstream relay with `--publish-upstream`, including subgroup/datagram
+  forwarding, PUBLISH_DONE and PUBLISH_STATE_NOTIFY.
 - FILL_PARAMETERS with a fill fetch stream served from the cache; with
   federation, the missing fill range is fetched upstream and merged into the
   local cache first.
@@ -89,14 +94,13 @@ connect with TLS name `localhost`, and the demo certificate includes
   REQUEST_ERROR NOT_SUPPORTED.
 - Ctrl-C sends GOAWAY and closes the endpoint.
 
-## What M5 still needs
+## What the demo still needs
 
 - WebTransport, 0-RTT and request migration need transport support beyond the
   demo's native QUIC path.
 - Cache eviction is count/byte bounded but has no TTL.
-- Relay-to-relay publishing of local namespaces upstream is planned as M6
-  (see [`docs/relay-m6.md`](../docs/relay-m6.md)); the current demo uses the
-  relay as a downstream federation client.
+- M6 uses one upstream connection per local namespace; a mesh or multiple
+  upstream relays is not implemented.
 
 ## ESP32 compatibility
 
@@ -217,6 +221,27 @@ cargo run -q -p interop-client -- \
 ```
 
 All seven cases pass against this relay.
+
+### Push federation
+
+Start the upstream relay on `14440`, then the edge relay on `14441` with
+`--publish-upstream`. Publish to the edge and subscribe on the upstream relay:
+
+```sh
+./video-tool/target/debug/video-tool publish \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14441 \
+  --file test.bar --fps 10 --loop --delivery-mode datagram
+
+./video-tool/target/debug/video-tool subscribe \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --out /tmp/push-federated
+```
+
+The edge relay re-sends PUBLISH_NAMESPACE and PUBLISH upstream, then copies
+the publisher's objects with the upstream alias. `PUBLISH_DONE` propagates back
+to the upstream subscriber. The subscriber can also test pause/resume with
+`--pause-after 2 --pause-for 2`; the edge relay receives the update and stops
+or resumes forwarding.
 
 ## Expected relay log
 

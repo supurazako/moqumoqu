@@ -1,6 +1,6 @@
 # Relay M6 goal: publish federation
 
-Status: planned. Parent design: [relay-design.md](relay-design.md).
+Status: implemented. Parent design: [relay-design.md](relay-design.md).
 
 ## Goal
 
@@ -70,6 +70,33 @@ state that M5 already validates.
 - Do not hold the state lock while writing to the upstream connection.
 - The upstream relay remains responsible for deduplication when more than one
   edge publishes the same track.
+
+## M6 result
+
+Implemented:
+
+- `--publish-upstream` creates one upstream client session per local
+  PUBLISH_NAMESPACE.
+- Local PUBLISH requests are re-sent upstream with relay-assigned aliases and
+  the original track properties.
+- Subgroup streams and datagrams are copied upstream with the upstream alias;
+  properties, priority, subgroup ID and end-of-group flags are preserved.
+- PUBLISH_DONE and PUBLISH_STATE_NOTIFY are forwarded upstream.
+- Upstream REQUEST_UPDATE updates the edge publish `forward` flag, and local
+  subscriber REQUEST_UPDATE is forwarded to publishers.
+- Namespace and track cleanup close the upstream session.
+
+Host verification:
+
+- Edge publisher on `14441` -> upstream subscriber on `14440` received 49
+  datagram frames and 40 subgroup frames.
+- PUBLISH_DONE with status `2` and reason `video complete` reached the
+  upstream subscriber.
+- The M5 pull federation and the seven interop cases still pass.
+- `video-tool subscribe --pause-after 2 --pause-for 2` paused and resumed the
+  stream through the edge relay; the edge log showed `forward=false` then
+  `forward=true`, and 49 frames arrived over seven seconds (about 2 seconds of
+  frames were suppressed).
 
 ## Definition of done
 
