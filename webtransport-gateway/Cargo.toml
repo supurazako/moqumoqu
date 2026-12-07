@@ -1,0 +1,14 @@
+[package]
+name = "webtransport-gateway"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+moqumoqu = { path = "../moqumoqu" }
+web-transport-noq = { version = "0.5.0", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", features = ["ring"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }
+bytes = "1"
+log = "0.4"
+env_logger = "0.11"
+url = "2"

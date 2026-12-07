@@ -150,3 +150,5 @@ relay must not be described as "MOQT conformant" at this point.
   [relay-m11.md](relay-m11.md).
 - M12: pull-subscription reconnect after upstream GOAWAY is implemented. See
   [relay-m12.md](relay-m12.md).
+- M13: the host-only WebTransport gateway spike is implemented. See
+  [relay-m13.md](relay-m13.md).

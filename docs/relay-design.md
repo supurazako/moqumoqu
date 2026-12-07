@@ -378,13 +378,21 @@ On SIGTERM or Ctrl-C:
   GOAWAY and 127 after reconnect, with no PUBLISH_DONE.
 - Full scope and result: [relay-m12.md](relay-m12.md).
 
+### M13: WebTransport gateway spike (implemented)
+
+- Add `webtransport-gateway` with `web-transport-noq`: one WebTransport
+  session per native relay connection, streams and datagrams bridged 1:1.
+- Add `wt-probe` for SETUP/SUBSCRIBE and video frame counting.
+- Result: 41 datagrams and 40 subgroup frames through the gateway; browser
+  JavaScript, production HTTPS and ESP32 remain out of scope.
+
 ## Transport follow-up
 
 WebTransport and 0-RTT are investigated separately in
-[transport-investigation.md](transport-investigation.md). The recommended
-order is a host-only WebTransport gateway (M13) before native QUIC 0-RTT
-(M14); direct MOQT-over-WebTransport requires a transport abstraction, and
-WebTransport is not practical on the ESP32.
+[transport-investigation.md](transport-investigation.md). M13 implements the
+host-only gateway; direct MOQT-over-WebTransport requires a transport
+abstraction, and WebTransport is not practical on the ESP32. Native QUIC
+0-RTT remains a separate candidate.
 
 ## Test plan
 

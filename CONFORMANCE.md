@@ -238,6 +238,9 @@ After the fixes:
 - M12 reconnect: an upstream GOAWAY did not end the downstream subscription;
   29 frames arrived before the outage and 127 after the upstream relay was
   restarted, with no PUBLISH_DONE;
+- M13 WebTransport gateway: a Rust WebTransport probe completed SETUP and
+  SUBSCRIBE and received 41 datagram or 40 subgroup video frames through the
+  gateway; browser JavaScript and ESP32 WebTransport are out of scope;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first
