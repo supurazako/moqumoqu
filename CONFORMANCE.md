@@ -174,9 +174,9 @@ ignored. The firmware and host request handlers follow that rule.
 - The relay deduplicates objects from multiple publishers with a bounded
   per-track history. It subscribes to namespace-only publishers and supports
   per-track upstream SUBSCRIBE, FETCH, TRACK_STATUS and namespace discovery.
-- SUBSCRIBE_TRACKS discovery is not mirrored through an upstream relay, and
-  upstream fill/cached ranges are not merged into the local cache. Those are
-  the remaining federation limits.
+- SUBSCRIBE_TRACKS discovery and FILL_PARAMETERS are mirrored upstream. The
+  local relay merges the fetched fill range into its cache before serving the
+  downstream fill stream.
 - MAX_FILTER_RANGES is advertised by the client and the relay (32) and checked
   by `validate_range_filters`.
 - Track Property Filters are applied by the local relay during track
@@ -206,13 +206,15 @@ and the deliberate host-side leniency.
 
 After the fixes:
 
-- `cargo test -p moqumoqu`: 92 passed;
-- `cargo test -p relay`: 18 passed;
+- `cargo test -p moqumoqu`: 93 passed;
+- `cargo test -p relay`: 19 passed;
 - interop client: 7/7 cases against the MOQtail relay and 7/7 against the
   local relay;
 - local federation: a subscriber on a downstream relay received datagram and
-  subgroup video from a publisher on an upstream relay; TRACK_STATUS, FETCH
-  and SUBSCRIBE_NAMESPACE were served through the downstream relay;
+  subgroup video from a publisher on an upstream relay; TRACK_STATUS, FETCH,
+  SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS were served through the downstream
+  relay; a federated `--fill` subscription fetched 30 older objects upstream
+  and served them from the local fill stream;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first
@@ -227,7 +229,7 @@ After the fixes:
 - delivery timeout parameters were accepted in SUBSCRIBE and PUBLISH;
 - an AUTHORIZATION_TOKEN USE_VALUE parameter was parsed by the relay and the
   subscription still delivered 30 frames;
-- local M4 relay: two subscribers both received 49 frames; priority 0-100
+- local M5 relay: two subscribers both received 49 frames; priority 0-100
   delivered 0 and 190-210 delivered 39; namespace/track discovery returned
   `moqumoqu`; fill returned one cached frame plus live datagrams; a
   USE_VALUE auth token was accepted; PUBLISH_STATE_NOTIFY and PUBLISH_DONE

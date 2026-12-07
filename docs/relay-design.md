@@ -300,12 +300,13 @@ On SIGTERM or Ctrl-C:
   publishers, bounded deduplication, held subscriptions, RENDEZVOUS_TIMEOUT
   and prefix-overlap rejection. Implemented.
 - Upstream federation: namespace publishers receive SUBSCRIBE for requested
-  tracks; relay-to-relay SUBSCRIBE, FETCH, TRACK_STATUS and namespace discovery
-  work on demand. Implemented.
-- SUBSCRIBE_TRACKS discovery across an upstream relay, merging upstream fill
-  into the local cache, request migration, WebTransport and 0-RTT. Remaining.
+  tracks; relay-to-relay SUBSCRIBE, FETCH, TRACK_STATUS, namespace discovery,
+  SUBSCRIBE_TRACKS discovery and upstream fill merging work on demand.
+  Implemented.
+- Request migration, WebTransport and 0-RTT remain transport features.
+- Relay-to-relay publishing of local namespaces upstream is not implemented.
 - Test: the seven interop-client cases pass against the local relay; the
-  conformance document reports the remaining external and transport scope.
+  conformance document reports the remaining transport and publishing scope.
 
 ## Test plan
 

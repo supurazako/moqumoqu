@@ -40,15 +40,15 @@ MOQtail reference client and the parity plan.
 
 The demo currently uses an external MOQtail relay. A local relay design is in
 [docs/relay-design.md](docs/relay-design.md), with the first implementation
-target in [docs/relay-goal.md](docs/relay-goal.md). M4 is implemented in
+target in [docs/relay-goal.md](docs/relay-goal.md). M5 is implemented in
 [`relay/`](relay/README.md) as a demo relay: cache, TRACK_STATUS,
 FETCH/FETCH_OK, PUBLISH_DONE, discovery, multiple publishers and subscribers,
 Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object and subgroup
 timeouts, future track announcements, Track Property Filters, held
-subscriptions, deduplication, namespace publishers and per-track upstream
-federation work. The seven interop-client cases pass, but transport extensions
-and upstream discovery/fill merging remain, so it is **not** advertised as fully
-conformant.
+subscriptions, deduplication, namespace publishers and upstream federation
+including track discovery and fill merging. The seven interop-client cases
+pass, but transport extensions and relay-to-relay publishing remain, so it is
+**not** advertised as fully conformant.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 

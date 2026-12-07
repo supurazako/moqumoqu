@@ -67,10 +67,12 @@ connect with TLS name `localhost`, and the demo certificate includes
 - SUBSCRIBE_NAMESPACE with NAMESPACE/NAMESPACE_DONE updates, mirrored
   upstream when federation is configured.
 - SUBSCRIBE_TRACKS with pushed PUBLISH, PUBLISH_SKIPPED and future track
-  announcements.
+  announcements, mirrored upstream when federation is configured.
 - Upstream federation for SUBSCRIBE, FETCH and TRACK_STATUS on tracks that are
-  not local, plus upstream namespace discovery.
-- FILL_PARAMETERS with a fill fetch stream served from the cache.
+  not local, plus upstream namespace and track discovery.
+- FILL_PARAMETERS with a fill fetch stream served from the cache; with
+  federation, the missing fill range is fetched upstream and merged into the
+  local cache first.
 - AUTHORIZATION_TOKEN processing with a per-session alias cache; the server
   advertises MAX_AUTH_TOKEN_CACHE_SIZE = 4096.
 - PUBLISH_STATE_NOTIFY forwarding to subscribers.
@@ -89,12 +91,11 @@ connect with TLS name `localhost`, and the demo certificate includes
 
 ## What M5 still needs
 
-- SUBSCRIBE_TRACKS discovery is not mirrored through an upstream relay.
-- Upstream FILL_PARAMETERS and cached-range FETCH are forwarded as a normal
-  FETCH; the local relay does not merge upstream fill into its cache.
 - WebTransport, 0-RTT and request migration need transport support beyond the
   demo's native QUIC path.
 - Cache eviction is count/byte bounded but has no TTL.
+- Relay-to-relay publishing of local namespaces upstream is not implemented;
+  the demo uses the relay as a downstream federation client.
 
 ## ESP32 compatibility
 

@@ -270,11 +270,15 @@ impl RelayState {
         self.cleanup_session(id)
     }
 
-    pub fn add_publisher(&mut self, track: TrackName, publisher: Publisher) {
+    /// Adds a publisher and returns true when it is the first one for the
+    /// track, meaning discovery subscribers still need a PUBLISH.
+    pub fn add_publisher(&mut self, track: TrackName, publisher: Publisher) -> bool {
         let key = (publisher.session_id, publisher.request_id);
         let entry = self.tracks.entry(track).or_insert_with(Track::new);
+        let first = entry.publishers.is_empty();
         entry.publishers.insert(key, publisher);
         entry.end_of_track = false;
+        first
     }
 
     pub fn set_timeouts(
@@ -823,5 +827,24 @@ mod tests {
         assert!(state.mark_object(&track, 5, 0));
         assert!(!state.mark_object(&track, 5, 0));
         assert!(state.mark_object(&track, 5, 1));
+    }
+    #[test]
+    fn first_publisher_flags_discovery_announcement() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
+        assert!(state.add_publisher(
+            track.clone(),
+            Publisher {
+                session_id: 1,
+                request_id: 2,
+            },
+        ));
+        assert!(!state.add_publisher(
+            track,
+            Publisher {
+                session_id: 2,
+                request_id: 2,
+            },
+        ));
     }
 }

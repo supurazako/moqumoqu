@@ -406,7 +406,7 @@ async fn handle_request(
                 aliases.insert(request.track_alias, track.clone());
             }
             let publish_request_id = request.request_id;
-            state.write().await.add_publisher(
+            let first_publisher = state.write().await.add_publisher(
                 track.clone(),
                 Publisher {
                     session_id,
@@ -427,64 +427,8 @@ async fn handle_request(
                 .set_track_properties(&track, request.properties.clone());
             send.write_all(&control::encode_request_ok()).await?;
 
-            // Release SUBSCRIBE requests that were waiting for this track.
-            let pending = state.write().await.take_pending_subscriptions(&track);
-            let track_properties = state.read().await.track_properties(&track);
-            for (pending_track, subscription) in pending {
-                let key = (subscription.session_id, subscription.request_id);
-                let control = subscription.control.clone();
-                match state
-                    .write()
-                    .await
-                    .add_subscription(&pending_track, subscription.clone())
-                {
-                    Ok(largest) => {
-                        let message = control::encode_subscribe_ok_with_largest_and_properties(
-                            subscription.track_alias,
-                            largest,
-                            &track_properties,
-                        );
-                        if let Err(error) = control.lock().await.write_all(&message).await {
-                            log::warn!(
-                                "session {}: could not release held SUBSCRIBE {}: {error}",
-                                subscription.session_id,
-                                pending_track.label()
-                            );
-                            state.write().await.remove_subscription(&pending_track, key);
-                        } else {
-                            log::info!(
-                                "session {}: released held SUBSCRIBE {}",
-                                subscription.session_id,
-                                pending_track.label()
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "session {}: could not release held SUBSCRIBE {}: {error}",
-                            subscription.session_id,
-                            pending_track.label()
-                        );
-                    }
-                }
-            }
-
-            let track_subscriptions = state.read().await.track_subscriptions_for(&track);
-            for subscription in track_subscriptions {
-                if let Err(error) = push_publish(
-                    &state,
-                    &subscription.connection,
-                    subscription.session_id,
-                    &track,
-                    &subscription.parameters,
-                )
-                .await
-                {
-                    log::warn!(
-                        "session {session_id}: could not push new track {}: {error}",
-                        track.label()
-                    );
-                }
+            if first_publisher {
+                announce_track(&state, &track, session_id).await;
             }
 
             let publish_state = state.clone();
@@ -551,19 +495,11 @@ async fn handle_request(
             }
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
             let track_alias = state.read().await.next_alias();
-            let (largest, track_timeout, track_properties) = {
-                let state = state.read().await;
-                (
-                    state.track_status(&track).flatten(),
-                    state.track_object_timeout(&track),
-                    state.track_properties(&track),
-                )
-            };
+            let largest = state.read().await.track_status(&track).flatten();
             let object_timeout =
                 timeout_parameter(&request.parameters, params::OBJECT_DELIVERY_TIMEOUT);
             let subgroup_timeout =
                 timeout_parameter(&request.parameters, params::SUBGROUP_DELIVERY_TIMEOUT);
-            let effective_object_timeout = min_timeout(object_timeout, track_timeout);
             let filter = FilterSet::from_parameters(&request.parameters, largest);
             if params::validate_range_filters(&filter.range_filters(), MAX_FILTER_RANGES).is_err() {
                 send.write_all(&control::encode_request_error(
@@ -593,6 +529,16 @@ async fn handle_request(
                 .unwrap_or(128),
                 group_order: uint8_parameter(&request.parameters, params::GROUP_ORDER).unwrap_or(1),
             };
+            let fill_parameters = request.parameters.iter().find_map(|entry| {
+                if entry.kind == params::FILL_PARAMETERS
+                    && let params::Value::Bytes(inner) = &entry.value
+                {
+                    params::parse_fill_parameters(inner).ok()
+                } else {
+                    None
+                }
+            });
+            let mut used_upstream = false;
             let close_connection = connection.clone();
             let subscribe_state = state.clone();
             let subscribe_track = track.clone();
@@ -673,11 +619,17 @@ async fn handle_request(
             {
                 match tokio::time::timeout(
                     Duration::from_secs(5),
-                    upstream::ensure_track(state.clone(), config, track.clone()),
+                    upstream::ensure_track(
+                        state.clone(),
+                        config,
+                        track.clone(),
+                        &request.parameters,
+                    ),
                 )
                 .await
                 {
                     Ok(Ok(())) => {
+                        used_upstream = true;
                         largest = state
                             .write()
                             .await
@@ -694,8 +646,8 @@ async fn handle_request(
                     }
                 }
             }
-            let largest = match largest {
-                Ok(largest) => largest,
+            match largest {
+                Ok(_) => {}
                 Err(error) => {
                     let rendezvous =
                         timeout_parameter(&request.parameters, params::RENDEZVOUS_TIMEOUT);
@@ -757,6 +709,31 @@ async fn handle_request(
                     return Ok(());
                 }
             };
+            let track_properties = state.read().await.track_properties(&track);
+            let track_timeout = state.read().await.track_object_timeout(&track);
+            let effective_object_timeout = min_timeout(object_timeout, track_timeout);
+            if used_upstream && let Some(fill) = &fill_parameters {
+                let upstream_config = {
+                    let state = state.read().await;
+                    state.upstream()
+                };
+                if let Some(config) = upstream_config
+                    && let Err(error) = upstream::fill_cache(
+                        state.clone(),
+                        config,
+                        &track,
+                        fill,
+                        subscription_location,
+                    )
+                    .await
+                {
+                    log::warn!(
+                        "session {session_id}: could not fill {} from upstream: {error}",
+                        track.label()
+                    );
+                }
+            }
+            let largest = state.read().await.track_status(&track).flatten();
             log::info!(
                 "session {session_id}: SUBSCRIBE {} alias {}",
                 track.label(),
@@ -772,15 +749,7 @@ async fn handle_request(
                 ))
                 .await?;
 
-            if let Some(fill_parameters) = request.parameters.iter().find_map(|entry| {
-                if entry.kind == params::FILL_PARAMETERS
-                    && let params::Value::Bytes(inner) = &entry.value
-                {
-                    params::parse_fill_parameters(inner).ok()
-                } else {
-                    None
-                }
-            }) {
+            if let Some(fill_parameters) = fill_parameters {
                 let fill_state = state.clone();
                 let fill_track = track.clone();
                 let fill_connection = connection.clone();
@@ -1133,6 +1102,72 @@ async fn apply_request_update(
         .update_subscription(track, key, forward, priority, group_order);
 }
 
+pub(crate) async fn announce_track(
+    state: &Shared,
+    track: &TrackName,
+    publisher_session: SessionId,
+) {
+    // Release SUBSCRIBE requests that were waiting for this track.
+    let pending = state.write().await.take_pending_subscriptions(track);
+    let track_properties = state.read().await.track_properties(track);
+    for (pending_track, subscription) in pending {
+        let key = (subscription.session_id, subscription.request_id);
+        let control = subscription.control.clone();
+        match state
+            .write()
+            .await
+            .add_subscription(&pending_track, subscription.clone())
+        {
+            Ok(largest) => {
+                let message = control::encode_subscribe_ok_with_largest_and_properties(
+                    subscription.track_alias,
+                    largest,
+                    &track_properties,
+                );
+                if let Err(error) = control.lock().await.write_all(&message).await {
+                    log::warn!(
+                        "session {}: could not release held SUBSCRIBE {}: {error}",
+                        subscription.session_id,
+                        pending_track.label()
+                    );
+                    state.write().await.remove_subscription(&pending_track, key);
+                } else {
+                    log::info!(
+                        "session {}: released held SUBSCRIBE {}",
+                        subscription.session_id,
+                        pending_track.label()
+                    );
+                }
+            }
+            Err(error) => {
+                log::warn!(
+                    "session {}: could not release held SUBSCRIBE {}: {error}",
+                    subscription.session_id,
+                    pending_track.label()
+                );
+            }
+        }
+    }
+
+    let track_subscriptions = state.read().await.track_subscriptions_for(track);
+    for subscription in track_subscriptions {
+        if let Err(error) = push_publish(
+            state,
+            &subscription.connection,
+            subscription.session_id,
+            track,
+            &subscription.parameters,
+        )
+        .await
+        {
+            log::warn!(
+                "session {publisher_session}: could not push new track {}: {error}",
+                track.label()
+            );
+        }
+    }
+}
+
 async fn push_publish(
     state: &Shared,
     connection: &Connection,
@@ -1322,10 +1357,18 @@ async fn handle_subscribe_tracks(
         .add_track_subscription(TrackSubscription {
             session_id,
             request_id: request.request_id,
-            prefix,
+            prefix: prefix.clone(),
             parameters: request.parameters.clone(),
             connection: connection.clone(),
         });
+
+    let upstream_config = {
+        let state = state.read().await;
+        state.upstream()
+    };
+    if let Some(config) = upstream_config {
+        upstream::forward_subscribe_tracks(state.clone(), config, prefix, control.clone());
+    }
 
     let task_state = state.clone();
     let task_control = control.clone();
@@ -1445,7 +1488,11 @@ pub(crate) async fn finish_track(
     send_publish_done_to(subscriptions, status, reason).await;
 }
 
-async fn send_publish_done_to(subscriptions: Vec<Subscription>, status: u64, reason: &[u8]) {
+pub(crate) async fn send_publish_done_to(
+    subscriptions: Vec<Subscription>,
+    status: u64,
+    reason: &[u8],
+) {
     let message = control::encode_publish_done(status, u64::MAX, reason);
     for subscription in subscriptions {
         let mut send = subscription.control.lock().await;

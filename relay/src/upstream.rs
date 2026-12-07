@@ -4,15 +4,19 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::time::Instant;
 
-use moqumoqu::{control, params};
+use bytes::Bytes;
+use moqumoqu::{control, fetch, params};
 use tokio::sync::Mutex;
 
+use crate::cache::CachedObject;
 use crate::config::UpstreamConfig;
 use crate::session::{
-    MessageReader, finish_track, forward_data_stream, forward_datagram, timeout_parameter,
+    MessageReader, announce_track, finish_track, forward_data_stream, forward_datagram,
+    send_publish_done_to, timeout_parameter,
 };
-use crate::state::{Publisher, SessionHandle, Shared, TrackName};
+use crate::state::{Publisher, SessionHandle, SessionId, Shared, TrackName};
 
 /// Subscribes to a track on a publisher that has announced the namespace but
 /// has not sent PUBLISH for the track yet.
@@ -238,12 +242,51 @@ async fn setup_upstream(
     Ok(control_send)
 }
 
+fn spawn_object_readers(
+    state: Shared,
+    connection: noq::Connection,
+    aliases: Arc<Mutex<HashMap<u64, TrackName>>>,
+) {
+    let uni_connection = connection.clone();
+    let uni_aliases = aliases.clone();
+    let uni_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let stream = match uni_connection.accept_uni().await {
+                Ok(stream) => stream,
+                Err(_) => break,
+            };
+            let aliases = uni_aliases.clone();
+            let state = uni_state.clone();
+            let connection = uni_connection.clone();
+            tokio::spawn(async move {
+                if let Err(error) = forward_data_stream(stream, aliases, state, connection).await {
+                    log::warn!("upstream data stream ended: {error}");
+                }
+            });
+        }
+    });
+
+    tokio::spawn(async move {
+        loop {
+            let data = match connection.read_datagram().await {
+                Ok(data) => data,
+                Err(_) => break,
+            };
+            if let Err(error) = forward_datagram(&data, &aliases, &state, &connection).await {
+                log::warn!("upstream datagram: {error}");
+            }
+        }
+    });
+}
+
 /// Subscribes to `track` on the configured upstream relay and starts forwarding
 /// its objects to local subscriptions.
 pub async fn ensure_track(
     state: Shared,
     config: Arc<UpstreamConfig>,
     track: TrackName,
+    parameters: &[params::Entry],
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     if state.read().await.has_upstream_track(&track) {
         return Ok(());
@@ -257,10 +300,16 @@ pub async fn ensure_track(
         .iter()
         .map(|field| field.as_slice())
         .collect();
+    let upstream_parameters: Vec<params::Entry> = parameters
+        .iter()
+        .filter(|entry| entry.kind != params::FILL_PARAMETERS)
+        .cloned()
+        .collect();
+    let subscribe =
+        control::encode_subscribe_with_parameters(0, &fields, &track.track, &upstream_parameters)
+            .unwrap_or_else(|_| control::encode_subscribe(0, &fields, &track.track));
     let (mut request_send, request_recv) = connection.open_bi().await?;
-    request_send
-        .write_all(&control::encode_subscribe(0, &fields, &track.track))
-        .await?;
+    request_send.write_all(&subscribe).await?;
     let mut request_reader = MessageReader::new(request_recv);
     log::info!(
         "upstream: waiting for SUBSCRIBE response for {}",
@@ -322,47 +371,7 @@ pub async fn ensure_track(
         let _ = endpoint_connection.closed().await;
     });
 
-    let uni_connection = connection.clone();
-    let uni_aliases = aliases.clone();
-    let uni_state = state.clone();
-    tokio::spawn(async move {
-        loop {
-            let stream = match uni_connection.accept_uni().await {
-                Ok(stream) => stream,
-                Err(_) => break,
-            };
-            let aliases = uni_aliases.clone();
-            let state = uni_state.clone();
-            let connection = uni_connection.clone();
-            tokio::spawn(async move {
-                if let Err(error) = forward_data_stream(stream, aliases, state, connection).await {
-                    log::warn!("upstream data stream ended: {error}");
-                }
-            });
-        }
-    });
-
-    let datagram_connection = connection.clone();
-    let datagram_aliases = aliases.clone();
-    let datagram_state = state.clone();
-    tokio::spawn(async move {
-        loop {
-            let data = match datagram_connection.read_datagram().await {
-                Ok(data) => data,
-                Err(_) => break,
-            };
-            if let Err(error) = forward_datagram(
-                &data,
-                &datagram_aliases,
-                &datagram_state,
-                &datagram_connection,
-            )
-            .await
-            {
-                log::warn!("upstream datagram: {error}");
-            }
-        }
-    });
+    spawn_object_readers(state.clone(), connection.clone(), aliases.clone());
 
     let request_state = state.clone();
     let request_track = track.clone();
@@ -668,4 +677,394 @@ pub fn forward_namespace(
         let _ = request_send.finish();
         connection.close(0u32.into(), b"namespace done");
     });
+}
+
+/// Mirrors a downstream SUBSCRIBE_TRACKS request to the upstream relay.
+///
+/// Upstream PUBLISH messages are registered as local publishers and are then
+/// pushed to matching downstream discovery subscribers.
+pub fn forward_subscribe_tracks(
+    state: Shared,
+    config: Arc<UpstreamConfig>,
+    prefix: Vec<Vec<u8>>,
+    downstream_control: Arc<Mutex<noq::SendStream>>,
+) {
+    tokio::spawn(async move {
+        let (endpoint, connection) = match connect_upstream(&config).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                log::warn!("upstream tracks connect failed: {error}");
+                return;
+            }
+        };
+        let _endpoint = endpoint;
+        let control_send = match setup_upstream(&connection, &config).await {
+            Ok(control_send) => control_send,
+            Err(error) => {
+                log::warn!("upstream tracks setup failed: {error}");
+                connection.close(0u32.into(), b"tracks failed");
+                return;
+            }
+        };
+        let session_id = state.read().await.next_session();
+        let aliases: Arc<Mutex<HashMap<u64, TrackName>>> = Arc::new(Mutex::new(HashMap::new()));
+        state.write().await.add_session(
+            session_id,
+            SessionHandle {
+                connection: connection.clone(),
+                aliases: aliases.clone(),
+                control_send,
+                next_request: Arc::new(AtomicU64::new(1)),
+                token_cache: Arc::new(Mutex::new(moqumoqu::auth::TokenCache::new(0))),
+                seen_requests: Arc::new(Mutex::new(HashSet::new())),
+            },
+        );
+
+        let fields: Vec<&[u8]> = prefix.iter().map(|field| field.as_slice()).collect();
+        let (mut request_send, request_recv) = match connection.open_bi().await {
+            Ok(streams) => streams,
+            Err(error) => {
+                log::warn!("upstream tracks request failed: {error}");
+                cleanup_tracks_session(&state, session_id, &connection).await;
+                return;
+            }
+        };
+        if let Err(error) = request_send
+            .write_all(&control::encode_subscribe_tracks(0, &fields))
+            .await
+        {
+            log::warn!("upstream tracks write failed: {error}");
+            cleanup_tracks_session(&state, session_id, &connection).await;
+            return;
+        }
+        let mut request_reader = MessageReader::new(request_recv);
+        match request_reader.next().await {
+            Ok((control::REQUEST_OK, _)) => {}
+            Ok((kind, payload)) => {
+                log::info!(
+                    "upstream tracks rejected {kind:#x}: {:?}",
+                    control::parse_request_error(&payload).ok()
+                );
+                cleanup_tracks_session(&state, session_id, &connection).await;
+                return;
+            }
+            Err(error) => {
+                log::warn!("upstream tracks response failed: {error}");
+                cleanup_tracks_session(&state, session_id, &connection).await;
+                return;
+            }
+        }
+        // Keep the SUBSCRIBE_TRACKS request stream open for the lifetime of
+        // this upstream discovery session. PUBLISH_SKIPPED responses are
+        // forwarded to the downstream request stream.
+        let _request_send = request_send;
+        tokio::spawn(async move {
+            loop {
+                match request_reader.next().await {
+                    Ok((control::PUBLISH_SKIPPED, payload)) => {
+                        let message = control::encode_message(control::PUBLISH_SKIPPED, &payload);
+                        if downstream_control
+                            .lock()
+                            .await
+                            .write_all(&message)
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok((kind, _)) => {
+                        log::debug!("upstream tracks: request message {kind:#x}");
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        spawn_object_readers(state.clone(), connection.clone(), aliases.clone());
+
+        loop {
+            let (mut send, recv) = match connection.accept_bi().await {
+                Ok(streams) => streams,
+                Err(_) => break,
+            };
+            let publish_state = state.clone();
+            let publish_aliases = aliases.clone();
+            let publish_connection = connection.clone();
+            tokio::spawn(async move {
+                let mut reader = MessageReader::new(recv);
+                let (kind, payload) = match reader.next().await {
+                    Ok(message) => message,
+                    Err(_) => return,
+                };
+                if kind != control::PUBLISH {
+                    if control::is_request(kind) {
+                        let _ = send
+                            .write_all(&control::encode_request_error(
+                                control::request_error_code::NOT_SUPPORTED,
+                                0,
+                                b"not supported",
+                            ))
+                            .await;
+                    } else {
+                        publish_connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+                    }
+                    return;
+                }
+                let Ok(publish) = control::parse_publish(&payload) else {
+                    publish_connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+                    return;
+                };
+                let track = TrackName::new(publish.namespace.clone(), publish.track.clone());
+                if publish_aliases
+                    .lock()
+                    .await
+                    .insert(publish.track_alias, track.clone())
+                    .is_some()
+                {
+                    log::error!("upstream tracks: duplicate alias {}", publish.track_alias);
+                    publish_connection.close(5u32.into(), b"DUPLICATE_TRACK_ALIAS");
+                    return;
+                }
+                let first_publisher = {
+                    let mut state = publish_state.write().await;
+                    state.set_track_properties(&track, publish.properties.clone());
+                    state.set_timeouts(
+                        &track,
+                        timeout_parameter(&publish.properties, params::OBJECT_DELIVERY_TIMEOUT),
+                        timeout_parameter(&publish.properties, params::SUBGROUP_DELIVERY_TIMEOUT),
+                    );
+                    let first = state.add_publisher(
+                        track.clone(),
+                        Publisher {
+                            session_id,
+                            request_id: publish.request_id,
+                        },
+                    );
+                    state.add_upstream_track(track.clone(), session_id);
+                    first
+                };
+                if send.write_all(&control::encode_request_ok()).await.is_err() {
+                    return;
+                }
+                log::info!(
+                    "upstream tracks: PUBLISH {} alias {}",
+                    track.label(),
+                    publish.track_alias
+                );
+                if first_publisher {
+                    announce_track(&publish_state, &track, session_id).await;
+                }
+
+                loop {
+                    match reader.next().await {
+                        Ok((control::PUBLISH_STATE_NOTIFY, payload)) => {
+                            crate::session::forward_publish_state(&publish_state, &track, &payload)
+                                .await;
+                        }
+                        Ok((control::PUBLISH_DONE, payload)) => {
+                            let done = control::parse_publish_done(&payload).ok();
+                            let status = done
+                                .as_ref()
+                                .map(|done| done.status_code)
+                                .unwrap_or(control::publish_done_status::TRACK_ENDED);
+                            let reason = done
+                                .as_ref()
+                                .map(|done| done.reason.as_bytes().to_vec())
+                                .unwrap_or_default();
+                            finish_track(
+                                &publish_state,
+                                &track,
+                                session_id,
+                                publish.request_id,
+                                status,
+                                &reason,
+                            )
+                            .await;
+                            break;
+                        }
+                        Ok((kind, _)) => {
+                            log::warn!("upstream tracks: unexpected PUBLISH message {kind:#x}");
+                        }
+                        Err(_) => {
+                            finish_track(
+                                &publish_state,
+                                &track,
+                                session_id,
+                                publish.request_id,
+                                control::publish_done_status::TRACK_ENDED,
+                                b"upstream disconnected",
+                            )
+                            .await;
+                            break;
+                        }
+                    }
+                }
+                if !publish_state.read().await.has_publisher(&track) {
+                    publish_state
+                        .write()
+                        .await
+                        .remove_upstream_track(&track, session_id);
+                }
+            });
+        }
+
+        cleanup_tracks_session(&state, session_id, &connection).await;
+    });
+}
+
+async fn cleanup_tracks_session(
+    state: &Shared,
+    session_id: SessionId,
+    connection: &noq::Connection,
+) {
+    let removed = state.write().await.remove_session(session_id);
+    for (_track, subscriptions) in removed.tracks {
+        send_publish_done_to(
+            subscriptions,
+            control::publish_done_status::TRACK_ENDED,
+            b"upstream tracks disconnected",
+        )
+        .await;
+    }
+    connection.close(0u32.into(), b"upstream tracks done");
+}
+
+/// Fetches the fill range from the upstream relay and inserts the objects into
+/// the local cache. The downstream fill stream then reads exactly the same
+/// cache as a local subscription.
+pub async fn fill_cache(
+    state: Shared,
+    config: Arc<UpstreamConfig>,
+    track: &TrackName,
+    fill_parameters: &[params::Entry],
+    location: Option<control::LocationFilter>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let (endpoint, connection) = match connect_upstream(&config).await {
+        Ok(pair) => pair,
+        Err(error) => {
+            log::warn!("upstream fill connect failed: {error}");
+            return Ok(());
+        }
+    };
+    let _endpoint = endpoint;
+    if let Err(error) = setup_upstream(&connection, &config).await {
+        log::warn!("upstream fill setup failed: {error}");
+        connection.close(0u32.into(), b"fill failed");
+        return Ok(());
+    }
+
+    let mut fetch_parameters: Vec<params::Entry> = fill_parameters
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.kind,
+                params::LOCATION_FILTER
+                    | params::SUBGROUP_FILTER
+                    | params::OBJECT_ID_FILTER
+                    | params::PRIORITY_FILTER
+                    | params::OBJECT_PROPERTY_FILTER
+            )
+        })
+        .cloned()
+        .collect();
+    if !fetch_parameters
+        .iter()
+        .any(|entry| entry.kind == params::LOCATION_FILTER)
+        && let Some(location) = location
+    {
+        fetch_parameters.push(control::location_filter_entry(location)?);
+    }
+
+    let fields: Vec<&[u8]> = track
+        .namespace
+        .iter()
+        .map(|field| field.as_slice())
+        .collect();
+    let fetch_message =
+        control::encode_fetch_with_parameters(0, &fields, &track.track, &fetch_parameters)?;
+    let (mut request_send, request_recv) = connection.open_bi().await?;
+    request_send.write_all(&fetch_message).await?;
+    let mut request_reader = MessageReader::new(request_recv);
+    let (kind, payload) = request_reader.next().await?;
+    if kind != control::FETCH_OK {
+        log::info!(
+            "upstream fill {} rejected: {:?}",
+            track.label(),
+            control::parse_request_error(&payload).ok()
+        );
+        let _ = request_send.finish();
+        connection.close(0u32.into(), b"fill rejected");
+        return Ok(());
+    }
+
+    let mut upstream_stream = connection.accept_uni().await?;
+    let mut buffer = Vec::new();
+    loop {
+        let mut chunk = [0u8; 4096];
+        match upstream_stream.read(&mut chunk).await? {
+            Some(n) if n > 0 => {
+                buffer.extend_from_slice(&chunk[..n]);
+                if buffer.len() > 8 * 1024 * 1024 {
+                    log::warn!("upstream fill stream exceeds 8 MiB");
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    if buffer.is_empty() {
+        let _ = request_send.finish();
+        connection.close(0u32.into(), b"fill done");
+        return Ok(());
+    }
+    let (_header, header_len) = fetch::parse_fetch_header(&buffer)?;
+    let mut offset = header_len;
+    let mut previous: Option<fetch::FetchContext> = None;
+    let mut objects = Vec::new();
+    while offset < buffer.len() {
+        let (object, context, used) =
+            fetch::parse_fetch_object(&buffer[offset..], previous.as_ref())?;
+        offset += used;
+        previous = Some(context);
+        let fetch::FetchObject::Object {
+            group_id,
+            subgroup_id,
+            object_id,
+            publisher_priority,
+            properties,
+            payload,
+            datagram,
+        } = object
+        else {
+            continue;
+        };
+        objects.push(CachedObject {
+            group: group_id,
+            object: object_id,
+            subgroup_id,
+            priority: publisher_priority,
+            properties: Bytes::copy_from_slice(properties),
+            payload: Bytes::copy_from_slice(payload),
+            datagram,
+            received_at: Instant::now(),
+        });
+    }
+    let object_count = objects.len();
+    if !objects.is_empty() {
+        let mut state = state.write().await;
+        for object in objects {
+            if state.mark_object(track, object.group, object.object) {
+                state.cache_object(track, object);
+            }
+        }
+    }
+    log::info!(
+        "upstream fill {}: fetched {} cached objects",
+        track.label(),
+        object_count
+    );
+    let _ = request_send.finish();
+    connection.close(0u32.into(), b"fill done");
+    Ok(())
 }

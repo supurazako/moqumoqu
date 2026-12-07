@@ -140,7 +140,9 @@ pub enum FetchObject<'a> {
         subgroup_id: Option<u64>,
         object_id: u64,
         publisher_priority: u8,
+        properties: &'a [u8],
         payload: &'a [u8],
+        datagram: bool,
     },
     EndOfRange {
         kind: u64,
@@ -283,7 +285,7 @@ pub fn parse_fetch_object_with_order<'a>(
             .ok_or(DecodeError::Invalid)?
     };
 
-    if has_properties {
+    let properties = if has_properties {
         let (len, n) = varint::get(&input[offset..])?;
         offset += n;
         let len = len as usize;
@@ -293,8 +295,12 @@ pub fn parse_fetch_object_with_order<'a>(
         if input.len() < offset + len {
             return Err(DecodeError::NeedMore);
         }
+        let properties = &input[offset..offset + len];
         offset += len;
-    }
+        properties
+    } else {
+        &[]
+    };
 
     let (payload_len, n) = varint::get(&input[offset..])?;
     offset += n;
@@ -317,7 +323,9 @@ pub fn parse_fetch_object_with_order<'a>(
             subgroup_id,
             object_id,
             publisher_priority,
+            properties,
             payload,
+            datagram: is_datagram,
         },
         context,
         offset,
@@ -386,12 +394,16 @@ mod tests {
                 subgroup_id,
                 object_id,
                 publisher_priority,
+                properties,
                 payload,
+                datagram,
             } => {
                 assert_eq!(group_id, 10);
                 assert_eq!(subgroup_id, Some(0));
                 assert_eq!(object_id, 0);
                 assert_eq!(publisher_priority, 128);
+                assert!(properties.is_empty());
+                assert!(!datagram);
                 assert_eq!(payload, b"abc");
             }
             _ => panic!("expected object"),
@@ -578,5 +590,37 @@ mod tests {
             datagram: true,
         };
         assert!(encode_fetch_object(input, Some(&context), false).is_err());
+    }
+    #[test]
+    fn fetch_object_exposes_properties_and_datagram_flag() {
+        let properties = crate::params::encode_properties(&[crate::params::Entry {
+            kind: 0x10,
+            value: crate::params::Value::VarInt(42),
+        }])
+        .unwrap();
+        let input = FetchObjectInput {
+            group_id: 3,
+            object_id: 0,
+            subgroup_id: None,
+            publisher_priority: 200,
+            properties: &properties,
+            payload: b"payload",
+            datagram: true,
+        };
+        let (bytes, _) = encode_fetch_object(input, None, false).unwrap();
+        let (object, _, _) = parse_fetch_object(&bytes, None).unwrap();
+        match object {
+            FetchObject::Object {
+                properties: parsed,
+                payload,
+                datagram,
+                ..
+            } => {
+                assert_eq!(parsed, properties);
+                assert_eq!(payload, b"payload");
+                assert!(datagram);
+            }
+            _ => panic!("expected object"),
+        }
     }
 }
