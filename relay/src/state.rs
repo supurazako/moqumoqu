@@ -183,7 +183,7 @@ pub struct RelayState {
     pub pending_subscriptions: HashMap<(SessionId, u64), (TrackName, Subscription)>,
     /// Tracks currently subscribed to through an upstream relay.
     pub upstream_tracks: HashMap<TrackName, SessionId>,
-    pub upstream: Option<Arc<UpstreamConfig>>,
+    pub upstreams: Vec<Arc<UpstreamConfig>>,
     pub upstream_namespaces: HashMap<(SessionId, u64), UpstreamNamespace>,
     pub upstream_publishes: HashMap<(SessionId, u64), UpstreamPublish>,
     cache_config: CacheConfig,
@@ -201,7 +201,7 @@ impl RelayState {
             track_subscriptions: HashMap::new(),
             pending_subscriptions: HashMap::new(),
             upstream_tracks: HashMap::new(),
-            upstream: None,
+            upstreams: Vec::new(),
             upstream_namespaces: HashMap::new(),
             upstream_publishes: HashMap::new(),
             cache_config: CacheConfig::default(),
@@ -212,16 +212,16 @@ impl RelayState {
         self.next_session.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub fn set_upstream(&mut self, upstream: Option<Arc<UpstreamConfig>>) {
-        self.upstream = upstream;
+    pub fn set_upstreams(&mut self, upstreams: Vec<Arc<UpstreamConfig>>) {
+        self.upstreams = upstreams;
     }
 
     pub fn set_cache_config(&mut self, cache_config: CacheConfig) {
         self.cache_config = cache_config;
     }
 
-    pub fn upstream(&self) -> Option<Arc<UpstreamConfig>> {
-        self.upstream.clone()
+    pub fn upstreams(&self) -> Vec<Arc<UpstreamConfig>> {
+        self.upstreams.clone()
     }
 
     pub fn has_upstream_track(&self, track: &TrackName) -> bool {

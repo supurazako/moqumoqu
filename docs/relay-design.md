@@ -358,6 +358,16 @@ On SIGTERM or Ctrl-C:
   default.
 - Full scope and result: [relay-m10.md](relay-m10.md).
 
+### M11: multiple upstream failover (implemented)
+
+- Make `--upstream` repeatable.
+- Try upstreams in order for pull SUBSCRIBE, FETCH, TRACK_STATUS and fill.
+- Push uses the first upstream that accepts a namespace.
+- Discovery stays on the first configured upstream.
+- Result: an empty primary and a publisher on the secondary delivered 58
+  frames through the downstream relay.
+- Full scope and result: [relay-m11.md](relay-m11.md).
+
 ## Test plan
 
 - Unit tests for cache selection, alias allocation, request parity and filter

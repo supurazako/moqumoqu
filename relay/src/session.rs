@@ -353,15 +353,14 @@ async fn handle_request(
                 .write()
                 .await
                 .add_namespace(namespace.clone(), session_id, request.request_id);
-            let upstream_config = {
+            let upstreams = {
                 let state = state.read().await;
-                state.upstream()
+                state.upstreams()
             };
-            if let Some(config) = upstream_config
-                && config.publish
+            if upstreams.iter().any(|config| config.publish)
                 && let Err(error) = upstream::publish_namespace(
                     state.clone(),
-                    config,
+                    upstreams,
                     namespace.clone(),
                     session_id,
                     request.request_id,
@@ -445,15 +444,13 @@ async fn handle_request(
                 .write()
                 .await
                 .set_track_properties(&track, request.properties.clone());
-            let upstream_config = {
+            let upstreams = {
                 let state = state.read().await;
-                state.upstream()
+                state.upstreams()
             };
-            if let Some(config) = upstream_config
-                && config.publish
+            if upstreams.iter().any(|config| config.publish)
                 && let Err(error) = upstream::publish_track(
                     state.clone(),
-                    config,
                     track.clone(),
                     session_id,
                     publish_request_id,
@@ -677,18 +674,16 @@ async fn handle_request(
                     }
                 }
             }
-            let upstream_config = {
+            let upstreams = {
                 let state = state.read().await;
-                state.upstream()
+                state.upstreams()
             };
-            if largest.is_err()
-                && let Some(config) = upstream_config
-            {
+            if largest.is_err() && !upstreams.is_empty() {
                 match tokio::time::timeout(
                     Duration::from_secs(5),
                     upstream::ensure_track(
                         state.clone(),
-                        config,
+                        upstreams,
                         track.clone(),
                         &request.parameters,
                     ),
@@ -780,14 +775,14 @@ async fn handle_request(
             let track_timeout = state.read().await.track_object_timeout(&track);
             let effective_object_timeout = min_timeout(object_timeout, track_timeout);
             if used_upstream && let Some(fill) = &fill_parameters {
-                let upstream_config = {
+                let upstreams = {
                     let state = state.read().await;
-                    state.upstream()
+                    state.upstreams()
                 };
-                if let Some(config) = upstream_config
+                if !upstreams.is_empty()
                     && let Err(error) = upstream::fill_cache(
                         state.clone(),
-                        config,
+                        upstreams,
                         &track,
                         fill,
                         subscription_location,
@@ -866,12 +861,12 @@ async fn handle_request(
                     .await?;
                 }
                 None => {
-                    let upstream_config = {
+                    let upstreams = {
                         let state = state.read().await;
-                        state.upstream()
+                        state.upstreams()
                     };
-                    if let Some(config) = upstream_config {
-                        return upstream::track_status(config, &track, &mut send).await;
+                    if !upstreams.is_empty() {
+                        return upstream::track_status(upstreams, &track, &mut send).await;
                     }
                     send.write_all(&control::encode_request_error(
                         control::request_error_code::DOES_NOT_EXIST,
@@ -906,13 +901,13 @@ async fn handle_request(
             }
             let result = state.read().await.fetch(&track, filter.as_ref());
             let Some(result) = result else {
-                let upstream_config = {
+                let upstreams = {
                     let state = state.read().await;
-                    state.upstream()
+                    state.upstreams()
                 };
-                if let Some(config) = upstream_config {
+                if !upstreams.is_empty() {
                     return upstream::fetch_track(
-                        config,
+                        upstreams,
                         &track,
                         &request.parameters,
                         &mut send,
@@ -1101,12 +1096,12 @@ async fn handle_subscribe_namespace(
             control: control.clone(),
         });
 
-    let upstream_config = {
+    let upstreams = {
         let state = state.read().await;
-        state.upstream()
+        state.upstreams()
     };
-    if let Some(config) = upstream_config {
-        upstream::forward_namespace(config, prefix.clone(), control.clone());
+    if !upstreams.is_empty() {
+        upstream::forward_namespace(upstreams, prefix.clone(), control.clone());
     }
 
     let task_state = state.clone();
@@ -1469,12 +1464,12 @@ async fn handle_subscribe_tracks(
             connection: connection.clone(),
         });
 
-    let upstream_config = {
+    let upstreams = {
         let state = state.read().await;
-        state.upstream()
+        state.upstreams()
     };
-    if let Some(config) = upstream_config {
-        upstream::forward_subscribe_tracks(state.clone(), config, prefix, control.clone());
+    if !upstreams.is_empty() {
+        upstream::forward_subscribe_tracks(state.clone(), upstreams, prefix, control.clone());
     }
 
     let task_state = state.clone();

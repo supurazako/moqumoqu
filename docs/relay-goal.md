@@ -146,3 +146,5 @@ relay must not be described as "MOQT conformant" at this point.
   implemented. See [relay-m9.md](relay-m9.md).
 - M10: live video batching with `--frames-per-group` is implemented. See
   [relay-m10.md](relay-m10.md).
+- M11: ordered multiple-upstream failover is implemented. See
+  [relay-m11.md](relay-m11.md).

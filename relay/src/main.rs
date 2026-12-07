@@ -37,7 +37,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut bind = "0.0.0.0:14434".to_string();
     let mut cert_file = None;
     let mut key_file = None;
-    let mut upstream_addr = None;
+    let mut upstream_addrs = Vec::new();
     let mut upstream_cert_file = None;
     let mut upstream_authority = "localhost".to_string();
     let mut publish_upstream = false;
@@ -51,7 +51,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             "--cert-file" => cert_file = Some(args.next().ok_or("--cert-file needs a value")?),
             "--key-file" => key_file = Some(args.next().ok_or("--key-file needs a value")?),
             "--upstream" => {
-                upstream_addr = Some(
+                upstream_addrs.push(
                     args.next()
                         .ok_or("--upstream needs a value")?
                         .parse()
@@ -95,7 +95,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     let cert_file = cert_file.ok_or("--cert-file is required")?;
     let key_file = key_file.ok_or("--key-file is required")?;
-    if publish_upstream && upstream_addr.is_none() {
+    if publish_upstream && upstream_addrs.is_empty() {
         return Err("--publish-upstream requires --upstream".into());
     }
     if cache_objects == 0 || cache_bytes == 0 {
@@ -106,19 +106,23 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         max_bytes: cache_bytes,
         ttl: (cache_ttl_ms > 0).then(|| std::time::Duration::from_millis(cache_ttl_ms)),
     };
-    let upstream = match upstream_addr {
-        Some(addr) => {
-            let cert_file =
-                upstream_cert_file.ok_or("--upstream-cert-file is required with --upstream")?;
-            let cert = std::fs::read(cert_file)?;
-            Some(Arc::new(config::UpstreamConfig {
-                addr,
-                cert: CertificateDer::from(cert),
-                authority: upstream_authority,
-                publish: publish_upstream,
-            }))
-        }
-        None => None,
+    let upstreams = if upstream_addrs.is_empty() {
+        Vec::new()
+    } else {
+        let cert_file =
+            upstream_cert_file.ok_or("--upstream-cert-file is required with --upstream")?;
+        let cert = CertificateDer::from(std::fs::read(cert_file)?);
+        upstream_addrs
+            .into_iter()
+            .map(|addr| {
+                Arc::new(config::UpstreamConfig {
+                    addr,
+                    cert: cert.clone(),
+                    authority: upstream_authority.clone(),
+                    publish: publish_upstream,
+                })
+            })
+            .collect()
     };
 
     let certs: Vec<CertificateDer<'static>> =
@@ -142,7 +146,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let state = Arc::new(tokio::sync::RwLock::new(state::RelayState::new()));
     {
         let mut state = state.write().await;
-        state.set_upstream(upstream);
+        state.set_upstreams(upstreams);
         state.set_cache_config(cache_config);
     }
     let prune_state = state.clone();
@@ -199,8 +203,8 @@ async fn shutdown_signal() {
 fn print_usage() {
     eprintln!(
         "usage: relay --cert-file <pem> --key-file <pem> [--bind <addr:port>] \
-         [--upstream <addr:port> --upstream-cert-file <der> \
-         [--upstream-authority <name>] [--publish-upstream]] \
+         [--upstream <addr:port>]... --upstream-cert-file <der> \
+         [--upstream-authority <name>] [--publish-upstream] \
          [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>]"
     );
 }

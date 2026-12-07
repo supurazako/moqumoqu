@@ -33,10 +33,11 @@ RUST_LOG=info cargo run -p relay -- \
   --publish-upstream
 ```
 
-`--publish-upstream` enables the M6 push direction. Cache limits can be
-adjusted with `--cache-objects`, `--cache-bytes` and `--cache-ttl-ms`
-(`0` disables expiry). The certificate must contain the name the client
-validates. The host tools
+`--publish-upstream` enables the M6 push direction. Repeat `--upstream` to
+configure ordered failover; all upstreams share the certificate and authority.
+Cache limits can be adjusted with `--cache-objects`, `--cache-bytes` and
+`--cache-ttl-ms` (`0` disables expiry). The certificate must contain the name
+the client validates. The host tools
 connect with TLS name `localhost`, and the demo certificate includes
 `DNS:localhost`.
 
@@ -74,7 +75,8 @@ connect with TLS name `localhost`, and the demo certificate includes
 - SUBSCRIBE_TRACKS with pushed PUBLISH, PUBLISH_SKIPPED and future track
   announcements, mirrored upstream when federation is configured.
 - Upstream federation for SUBSCRIBE, FETCH and TRACK_STATUS on tracks that are
-  not local, plus upstream namespace and track discovery.
+  not local, plus upstream namespace and track discovery. `--upstream` can be
+  repeated for ordered failover; discovery stays on the first upstream.
 - Publish federation: local PUBLISH_NAMESPACE and PUBLISH can be forwarded to
   an upstream relay with `--publish-upstream`, including subgroup/datagram
   forwarding, PUBLISH_DONE and PUBLISH_STATE_NOTIFY.
@@ -101,8 +103,9 @@ connect with TLS name `localhost`, and the demo certificate includes
 
 - WebTransport, 0-RTT and request migration need transport support beyond the
   demo's native QUIC path.
-- M6 uses one upstream connection per local namespace; a mesh or multiple
-  upstream relays is not implemented.
+- M11 tries upstreams in order for per-track requests; discovery stays on the
+  first upstream, and an established upstream connection is not reconnected
+  automatically. A full relay mesh is not implemented.
 
 ## ESP32 compatibility
 

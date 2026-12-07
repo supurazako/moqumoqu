@@ -283,18 +283,37 @@ fn spawn_object_readers(
     });
 }
 
-/// Subscribes to `track` on the configured upstream relay and starts forwarding
-/// its objects to local subscriptions.
+/// Subscribes to `track` on the configured upstream relays, trying each in
+/// order until one accepts it.
 pub async fn ensure_track(
     state: Shared,
-    config: Arc<UpstreamConfig>,
+    configs: Vec<Arc<UpstreamConfig>>,
     track: TrackName,
     parameters: &[params::Entry],
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     if state.read().await.has_upstream_track(&track) {
         return Ok(());
     }
+    let mut last_error: Option<Box<dyn Error + Send + Sync>> = None;
+    for config in configs {
+        let addr = config.addr;
+        match ensure_track_on(state.clone(), config, track.clone(), parameters).await {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                log::info!("upstream {addr} rejected {}: {error}", track.label());
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "no upstream configured".into()))
+}
 
+async fn ensure_track_on(
+    state: Shared,
+    config: Arc<UpstreamConfig>,
+    track: TrackName,
+    parameters: &[params::Entry],
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let (endpoint, connection) = connect_upstream(&config).await?;
     let control_send = setup_upstream(&connection, &config).await?;
 
@@ -441,94 +460,74 @@ async fn write_fetch_error(send: &mut noq::SendStream, code: u64, reason: &[u8])
 
 /// Forwards a FETCH for a track that is not in the local cache to the upstream
 /// relay, then copies the upstream fetch stream to the downstream subscriber.
+enum FetchResponse {
+    Forwarded,
+    Rejected(u64, Vec<u8>),
+}
+
 pub async fn fetch_track(
-    config: Arc<UpstreamConfig>,
+    configs: Vec<Arc<UpstreamConfig>>,
     track: &TrackName,
     parameters: &[params::Entry],
     send: &mut noq::SendStream,
     downstream: &noq::Connection,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let (endpoint, connection) = match connect_upstream(&config).await {
-        Ok(pair) => pair,
-        Err(error) => {
-            log::warn!("upstream FETCH connect failed: {error}");
-            write_fetch_error(
-                send,
-                control::request_error_code::DOES_NOT_EXIST,
-                b"upstream unavailable",
-            )
-            .await;
-            return Ok(());
+    let mut last_rejection = None;
+    for config in configs {
+        match fetch_track_on(config, track, parameters, send, downstream).await {
+            Ok(FetchResponse::Forwarded) => return Ok(()),
+            Ok(FetchResponse::Rejected(kind, payload)) => {
+                last_rejection = Some((kind, payload));
+            }
+            Err(error) => {
+                log::warn!("upstream FETCH failed: {error}");
+            }
         }
-    };
-    let _endpoint = endpoint;
-    if let Err(error) = setup_upstream(&connection, &config).await {
-        log::warn!("upstream FETCH setup failed: {error}");
+    }
+    if let Some((kind, payload)) = last_rejection {
+        send.write_all(&control::encode_message(kind, &payload))
+            .await?;
+    } else {
         write_fetch_error(
             send,
             control::request_error_code::DOES_NOT_EXIST,
             b"upstream unavailable",
         )
         .await;
-        connection.close(0u32.into(), b"fetch failed");
-        return Ok(());
     }
+    Ok(())
+}
+
+async fn fetch_track_on(
+    config: Arc<UpstreamConfig>,
+    track: &TrackName,
+    parameters: &[params::Entry],
+    send: &mut noq::SendStream,
+    downstream: &noq::Connection,
+) -> Result<FetchResponse, Box<dyn Error + Send + Sync>> {
+    let (endpoint, connection) = connect_upstream(&config).await?;
+    let _endpoint = endpoint;
+    setup_upstream(&connection, &config).await?;
 
     let fields: Vec<&[u8]> = track
         .namespace
         .iter()
         .map(|field| field.as_slice())
         .collect();
-    let fetch = match control::encode_fetch_with_parameters(0, &fields, &track.track, parameters) {
-        Ok(fetch) => fetch,
-        Err(_) => {
-            write_fetch_error(
-                send,
-                control::request_error_code::INVALID_FILTER,
-                b"invalid fetch parameters",
-            )
-            .await;
-            connection.close(0u32.into(), b"fetch failed");
-            return Ok(());
-        }
-    };
-    let (mut request_send, request_recv) = match connection.open_bi().await {
-        Ok(streams) => streams,
-        Err(error) => {
-            log::warn!("upstream FETCH request failed: {error}");
-            write_fetch_error(
-                send,
-                control::request_error_code::DOES_NOT_EXIST,
-                b"upstream unavailable",
-            )
-            .await;
-            connection.close(0u32.into(), b"fetch failed");
-            return Ok(());
-        }
-    };
+    let fetch = control::encode_fetch_with_parameters(0, &fields, &track.track, parameters)?;
+    let (mut request_send, request_recv) = connection.open_bi().await?;
     request_send.write_all(&fetch).await?;
     let mut request_reader = MessageReader::new(request_recv);
     let (kind, payload) = request_reader.next().await?;
 
     if kind == control::REQUEST_ERROR {
-        let error = control::parse_request_error(&payload).ok();
-        let (code, reason) = error
-            .map(|error| (error.code, error.reason.into_bytes()))
-            .unwrap_or((control::request_error_code::DOES_NOT_EXIST, Vec::new()));
-        write_fetch_error(send, code, &reason).await;
         let _ = request_send.finish();
         connection.close(0u32.into(), b"fetch rejected");
-        return Ok(());
+        return Ok(FetchResponse::Rejected(kind, payload));
     }
     if kind != control::FETCH_OK {
-        write_fetch_error(
-            send,
-            control::request_error_code::DOES_NOT_EXIST,
-            b"invalid upstream response",
-        )
-        .await;
         connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
-        return Ok(());
+        return Err(format!("unexpected FETCH response {kind:#x}").into());
     }
 
     let ok = control::parse_fetch_ok(&payload)?;
@@ -553,42 +552,54 @@ pub async fn fetch_track(
     downstream_stream.finish()?;
     let _ = request_send.finish();
     connection.close(0u32.into(), b"fetch done");
-    Ok(())
+    Ok(FetchResponse::Forwarded)
 }
 
 /// Forwards TRACK_STATUS for a track that is unknown locally to the upstream
 /// relay.
 pub async fn track_status(
-    config: Arc<UpstreamConfig>,
+    configs: Vec<Arc<UpstreamConfig>>,
     track: &TrackName,
     send: &mut noq::SendStream,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let (endpoint, connection) = match connect_upstream(&config).await {
-        Ok(pair) => pair,
-        Err(error) => {
-            log::warn!("upstream TRACK_STATUS connect failed: {error}");
-            send.write_all(&control::encode_request_error(
-                control::request_error_code::DOES_NOT_EXIST,
-                0,
-                b"upstream unavailable",
-            ))
-            .await?;
-            return Ok(());
+    let mut last_error = None;
+    for config in configs {
+        match track_status_on(config, track).await {
+            Ok((kind, payload)) => {
+                if kind == control::REQUEST_ERROR {
+                    last_error = Some((kind, payload));
+                    continue;
+                }
+                send.write_all(&control::encode_message(kind, &payload))
+                    .await?;
+                return Ok(());
+            }
+            Err(error) => {
+                log::warn!("upstream TRACK_STATUS failed: {error}");
+            }
         }
-    };
-    let _endpoint = endpoint;
-    if let Err(error) = setup_upstream(&connection, &config).await {
-        log::warn!("upstream TRACK_STATUS setup failed: {error}");
+    }
+    if let Some((kind, payload)) = last_error {
+        send.write_all(&control::encode_message(kind, &payload))
+            .await?;
+    } else {
         send.write_all(&control::encode_request_error(
             control::request_error_code::DOES_NOT_EXIST,
             0,
             b"upstream unavailable",
         ))
         .await?;
-        connection.close(0u32.into(), b"track status failed");
-        return Ok(());
     }
+    Ok(())
+}
 
+async fn track_status_on(
+    config: Arc<UpstreamConfig>,
+    track: &TrackName,
+) -> Result<(u64, Vec<u8>), Box<dyn Error + Send + Sync>> {
+    let (endpoint, connection) = connect_upstream(&config).await?;
+    let _endpoint = endpoint;
+    setup_upstream(&connection, &config).await?;
     let fields: Vec<&[u8]> = track
         .namespace
         .iter()
@@ -599,21 +610,22 @@ pub async fn track_status(
         .write_all(&control::encode_track_status(0, &fields, &track.track))
         .await?;
     let mut request_reader = MessageReader::new(request_recv);
-    let (kind, payload) = request_reader.next().await?;
-    send.write_all(&control::encode_message(kind, &payload))
-        .await?;
+    let response = request_reader.next().await?;
     let _ = request_send.finish();
     connection.close(0u32.into(), b"track status done");
-    Ok(())
+    Ok(response)
 }
 
 /// Mirrors a downstream SUBSCRIBE_NAMESPACE to the upstream relay and forwards
 /// NAMESPACE / NAMESPACE_DONE messages to the same downstream control stream.
 pub fn forward_namespace(
-    config: Arc<UpstreamConfig>,
+    configs: Vec<Arc<UpstreamConfig>>,
     prefix: Vec<Vec<u8>>,
     control: Arc<Mutex<noq::SendStream>>,
 ) {
+    let Some(config) = configs.into_iter().next() else {
+        return;
+    };
     tokio::spawn(async move {
         let (endpoint, connection) = match connect_upstream(&config).await {
             Ok(pair) => pair,
@@ -689,10 +701,13 @@ pub fn forward_namespace(
 /// pushed to matching downstream discovery subscribers.
 pub fn forward_subscribe_tracks(
     state: Shared,
-    config: Arc<UpstreamConfig>,
+    configs: Vec<Arc<UpstreamConfig>>,
     prefix: Vec<Vec<u8>>,
     downstream_control: Arc<Mutex<noq::SendStream>>,
 ) {
+    let Some(config) = configs.into_iter().next() else {
+        return;
+    };
     tokio::spawn(async move {
         let (endpoint, connection) = match connect_upstream(&config).await {
             Ok(pair) => pair,
@@ -940,24 +955,31 @@ async fn cleanup_tracks_session(
 /// cache as a local subscription.
 pub async fn fill_cache(
     state: Shared,
-    config: Arc<UpstreamConfig>,
+    configs: Vec<Arc<UpstreamConfig>>,
     track: &TrackName,
     fill_parameters: &[params::Entry],
     location: Option<control::LocationFilter>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let (endpoint, connection) = match connect_upstream(&config).await {
-        Ok(pair) => pair,
-        Err(error) => {
-            log::warn!("upstream fill connect failed: {error}");
-            return Ok(());
+    for config in configs {
+        match fill_cache_on(state.clone(), config, track, fill_parameters, location).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => log::warn!("upstream fill failed: {error}"),
         }
-    };
-    let _endpoint = endpoint;
-    if let Err(error) = setup_upstream(&connection, &config).await {
-        log::warn!("upstream fill setup failed: {error}");
-        connection.close(0u32.into(), b"fill failed");
-        return Ok(());
     }
+    Ok(())
+}
+
+async fn fill_cache_on(
+    state: Shared,
+    config: Arc<UpstreamConfig>,
+    track: &TrackName,
+    fill_parameters: &[params::Entry],
+    location: Option<control::LocationFilter>,
+) -> Result<bool, Box<dyn Error + Send + Sync>> {
+    let (endpoint, connection) = connect_upstream(&config).await?;
+    let _endpoint = endpoint;
+    setup_upstream(&connection, &config).await?;
 
     let mut fetch_parameters: Vec<params::Entry> = fill_parameters
         .iter()
@@ -1000,7 +1022,7 @@ pub async fn fill_cache(
         );
         let _ = request_send.finish();
         connection.close(0u32.into(), b"fill rejected");
-        return Ok(());
+        return Ok(false);
     }
 
     let mut upstream_stream = connection.accept_uni().await?;
@@ -1021,7 +1043,7 @@ pub async fn fill_cache(
     if buffer.is_empty() {
         let _ = request_send.finish();
         connection.close(0u32.into(), b"fill done");
-        return Ok(());
+        return Ok(true);
     }
     let (_header, header_len) = fetch::parse_fetch_header(&buffer)?;
     let mut offset = header_len;
@@ -1071,21 +1093,46 @@ pub async fn fill_cache(
     );
     let _ = request_send.finish();
     connection.close(0u32.into(), b"fill done");
-    Ok(())
+    Ok(true)
 }
 
-/// Forwards a local PUBLISH_NAMESPACE to the upstream relay and stores the
-/// client session that will carry that namespace's tracks.
+/// Forwards a local PUBLISH_NAMESPACE to the first upstream relay that
+/// accepts it.
 pub async fn publish_namespace(
+    state: Shared,
+    configs: Vec<Arc<UpstreamConfig>>,
+    namespace: Vec<Vec<u8>>,
+    local_session: SessionId,
+    local_request: u64,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let mut last_error: Option<Box<dyn Error + Send + Sync>> = None;
+    for config in configs.into_iter().filter(|config| config.publish) {
+        match publish_namespace_on(
+            state.clone(),
+            config,
+            namespace.clone(),
+            local_session,
+            local_request,
+        )
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+async fn publish_namespace_on(
     state: Shared,
     config: Arc<UpstreamConfig>,
     namespace: Vec<Vec<u8>>,
     local_session: SessionId,
     local_request: u64,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    if !config.publish {
-        return Ok(());
-    }
     let (endpoint, connection) = connect_upstream(&config).await?;
     let _control_send = setup_upstream(&connection, &config).await?;
 
@@ -1140,15 +1187,11 @@ pub async fn publish_namespace(
 /// upstream Track Alias for object forwarding.
 pub async fn publish_track(
     state: Shared,
-    config: Arc<UpstreamConfig>,
     track: TrackName,
     local_session: SessionId,
     local_request: u64,
     properties: &[params::Entry],
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    if !config.publish {
-        return Ok(());
-    }
     let namespace = {
         let state = state.read().await;
         state.upstream_namespace_for(local_session, &track.namespace)

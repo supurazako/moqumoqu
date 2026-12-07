@@ -232,6 +232,9 @@ After the fixes:
 - M10 live batching: four video frames per subgroup stream delivered 40
   frames through the relay; the host subscriber and firmware decode every
   object in a stream; default one-object streams still pass smoke;
+- M11 failover: with an empty primary upstream and a publisher on the
+  secondary, the downstream subscriber received 58 frames; TRACK_STATUS,
+  FETCH and fill also skipped the rejecting primary;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first
