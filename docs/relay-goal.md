@@ -138,3 +138,5 @@ relay must not be described as "MOQT conformant" at this point.
 - M5: full relay conformance and upstream federation.
 - M6: publish federation (local publishers to an upstream relay) is
   implemented. See [relay-m6.md](relay-m6.md).
+- M7: the local relay is the demo default; host and federation smoke tests
+  are implemented. See [relay-m7.md](relay-m7.md).

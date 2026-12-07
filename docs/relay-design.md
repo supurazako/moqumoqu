@@ -320,6 +320,16 @@ On SIGTERM or Ctrl-C:
   PUBLISH_DONE propagated upstream; pull federation and interop still pass.
 - Full scope and acceptance criteria: [relay-m6.md](relay-m6.md).
 
+### M7: local relay default and demo hardening (implemented)
+
+- Build and run the local relay from `demo.sh` by default.
+- Host smoke covers datagram/subgroup, TRACK_STATUS, FETCH, discovery and fill.
+- Federation smoke covers push and pull directions.
+- Keep `RELAY_BIN` as an external MOQtail override.
+- Result: both smoke commands pass; 49 frames per delivery mode and 49 frames
+  in each federation direction.
+- Full scope and result: [relay-m7.md](relay-m7.md).
+
 ## Test plan
 
 - Unit tests for cache selection, alias allocation, request parity and filter

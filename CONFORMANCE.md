@@ -221,6 +221,9 @@ After the fixes:
   upstream; the edge relay re-sent PUBLISH_NAMESPACE and PUBLISH with its own
   aliases; `--pause-after 2 --pause-for 2` paused and resumed the upstream
   publish path;
+- M7 demo adoption: `./demo.sh smoke` passed datagram and subgroup modes (49
+  frames each) plus TRACK_STATUS, FETCH, discovery and fill without MOQtail;
+  `./demo.sh smoke-federation` passed 49 push and 49 pull frames;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first
