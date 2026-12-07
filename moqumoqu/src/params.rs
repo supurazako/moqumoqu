@@ -7,6 +7,7 @@ use crate::{DecodeError, DecodeResult, NeedMore, varint};
 
 pub const OBJECT_DELIVERY_TIMEOUT: u64 = 0x02;
 pub const AUTHORIZATION_TOKEN: u64 = 0x03;
+pub const RENDEZVOUS_TIMEOUT: u64 = 0x04;
 pub const SUBGROUP_DELIVERY_TIMEOUT: u64 = 0x06;
 pub const LARGEST_OBJECT: u64 = 0x09;
 pub const FILL_TIMEOUT: u64 = 0x0A;
@@ -195,7 +196,7 @@ fn shape(kind: u64) -> Shape {
         | OBJECT_PROPERTY_FILTER
         | TRACK_PROPERTY_FILTER => Shape::RangeFilter,
         SWITCH_FROM => Shape::Bytes,
-        _ if kind % 2 == 0 => Shape::VarInt,
+        _ if kind.is_multiple_of(2) => Shape::VarInt,
         _ => Shape::Bytes,
     }
 }
@@ -365,14 +366,8 @@ pub fn validate_range_filters(
     let mut count = 0u64;
     let mut seen = Vec::new();
     for (kind, filter) in filters {
-        let is_property = matches!(
-            *kind,
-            OBJECT_PROPERTY_FILTER | TRACK_PROPERTY_FILTER
-        );
-        let is_other = matches!(
-            *kind,
-            SUBGROUP_FILTER | OBJECT_ID_FILTER | PRIORITY_FILTER
-        );
+        let is_property = matches!(*kind, OBJECT_PROPERTY_FILTER | TRACK_PROPERTY_FILTER);
+        let is_other = matches!(*kind, SUBGROUP_FILTER | OBJECT_ID_FILTER | PRIORITY_FILTER);
         if !is_property && !is_other {
             return Err(crate::InvalidData);
         }
@@ -461,7 +456,7 @@ pub fn encode_properties(entries: &[Entry]) -> Result<Vec<u8>, crate::InvalidDat
 /// length-prefixed bytes. LOC Timestamp (0x10) is a varint here, not the
 /// message parameter FORWARD byte.
 fn parse_property_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)> {
-    if kind % 2 == 0 {
+    if kind.is_multiple_of(2) {
         let (value, len) = varint::get(input)?;
         Ok((Value::VarInt(value), len))
     } else {
@@ -695,9 +690,6 @@ mod tests {
             }],
         )
         .unwrap();
-        assert!(
-            validate_range_filters(&[(OBJECT_PROPERTY_FILTER, property)], 1).is_err()
-        );
+        assert!(validate_range_filters(&[(OBJECT_PROPERTY_FILTER, property)], 1).is_err());
     }
-
 }

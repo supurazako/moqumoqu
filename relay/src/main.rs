@@ -1,10 +1,13 @@
-//! Local MOQT relay for the Bad Apple demo. M1: SETUP, PUBLISH_NAMESPACE,
-//! PUBLISH, SUBSCRIBE and subgroup/datagram forwarding.
+//! Local MOQT relay for the Bad Apple demo. The demo covers the draft-22
+//! message set, cache/FETCH/discovery, multiple publishers, deduplication and
+//! per-track upstream federation.
 
 mod cache;
+mod config;
 mod filters;
 mod session;
 mod state;
+mod upstream;
 
 use std::error::Error;
 use std::net::SocketAddr;
@@ -34,12 +37,29 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut bind = "0.0.0.0:14434".to_string();
     let mut cert_file = None;
     let mut key_file = None;
+    let mut upstream_addr = None;
+    let mut upstream_cert_file = None;
+    let mut upstream_authority = "localhost".to_string();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bind" => bind = args.next().ok_or("--bind needs a value")?,
             "--cert-file" => cert_file = Some(args.next().ok_or("--cert-file needs a value")?),
             "--key-file" => key_file = Some(args.next().ok_or("--key-file needs a value")?),
+            "--upstream" => {
+                upstream_addr = Some(
+                    args.next()
+                        .ok_or("--upstream needs a value")?
+                        .parse()
+                        .map_err(|_| "--upstream needs an addr:port")?,
+                );
+            }
+            "--upstream-cert-file" => {
+                upstream_cert_file = Some(args.next().ok_or("--upstream-cert-file needs a value")?);
+            }
+            "--upstream-authority" => {
+                upstream_authority = args.next().ok_or("--upstream-authority needs a value")?;
+            }
             "--help" | "-h" => {
                 print_usage();
                 return Ok(());
@@ -49,6 +69,19 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     let cert_file = cert_file.ok_or("--cert-file is required")?;
     let key_file = key_file.ok_or("--key-file is required")?;
+    let upstream = match upstream_addr {
+        Some(addr) => {
+            let cert_file =
+                upstream_cert_file.ok_or("--upstream-cert-file is required with --upstream")?;
+            let cert = std::fs::read(cert_file)?;
+            Some(Arc::new(config::UpstreamConfig {
+                addr,
+                cert: CertificateDer::from(cert),
+                authority: upstream_authority,
+            }))
+        }
+        None => None,
+    };
 
     let certs: Vec<CertificateDer<'static>> =
         CertificateDer::pem_file_iter(&cert_file)?.collect::<Result<_, _>>()?;
@@ -69,6 +102,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     );
 
     let state = Arc::new(tokio::sync::RwLock::new(state::RelayState::new()));
+    state.write().await.set_upstream(upstream);
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
 
@@ -113,5 +147,9 @@ async fn shutdown_signal() {
 }
 
 fn print_usage() {
-    eprintln!("usage: relay --cert-file <pem> --key-file <pem> [--bind <addr:port>]");
+    eprintln!(
+        "usage: relay --cert-file <pem> --key-file <pem> [--bind <addr:port>] \
+         [--upstream <addr:port> --upstream-cert-file <der> \
+         [--upstream-authority <name>]]"
+    );
 }

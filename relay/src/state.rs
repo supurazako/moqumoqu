@@ -1,6 +1,6 @@
 //! Shared relay state: tracks, publishers, subscriptions and sessions.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -9,6 +9,7 @@ use noq::{Connection, SendStream};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::cache::{CachedObject, ObjectCache};
+use crate::config::UpstreamConfig;
 use crate::filters::FilterSet;
 
 pub type SessionId = u64;
@@ -66,6 +67,8 @@ pub struct Track {
     pub object_timeout: Option<Duration>,
     pub subgroup_timeout: Option<Duration>,
     pub properties: Vec<moqumoqu::params::Entry>,
+    seen: HashSet<(u64, u64)>,
+    seen_order: VecDeque<(u64, u64)>,
 }
 
 impl Track {
@@ -79,6 +82,8 @@ impl Track {
             object_timeout: None,
             subgroup_timeout: None,
             properties: Vec::new(),
+            seen: HashSet::new(),
+            seen_order: VecDeque::new(),
         }
     }
 }
@@ -94,8 +99,12 @@ pub struct RemovedSession {
     pub tracks: Vec<(TrackName, Vec<Subscription>)>,
 }
 
+pub type AliasMap = Arc<Mutex<HashMap<u64, TrackName>>>;
+
 #[derive(Clone)]
 pub struct SessionHandle {
+    pub connection: Connection,
+    pub aliases: AliasMap,
     pub control_send: Arc<Mutex<noq::SendStream>>,
     pub next_request: Arc<AtomicU64>,
     pub token_cache: Arc<Mutex<moqumoqu::auth::TokenCache>>,
@@ -140,6 +149,9 @@ pub struct RelayState {
     pub track_subscriptions: HashMap<(SessionId, u64), TrackSubscription>,
     /// SUBSCRIBE requests waiting for a matching PUBLISH.
     pub pending_subscriptions: HashMap<(SessionId, u64), (TrackName, Subscription)>,
+    /// Tracks currently subscribed to through an upstream relay.
+    pub upstream_tracks: HashMap<TrackName, SessionId>,
+    pub upstream: Option<Arc<UpstreamConfig>>,
 }
 
 impl RelayState {
@@ -153,11 +165,61 @@ impl RelayState {
             namespace_subscriptions: HashMap::new(),
             track_subscriptions: HashMap::new(),
             pending_subscriptions: HashMap::new(),
+            upstream_tracks: HashMap::new(),
+            upstream: None,
         }
     }
 
     pub fn next_session(&self) -> SessionId {
         self.next_session.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn set_upstream(&mut self, upstream: Option<Arc<UpstreamConfig>>) {
+        self.upstream = upstream;
+    }
+
+    pub fn upstream(&self) -> Option<Arc<UpstreamConfig>> {
+        self.upstream.clone()
+    }
+
+    pub fn has_upstream_track(&self, track: &TrackName) -> bool {
+        self.upstream_tracks.contains_key(track)
+    }
+
+    pub fn add_upstream_track(&mut self, track: TrackName, session_id: SessionId) {
+        self.upstream_tracks.insert(track, session_id);
+    }
+
+    pub fn remove_upstream_session(&mut self, session_id: SessionId) {
+        self.upstream_tracks
+            .retain(|_, upstream| *upstream != session_id);
+    }
+
+    pub fn remove_upstream_track(&mut self, track: &TrackName, session_id: SessionId) {
+        if self.upstream_tracks.get(track) == Some(&session_id) {
+            self.upstream_tracks.remove(track);
+        }
+    }
+
+    /// Returns an upstream session that can be closed when the last local
+    /// subscriber leaves. Publisher sessions are kept because they may serve
+    /// other tracks.
+    pub fn upstream_connection_for_cleanup(
+        &mut self,
+        track: &TrackName,
+    ) -> Option<(SessionId, Connection)> {
+        let session_id = *self.upstream_tracks.get(track)?;
+        let is_namespace_publisher = self
+            .namespaces
+            .values()
+            .any(|entry| entry.publishers.contains_key(&session_id));
+        if is_namespace_publisher {
+            return None;
+        }
+        self.upstream_tracks.remove(track);
+        self.sessions
+            .get(&session_id)
+            .map(|session| (session_id, session.connection.clone()))
     }
 
     pub fn next_alias(&self) -> u64 {
@@ -166,6 +228,35 @@ impl RelayState {
 
     pub fn add_session(&mut self, id: SessionId, handle: SessionHandle) {
         self.sessions.insert(id, handle);
+    }
+
+    pub fn session_aliases(&self, session_id: SessionId) -> Option<AliasMap> {
+        self.sessions
+            .get(&session_id)
+            .map(|session| session.aliases.clone())
+    }
+
+    /// Namespace publishers whose announced prefix matches `track`, with the
+    /// request ID of the PUBLISH_NAMESPACE and the publisher connection.
+    pub fn namespace_publishers_for(&self, track: &TrackName) -> Vec<(SessionId, u64, Connection)> {
+        let mut publishers = Vec::new();
+        for (namespace, entry) in &self.namespaces {
+            if track.namespace.len() < namespace.len()
+                || !track
+                    .namespace
+                    .iter()
+                    .zip(namespace)
+                    .all(|(field, prefix)| field == prefix)
+            {
+                continue;
+            }
+            for (session_id, request_id) in &entry.publishers {
+                if let Some(session) = self.sessions.get(session_id) {
+                    publishers.push((*session_id, *request_id, session.connection.clone()));
+                }
+            }
+        }
+        publishers
     }
 
     pub fn next_server_request(&self, session_id: SessionId) -> Option<u64> {
@@ -251,8 +342,8 @@ impl RelayState {
         );
     }
 
-    pub fn remove_pending_subscription(&mut self, key: (SessionId, u64)) {
-        self.pending_subscriptions.remove(&key);
+    pub fn remove_pending_subscription(&mut self, key: (SessionId, u64)) -> bool {
+        self.pending_subscriptions.remove(&key).is_some()
     }
 
     /// Removes and returns the subscriptions waiting for `track`.
@@ -443,6 +534,26 @@ impl RelayState {
         })
     }
 
+    /// Marks an object as seen for relay-side deduplication. Returns false for
+    /// a duplicate. The history is bounded so long-lived tracks do not grow
+    /// without limit.
+    pub fn mark_object(&mut self, track: &TrackName, group: u64, object: u64) -> bool {
+        let Some(entry) = self.tracks.get_mut(track) else {
+            return false;
+        };
+        let location = (group, object);
+        if !entry.seen.insert(location) {
+            return false;
+        }
+        entry.seen_order.push_back(location);
+        if entry.seen_order.len() > 4096
+            && let Some(old) = entry.seen_order.pop_front()
+        {
+            entry.seen.remove(&old);
+        }
+        true
+    }
+
     pub fn cache_object(&mut self, track: &TrackName, object: CachedObject) {
         if let Some(entry) = self.tracks.get_mut(track) {
             let location = (object.group, object.object);
@@ -542,6 +653,7 @@ impl RelayState {
             .retain(|(subscriber, _), _| *subscriber != session_id);
         self.pending_subscriptions
             .retain(|(subscriber, _), _| *subscriber != session_id);
+        self.remove_upstream_session(session_id);
         removed
     }
 }
@@ -696,5 +808,20 @@ mod tests {
         assert!(!state.has_namespace_for(&track));
         state.add_namespace(vec![b"moqumoqu".to_vec()], 1, 0);
         assert!(state.has_namespace_for(&track));
+    }
+    #[test]
+    fn duplicate_objects_are_detected() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
+        state.add_publisher(
+            track.clone(),
+            Publisher {
+                session_id: 1,
+                request_id: 0,
+            },
+        );
+        assert!(state.mark_object(&track, 5, 0));
+        assert!(!state.mark_object(&track, 5, 0));
+        assert!(state.mark_object(&track, 5, 1));
     }
 }

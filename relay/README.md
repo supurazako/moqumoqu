@@ -1,10 +1,11 @@
 # Local MOQT relay
 
-M5 in progress: the demo relay now covers the draft-22 message set, multiple
-publishers, held subscriptions and the main relay rules. Upstream federation
-and the full interop suite are still ahead.
+M5 demo relay: the draft-22 message set, multiple publishers, deduplication,
+held subscriptions, upstream federation and the seven interop cases are
+covered. Transport extensions such as WebTransport, 0-RTT and request
+migration are not part of this native-QUIC demo.
 
-This is **not** yet a conformant relay. See
+This is **not** yet a fully conformant relay. See
 [`docs/relay-design.md`](../docs/relay-design.md) and
 [`docs/relay-goal.md`](../docs/relay-goal.md).
 
@@ -17,6 +18,18 @@ RUST_LOG=info cargo run -p relay -- \
   --bind 127.0.0.1:14434 \
   --cert-file ~/moqumoqu-relay/relay-cert.pem \
   --key-file ~/moqumoqu-relay/relay-key.pem
+```
+
+Federation is optional. Start a downstream relay with an upstream address and
+the upstream certificate in DER form:
+
+```sh
+RUST_LOG=info cargo run -p relay -- \
+  --bind 127.0.0.1:14441 \
+  --cert-file ~/moqumoqu-relay/relay-cert.pem \
+  --key-file ~/moqumoqu-relay/relay-key.pem \
+  --upstream 127.0.0.1:14440 \
+  --upstream-cert-file ~/moqumoqu-relay-cert.der
 ```
 
 The certificate must contain the name the client validates. The host tools
@@ -35,6 +48,10 @@ connect with TLS name `localhost`, and the demo certificate includes
 - SUBSCRIBE with a relay-assigned downstream Track Alias and SUBSCRIBE_OK.
 - A SUBSCRIBE for a not-yet-published track is held when a matching
   PUBLISH_NAMESPACE exists, then released by the first PUBLISH.
+- RENDEZVOUS_TIMEOUT holds a SUBSCRIBE and returns TIMEOUT when no publisher
+  appears.
+- When a publisher announced a namespace but not the track, the relay sends
+  SUBSCRIBE for the requested track to that publisher.
 - Subgroup stream forwarding with the Track Alias rewritten.
 - Object datagram forwarding with the Track Alias rewritten.
 - A bounded per-track cache (600 objects / 4 MiB).
@@ -44,11 +61,15 @@ connect with TLS name `localhost`, and the demo certificate includes
 - FETCH and FETCH_OK served from the cache, including fetch streams.
 - PUBLISH_DONE forwarded to subscribers.
 - Multiple publishers and subscribers with independent downstream aliases.
+- Object deduplication across multiple publishers, with a bounded history.
 - Subgroup and Object ID Range Filters, Priority Filters and Object Property
   Filters, evaluated per subscription and per FETCH.
-- SUBSCRIBE_NAMESPACE with NAMESPACE/NAMESPACE_DONE updates.
+- SUBSCRIBE_NAMESPACE with NAMESPACE/NAMESPACE_DONE updates, mirrored
+  upstream when federation is configured.
 - SUBSCRIBE_TRACKS with pushed PUBLISH, PUBLISH_SKIPPED and future track
   announcements.
+- Upstream federation for SUBSCRIBE, FETCH and TRACK_STATUS on tracks that are
+  not local, plus upstream namespace discovery.
 - FILL_PARAMETERS with a fill fetch stream served from the cache.
 - AUTHORIZATION_TOKEN processing with a per-session alias cache; the server
   advertises MAX_AUTH_TOKEN_CACHE_SIZE = 4096.
@@ -68,10 +89,11 @@ connect with TLS name `localhost`, and the demo certificate includes
 
 ## What M5 still needs
 
-- Upstream relay federation: sending SUBSCRIBE/FETCH to publishers that only
-  announced a namespace, and connecting relays to other relays.
-- Object deduplication across multiple publishers (SHOULD).
-- The full draft-22 interop suite and the final conformance report.
+- SUBSCRIBE_TRACKS discovery is not mirrored through an upstream relay.
+- Upstream FILL_PARAMETERS and cached-range FETCH are forwarded as a normal
+  FETCH; the local relay does not merge upstream fill into its cache.
+- WebTransport, 0-RTT and request migration need transport support beyond the
+  demo's native QUIC path.
 - Cache eviction is count/byte bounded but has no TTL.
 
 ## ESP32 compatibility
@@ -162,6 +184,38 @@ cd ~/workspace/moqumoqu-demos/bad-apple
 Repeat the publisher with `--delivery-mode subgroup` for subgroup forwarding.
 The host subscriber handles both delivery modes.
 
+## Test federation
+
+Terminal 1 (upstream relay) and Terminal 2 (downstream relay) as shown above.
+Terminal 3 publishes to the upstream relay; Terminal 4 subscribes through the
+downstream relay:
+
+```sh
+cd ~/workspace/moqumoqu-demos/bad-apple
+./video-tool/target/debug/video-tool publish \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --file test.bar --fps 10 --loop --delivery-mode datagram
+
+./video-tool/target/debug/video-tool subscribe \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14441 \
+  --out /tmp/federated
+
+./video-tool/target/debug/video-tool track-status \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14441 --track video
+```
+
+The downstream relay subscribes upstream for `moqumoqu/video`, rewrites the
+upstream alias and forwards both subgroup streams and datagrams.
+
+For the interop cases:
+
+```sh
+cargo run -q -p interop-client -- \
+  -r moqt://127.0.0.1:14442 --tls-disable-verify
+```
+
+All seven cases pass against this relay.
+
 ## Expected relay log
 
 ```text
@@ -177,6 +231,7 @@ session 5: pushed PUBLISH moqumoqu/video accepted
 session 6: fill moqumoqu/video request 0: 1 objects
 ```
 
-`cargo test -p relay` covers state, cache, filters, request dispatch and object
-expiry. The media, cache, fill, auth, discovery, notification and padding
-paths are exercised by the host tools above.
+`cargo test -p relay` covers state, cache, filters, request dispatch, duplicate
+objects and object expiry. The media, cache, fill, auth, discovery,
+notification, federation and padding paths are exercised by the host tools
+above.

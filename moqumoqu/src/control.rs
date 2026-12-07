@@ -24,6 +24,13 @@ pub const SUBSCRIBE_TRACKS: u64 = 0x51;
 pub const NAMESPACE: u64 = 0x08;
 pub const NAMESPACE_DONE: u64 = 0x0E;
 
+/// Wraps an already encoded payload in a control message header.
+pub fn encode_message(kind: u64, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_message(&mut out, kind, payload);
+    out
+}
+
 /// True for every message type defined in draft-22 Table 5.
 pub fn is_known_message(kind: u64) -> bool {
     matches!(

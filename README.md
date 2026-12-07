@@ -45,8 +45,10 @@ target in [docs/relay-goal.md](docs/relay-goal.md). M4 is implemented in
 FETCH/FETCH_OK, PUBLISH_DONE, discovery, multiple publishers and subscribers,
 Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object and subgroup
 timeouts, future track announcements, Track Property Filters, held
-subscriptions and padding work. M5 conformance is still in progress, so it is
-**not** a conformant relay yet.
+subscriptions, deduplication, namespace publishers and per-track upstream
+federation work. The seven interop-client cases pass, but transport extensions
+and upstream discovery/fill merging remain, so it is **not** advertised as fully
+conformant.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 

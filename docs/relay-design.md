@@ -1,7 +1,9 @@
 # Local MOQT relay design
 
-Status: M5 in progress. The demo relay covers the draft-22 message set and the
-main relay rules; upstream federation and the full interop suite remain.
+Status: M5 demo relay implemented. It covers the draft-22 message set, the
+main relay rules, multiple publishers with deduplication, namespace publishers,
+per-track upstream federation and the seven interop cases. Transport
+extensions remain out of scope.
 
 The first implementation target is [relay-goal.md](relay-goal.md) (M1), now
 implemented in [`relay/`](../relay/README.md).
@@ -66,6 +68,8 @@ relay/
     discovery.rs   SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, NAMESPACE
     forward.rs     object/subgroup/datagram delivery to subscribers
     cache.rs       bounded per-track object cache and range selection
+    config.rs      upstream relay address, certificate and authority
+    upstream.rs    upstream SUBSCRIBE, FETCH, TRACK_STATUS and discovery
     auth.rs        token cache wrapper and setup limits
 ```
 
@@ -293,13 +297,15 @@ On SIGTERM or Ctrl-C:
 
 - Message and relay-rule coverage: all Table 5 messages, request ID and
   SETUP-limit validation, track properties in every response, multiple
-  publishers, held subscriptions and prefix-overlap rejection. Implemented.
-- Upstream federation: relay-to-publisher SUBSCRIBE/FETCH for namespace-only
-  publishers, and relay-to-relay connections. Remaining.
-- Request migration and the remaining transport features where supported.
-  Remaining.
-- Test: full interop suite and a conformance report that can honestly say
-  "relay conformant". Remaining.
+  publishers, bounded deduplication, held subscriptions, RENDEZVOUS_TIMEOUT
+  and prefix-overlap rejection. Implemented.
+- Upstream federation: namespace publishers receive SUBSCRIBE for requested
+  tracks; relay-to-relay SUBSCRIBE, FETCH, TRACK_STATUS and namespace discovery
+  work on demand. Implemented.
+- SUBSCRIBE_TRACKS discovery across an upstream relay, merging upstream fill
+  into the local cache, request migration, WebTransport and 0-RTT. Remaining.
+- Test: the seven interop-client cases pass against the local relay; the
+  conformance document reports the remaining external and transport scope.
 
 ## Test plan
 
@@ -312,16 +318,13 @@ On SIGTERM or Ctrl-C:
 - Soak test: multiple publishers/subscribers, cache eviction and reconnect.
 - Performance: bench-publish/bench-subscribe before and after stream batching.
 
-## Open questions
+## Resolved design questions
 
-- Should the relay forward upstream to another relay in M4, or only serve
-  directly connected publishers until M5?
-- Cache policy: fixed object count, byte limit, or both? The demo needs a
-  memory cap that is safe on the host and predictable for tests.
-- Subgroup stream reuse: one stream per object is simple but expensive. Decide
-  the batching strategy before measuring the bench path.
-- How much of the Remote Publisher/upstream request state belongs in M2 versus
-  M5? Keep M2 cache-only to reduce risk.
-- Should the relay share the `demo.sh` certificate layout, or accept explicit
-  certificate paths like the MOQtail relay? Prefer explicit paths, with
-  `demo.sh` supplying defaults.
+- Upstream federation is implemented in M5 as an on-demand per-track client,
+  with namespace discovery and namespace-only publisher SUBSCRIBE.
+- The cache uses both an object count and a byte limit so the host has a
+  predictable memory cap.
+- M2 stayed cache-only; upstream request state lives in M5.
+- The relay accepts explicit certificate paths; `demo.sh` supplies defaults.
+- Subgroup stream batching is still a performance question. One stream per
+  object is retained for readability, not as a final optimization.

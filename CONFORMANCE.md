@@ -14,12 +14,15 @@ functionality they need. This project is a **non-relay endpoint subset**: it is
 not a relay, and it does not claim to implement every message. "Conformant" in
 this document means conformant for the messages and behaviours listed below;
 anything not listed is not claimed. Relays MUST implement all messages, so relay
-conformance is the responsibility of the external MOQtail relay. A local relay
-is implemented in [`relay/`](relay/README.md) with cache, FETCH, discovery,
-Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object/subgroup
-timeouts, future track announcements, Track Property Filters, multiple
-publishers, held subscriptions and padding. M5 is in progress; it is not yet a
-conformant relay.
+conformance is the responsibility of an external conformant relay. The local
+relay is implemented in [`relay/`](relay/README.md) with cache, FETCH,
+discovery, Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY,
+object/subgroup timeouts, future track announcements, Track Property Filters,
+multiple publishers, deduplication, held subscriptions, RENDEZVOUS_TIMEOUT,
+namespace publishers and per-track upstream federation. All seven
+interop-client cases pass against it. Remaining limits are transport
+extensions and upstream discovery/fill merging, so it is not yet advertised as
+a fully conformant relay.
 
 Even a subset endpoint has mandatory behaviour for messages it does not
 implement: an unknown message type closes the session, and a known but
@@ -168,9 +171,12 @@ ignored. The firmware and host request handlers follow that rule.
 - Endpoint delivery timeout enforcement covers the object send check. The
   local relay implements the subgroup FIN/ack timer with
   `noq::SendStream::stopped()`, but the firmware does not.
-- The relay forwards objects from multiple publishers without deduplicating
-  them, and cannot yet request a track from a publisher that only sent
-  PUBLISH_NAMESPACE. Upstream federation and the full interop suite are M5.
+- The relay deduplicates objects from multiple publishers with a bounded
+  per-track history. It subscribes to namespace-only publishers and supports
+  per-track upstream SUBSCRIBE, FETCH, TRACK_STATUS and namespace discovery.
+- SUBSCRIBE_TRACKS discovery is not mirrored through an upstream relay, and
+  upstream fill/cached ranges are not merged into the local cache. Those are
+  the remaining federation limits.
 - MAX_FILTER_RANGES is advertised by the client and the relay (32) and checked
   by `validate_range_filters`.
 - Track Property Filters are applied by the local relay during track
@@ -201,8 +207,16 @@ and the deliberate host-side leniency.
 After the fixes:
 
 - `cargo test -p moqumoqu`: 92 passed;
-- `cargo test -p relay`: 17 passed;
-- interop client: 7/7 cases against the MOQtail relay;
+- `cargo test -p relay`: 18 passed;
+- interop client: 7/7 cases against the MOQtail relay and 7/7 against the
+  local relay;
+- local federation: a subscriber on a downstream relay received datagram and
+  subgroup video from a publisher on an upstream relay; TRACK_STATUS, FETCH
+  and SUBSCRIBE_NAMESPACE were served through the downstream relay;
+- namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
+  interop `announce-subscribe` case passed;
+- deduplication: repeated `(group, object)` pairs are ignored after the first
+  forwarding decision;
 - M5Stack: cache FETCH, live datagram video, telemetry/control, and
   SUBSCRIBE_UPDATE pause/resume all work;
 - range filters against the relay: priority 0-100 delivered 0 frames,
