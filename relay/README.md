@@ -37,7 +37,8 @@ RUST_LOG=info cargo run -p relay -- \
 configure ordered failover; all upstreams share the certificate and authority.
 Cache limits can be adjusted with `--cache-objects`, `--cache-bytes` and
 `--cache-ttl-ms` (`0` disables expiry). The certificate must contain the name
-the client validates. The host tools
+the client validates. `--enable-0rtt` is experimental and off by default; see
+[`docs/relay-m14.md`](../docs/relay-m14.md). The host tools
 connect with TLS name `localhost`, and the demo certificate includes
 `DNS:localhost`.
 
@@ -97,6 +98,8 @@ connect with TLS name `localhost`, and the demo certificate includes
 - Range filter count validation against MAX_FILTER_RANGES.
 - Unknown messages close the session; unsupported known requests get
   REQUEST_ERROR NOT_SUPPORTED.
+- Experimental native QUIC 0-RTT behind `--enable-0rtt`; non-idempotent
+  requests wait for authentication.
 - Ctrl-C sends GOAWAY and closes the endpoint.
 
 ## What the demo still needs

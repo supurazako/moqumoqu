@@ -152,3 +152,5 @@ relay must not be described as "MOQT conformant" at this point.
   [relay-m12.md](relay-m12.md).
 - M13: the host-only WebTransport gateway spike is implemented. See
   [relay-m13.md](relay-m13.md).
+- M14: the native QUIC 0-RTT spike is implemented behind `--enable-0rtt`.
+  See [relay-m14.md](relay-m14.md).

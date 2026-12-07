@@ -41,6 +41,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut upstream_cert_file = None;
     let mut upstream_authority = "localhost".to_string();
     let mut publish_upstream = false;
+    let mut enable_0rtt = false;
     let mut cache_objects = 600usize;
     let mut cache_bytes = 4 * 1024 * 1024usize;
     let mut cache_ttl_ms = 30_000u64;
@@ -65,6 +66,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 upstream_authority = args.next().ok_or("--upstream-authority needs a value")?;
             }
             "--publish-upstream" => publish_upstream = true,
+            "--enable-0rtt" => enable_0rtt = true,
             "--cache-objects" => {
                 cache_objects = args
                     .next()
@@ -132,6 +134,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
     tls.alpn_protocols = vec![moqumoqu::ALPN.to_vec()];
+    if enable_0rtt {
+        tls.max_early_data_size = u32::MAX;
+    }
 
     let quic = noq::crypto::rustls::QuicServerConfig::try_from(tls)?;
     let server_config = noq::ServerConfig::with_crypto(Arc::new(quic));
@@ -175,11 +180,36 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     break;
                 };
                 log::info!("connection from {}", incoming.remote_address());
-                let connection = match incoming.await {
-                    Ok(connection) => connection,
+                let connecting = match incoming.accept() {
+                    Ok(connecting) => connecting,
                     Err(error) => {
-                        log::warn!("QUIC handshake failed: {error}");
+                        log::warn!("QUIC accept failed: {error}");
                         continue;
+                    }
+                };
+                let connection = if enable_0rtt {
+                    match connecting.into_0rtt() {
+                        Ok((connection, accepted)) => {
+                            tokio::spawn(async move {
+                                let _ = accepted.await;
+                            });
+                            connection
+                        }
+                        Err(connecting) => match connecting.await {
+                            Ok(connection) => connection,
+                            Err(error) => {
+                                log::warn!("QUIC handshake failed: {error}");
+                                continue;
+                            }
+                        },
+                    }
+                } else {
+                    match connecting.await {
+                        Ok(connection) => connection,
+                        Err(error) => {
+                            log::warn!("QUIC handshake failed: {error}");
+                            continue;
+                        }
                     }
                 };
                 let state = state.clone();
@@ -213,6 +243,7 @@ fn print_usage() {
         "usage: relay --cert-file <pem> --key-file <pem> [--bind <addr:port>] \
          [--upstream <addr:port>]... --upstream-cert-file <der> \
          [--upstream-authority <name>] [--publish-upstream] \
-         [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>]"
+         [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>] \
+         [--enable-0rtt]"
     );
 }

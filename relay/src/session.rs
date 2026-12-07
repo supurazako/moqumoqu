@@ -325,8 +325,26 @@ async fn handle_request(
     state: Shared,
     aliases: Arc<Mutex<HashMap<u64, TrackName>>>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let is_0rtt = recv.is_0rtt();
     let mut reader = MessageReader::new(recv);
     let (kind, payload) = reader.next().await?;
+
+    if is_0rtt
+        && matches!(
+            kind,
+            control::PUBLISH
+                | control::PUBLISH_NAMESPACE
+                | control::SUBSCRIBE_NAMESPACE
+                | control::SUBSCRIBE_TRACKS
+        )
+    {
+        log::info!("session {session_id}: deferring side-effectful 0-RTT request {kind:#x}");
+        if let Err(error) = connection.authenticated().await {
+            log::warn!("0-RTT authentication failed: {error}");
+            connection.close(0u32.into(), b"0-RTT authentication failed");
+            return Ok(());
+        }
+    }
 
     if control::is_request_first(kind) {
         let (request_id, _) = varint::get(&payload)?;

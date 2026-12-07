@@ -386,6 +386,17 @@ On SIGTERM or Ctrl-C:
 - Result: 41 datagrams and 40 subgroup frames through the gateway; browser
   JavaScript, production HTTPS and ESP32 remain out of scope.
 
+### M14: native QUIC 0-RTT spike (implemented)
+
+- `--enable-0rtt` sets the server early-data limit and accepts 0.5-RTT.
+- A host probe reuses a TLS resumption store and verifies the second
+  connection is accepted as 0-RTT.
+- SUBSCRIBE/FETCH/TRACK_STATUS are allowed; side-effectful requests wait for
+  `authenticated()`.
+- Result: `zero_rtt=true` and SUBSCRIBE_OK with a publisher; without the
+  flag, the probe reports no resumption.
+- Full scope and result: [relay-m14.md](relay-m14.md).
+
 ## Transport follow-up
 
 WebTransport and 0-RTT are investigated separately in

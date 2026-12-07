@@ -55,8 +55,9 @@ cases pass, but transport extensions and full relay meshes remain, so it is
 Transport follow-up: [WebTransport and 0-RTT investigation](docs/transport-investigation.md).
 The host-only M13 WebTransport gateway spike is implemented in
 [`webtransport-gateway/`](webtransport-gateway/README.md); it is optional and
-does not change the relay or firmware. Native QUIC 0-RTT still needs replay
-gating and a resumable client session store.
+does not change the relay or firmware. M14 adds an experimental native QUIC
+0-RTT path behind `--enable-0rtt`, with safe requests allowed and side-effectful
+requests deferred until authentication.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 

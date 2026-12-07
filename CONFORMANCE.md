@@ -241,6 +241,10 @@ After the fixes:
 - M13 WebTransport gateway: a Rust WebTransport probe completed SETUP and
   SUBSCRIBE and received 41 datagram or 40 subgroup video frames through the
   gateway; browser JavaScript and ESP32 WebTransport are out of scope;
+- M14 0-RTT spike: with `--enable-0rtt`, the second probe connection reported
+  `zero_rtt=true` and SUBSCRIBE_OK against a running publisher; without the
+  flag it reported no resumption; side-effectful requests wait for
+  authentication;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first
