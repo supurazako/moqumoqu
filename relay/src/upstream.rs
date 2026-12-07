@@ -18,6 +18,7 @@ use crate::session::{
 };
 use crate::state::{
     Publisher, SessionHandle, SessionId, Shared, TrackName, UpstreamNamespace, UpstreamPublish,
+    UpstreamSubscription,
 };
 
 /// Subscribes to a track on a publisher that has announced the namespace but
@@ -191,7 +192,10 @@ async fn connect_upstream(
 
     let endpoint = noq::Endpoint::client("0.0.0.0:0".parse()?)?;
     endpoint.set_default_client_config(client_config);
-    let connection = endpoint.connect(config.addr, &config.authority)?.await?;
+    let connecting = endpoint.connect(config.addr, &config.authority)?;
+    let connection = tokio::time::timeout(std::time::Duration::from_secs(3), connecting)
+        .await
+        .map_err(|_| "upstream connect timed out")??;
     Ok((endpoint, connection))
 }
 
@@ -210,9 +214,17 @@ async fn setup_upstream(
         .await?;
     let control_send = Arc::new(Mutex::new(control_send));
 
-    let server_control = connection.accept_uni().await?;
+    let server_control =
+        tokio::time::timeout(std::time::Duration::from_secs(3), connection.accept_uni())
+            .await
+            .map_err(|_| "upstream setup timed out")??;
     let mut server_control_reader = MessageReader::new(server_control);
-    let (kind, payload) = server_control_reader.next().await?;
+    let (kind, payload) = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        server_control_reader.next(),
+    )
+    .await
+    .map_err(|_| "upstream setup timed out")??;
     if kind != control::SETUP {
         connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
         return Err(format!("expected SETUP from upstream, got {kind:#x}").into());
@@ -295,9 +307,18 @@ pub async fn ensure_track(
         return Ok(());
     }
     let mut last_error: Option<Box<dyn Error + Send + Sync>> = None;
+    let all_configs = configs.clone();
     for config in configs {
         let addr = config.addr;
-        match ensure_track_on(state.clone(), config, track.clone(), parameters).await {
+        match ensure_track_on(
+            state.clone(),
+            config,
+            all_configs.clone(),
+            track.clone(),
+            parameters,
+        )
+        .await
+        {
             Ok(()) => return Ok(()),
             Err(error) => {
                 log::info!("upstream {addr} rejected {}: {error}", track.label());
@@ -311,6 +332,7 @@ pub async fn ensure_track(
 async fn ensure_track_on(
     state: Shared,
     config: Arc<UpstreamConfig>,
+    configs: Vec<Arc<UpstreamConfig>>,
     track: TrackName,
     parameters: &[params::Entry],
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -380,6 +402,14 @@ async fn ensure_track_on(
             },
         );
         state.add_upstream_track(track.clone(), session_id);
+        state.add_upstream_subscription(
+            track.clone(),
+            UpstreamSubscription {
+                session_id,
+                configs,
+                parameters: parameters.to_vec(),
+            },
+        );
     }
     log::info!(
         "upstream {}: SUBSCRIBE {} alias {}",
@@ -399,8 +429,10 @@ async fn ensure_track_on(
     let request_state = state.clone();
     let request_track = track.clone();
     let request_connection = connection.clone();
+    let reconnect_sender = state.read().await.reconnect_sender();
     tokio::spawn(async move {
         let _request_send = request_send;
+        let mut reconnect = false;
         loop {
             match request_reader.next().await {
                 Ok((control::PUBLISH_DONE, payload)) => {
@@ -413,6 +445,10 @@ async fn ensure_track_on(
                         .as_ref()
                         .map(|done| done.reason.as_bytes().to_vec())
                         .unwrap_or_default();
+                    request_state
+                        .write()
+                        .await
+                        .remove_upstream_subscription(&request_track);
                     finish_track(
                         &request_state,
                         &request_track,
@@ -432,24 +468,85 @@ async fn ensure_track_on(
                     log::warn!("upstream: unexpected subscription message {kind:#x}");
                 }
                 Err(_) => {
-                    finish_track(
-                        &request_state,
-                        &request_track,
-                        session_id,
-                        0,
-                        control::publish_done_status::TRACK_ENDED,
-                        b"upstream disconnected",
-                    )
-                    .await;
+                    if let Some(sender) = &reconnect_sender
+                        && sender.send((request_track.clone(), session_id)).is_ok()
+                    {
+                        reconnect = true;
+                    } else {
+                        finish_track(
+                            &request_state,
+                            &request_track,
+                            session_id,
+                            0,
+                            control::publish_done_status::TRACK_ENDED,
+                            b"upstream disconnected",
+                        )
+                        .await;
+                    }
                     break;
                 }
             }
         }
-        request_state.write().await.remove_session(session_id);
-        request_connection.close(0u32.into(), b"upstream done");
+        if !reconnect {
+            request_state.write().await.remove_session(session_id);
+            request_connection.close(0u32.into(), b"upstream done");
+        }
     });
 
     Ok(())
+}
+
+pub(crate) async fn reconnect_track(state: Shared, track: TrackName, old_session: SessionId) {
+    let (configs, parameters) = {
+        let Some(subscription) = state.read().await.upstream_subscription(&track) else {
+            state.write().await.remove_session(old_session);
+            return;
+        };
+        if subscription.session_id != old_session {
+            return;
+        }
+        (subscription.configs, subscription.parameters)
+    };
+    state
+        .write()
+        .await
+        .detach_upstream_track(&track, old_session);
+    state.write().await.remove_session(old_session);
+    log::info!("upstream reconnect for {}", track.label());
+
+    loop {
+        if state.read().await.subscriptions_for(&track).is_empty() {
+            state.write().await.remove_upstream_subscription(&track);
+            return;
+        }
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            ensure_track(state.clone(), configs.clone(), track.clone(), &parameters),
+        )
+        .await
+        {
+            Ok(Ok(())) => {
+                if state.read().await.subscriptions_for(&track).is_empty() {
+                    if let Some((session_id, connection)) =
+                        state.write().await.upstream_connection_for_cleanup(&track)
+                    {
+                        state.write().await.remove_session(session_id);
+                        connection.close(0u32.into(), b"no subscribers");
+                    }
+                } else {
+                    log::info!("upstream reconnect complete for {}", track.label());
+                }
+                return;
+            }
+            Ok(Err(error)) => {
+                log::warn!("upstream reconnect for {} failed: {error}", track.label());
+            }
+            Err(_) => {
+                log::warn!("upstream reconnect for {} timed out", track.label());
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
 }
 
 async fn write_fetch_error(send: &mut noq::SendStream, code: u64, reason: &[u8]) {

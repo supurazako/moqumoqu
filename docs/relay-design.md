@@ -368,6 +368,16 @@ On SIGTERM or Ctrl-C:
   frames through the downstream relay.
 - Full scope and result: [relay-m11.md](relay-m11.md).
 
+### M12: upstream reconnect (implemented)
+
+- Persist pull subscription configs/parameters and retry after GOAWAY or a
+  request-stream failure.
+- Detach the old upstream publisher without ending local subscriptions.
+- Retry upstreams in order with connection timeouts and backoff.
+- Result: video resumed on the same downstream subscription; 29 frames before
+  GOAWAY and 127 after reconnect, with no PUBLISH_DONE.
+- Full scope and result: [relay-m12.md](relay-m12.md).
+
 ## Test plan
 
 - Unit tests for cache selection, alias allocation, request parity and filter

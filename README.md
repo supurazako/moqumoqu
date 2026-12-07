@@ -47,10 +47,10 @@ Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object and subgroup
 timeouts, future track announcements, Track Property Filters, held
 subscriptions, deduplication, namespace publishers, pull federation, M6
 publish federation, local-relay demo defaults, the M8 subgroup forwarding
-benchmark/fast path, M9 cache TTL/limits, M10 live video batching and M11
-multi-upstream failover. The seven interop-client cases pass, but transport
-extensions, upstream reconnect and full relay meshes remain, so it is **not**
-advertised as fully conformant.
+benchmark/fast path, M9 cache TTL/limits, M10 live video batching, M11
+multi-upstream failover and M12 upstream reconnect. The seven interop-client
+cases pass, but transport extensions and full relay meshes remain, so it is
+**not** advertised as fully conformant.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 

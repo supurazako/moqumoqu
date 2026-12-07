@@ -104,8 +104,9 @@ connect with TLS name `localhost`, and the demo certificate includes
 - WebTransport, 0-RTT and request migration need transport support beyond the
   demo's native QUIC path.
 - M11 tries upstreams in order for per-track requests; discovery stays on the
-  first upstream, and an established upstream connection is not reconnected
-  automatically. A full relay mesh is not implemented.
+  first upstream. M12 reconnects pull subscriptions after GOAWAY, but push and
+  discovery sessions are not reconnected. A full relay mesh is not
+  implemented.
 
 ## ESP32 compatibility
 

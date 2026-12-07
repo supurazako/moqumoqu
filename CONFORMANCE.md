@@ -235,6 +235,9 @@ After the fixes:
 - M11 failover: with an empty primary upstream and a publisher on the
   secondary, the downstream subscriber received 58 frames; TRACK_STATUS,
   FETCH and fill also skipped the rejecting primary;
+- M12 reconnect: an upstream GOAWAY did not end the downstream subscription;
+  29 frames arrived before the outage and 127 after the upstream relay was
+  restarted, with no PUBLISH_DONE;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first

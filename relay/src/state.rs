@@ -158,6 +158,14 @@ pub struct UpstreamNamespace {
     pub next_alias: Arc<AtomicU64>,
 }
 
+/// Reconnect metadata for a pull subscription to an upstream relay.
+#[derive(Clone)]
+pub struct UpstreamSubscription {
+    pub session_id: SessionId,
+    pub configs: Vec<Arc<UpstreamConfig>>,
+    pub parameters: Vec<moqumoqu::params::Entry>,
+}
+
 /// One local PUBLISH forwarded to an upstream relay.
 #[derive(Clone)]
 pub struct UpstreamPublish {
@@ -183,7 +191,9 @@ pub struct RelayState {
     pub pending_subscriptions: HashMap<(SessionId, u64), (TrackName, Subscription)>,
     /// Tracks currently subscribed to through an upstream relay.
     pub upstream_tracks: HashMap<TrackName, SessionId>,
+    pub upstream_subscriptions: HashMap<TrackName, UpstreamSubscription>,
     pub upstreams: Vec<Arc<UpstreamConfig>>,
+    reconnect_sender: Option<tokio::sync::mpsc::UnboundedSender<(TrackName, SessionId)>>,
     pub upstream_namespaces: HashMap<(SessionId, u64), UpstreamNamespace>,
     pub upstream_publishes: HashMap<(SessionId, u64), UpstreamPublish>,
     cache_config: CacheConfig,
@@ -201,7 +211,9 @@ impl RelayState {
             track_subscriptions: HashMap::new(),
             pending_subscriptions: HashMap::new(),
             upstream_tracks: HashMap::new(),
+            upstream_subscriptions: HashMap::new(),
             upstreams: Vec::new(),
+            reconnect_sender: None,
             upstream_namespaces: HashMap::new(),
             upstream_publishes: HashMap::new(),
             cache_config: CacheConfig::default(),
@@ -224,12 +236,54 @@ impl RelayState {
         self.upstreams.clone()
     }
 
+    pub fn set_reconnect_sender(
+        &mut self,
+        sender: tokio::sync::mpsc::UnboundedSender<(TrackName, SessionId)>,
+    ) {
+        self.reconnect_sender = Some(sender);
+    }
+
+    pub fn reconnect_sender(
+        &self,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<(TrackName, SessionId)>> {
+        self.reconnect_sender.clone()
+    }
+
     pub fn has_upstream_track(&self, track: &TrackName) -> bool {
         self.upstream_tracks.contains_key(track)
     }
 
     pub fn add_upstream_track(&mut self, track: TrackName, session_id: SessionId) {
         self.upstream_tracks.insert(track, session_id);
+    }
+
+    pub fn add_upstream_subscription(
+        &mut self,
+        track: TrackName,
+        subscription: UpstreamSubscription,
+    ) {
+        self.upstream_subscriptions.insert(track, subscription);
+    }
+
+    pub fn upstream_subscription(&self, track: &TrackName) -> Option<UpstreamSubscription> {
+        self.upstream_subscriptions.get(track).cloned()
+    }
+
+    pub fn remove_upstream_subscription(&mut self, track: &TrackName) {
+        self.upstream_subscriptions.remove(track);
+    }
+
+    /// Removes only the upstream publisher for a track, leaving local
+    /// subscriptions untouched for a reconnect attempt.
+    pub fn detach_upstream_track(&mut self, track: &TrackName, session_id: SessionId) {
+        if let Some(entry) = self.tracks.get_mut(track) {
+            entry
+                .publishers
+                .retain(|(publisher, _), _| *publisher != session_id);
+        }
+        if self.upstream_tracks.get(track) == Some(&session_id) {
+            self.upstream_tracks.remove(track);
+        }
     }
 
     pub fn remove_upstream_session(&mut self, session_id: SessionId) {
@@ -345,6 +399,7 @@ impl RelayState {
             return None;
         }
         self.upstream_tracks.remove(track);
+        self.upstream_subscriptions.remove(track);
         self.sessions
             .get(&session_id)
             .map(|session| (session_id, session.connection.clone()))
@@ -738,6 +793,7 @@ impl RelayState {
                 && track.subscriptions.is_empty()
                 && track.cache.is_empty()
                 && !upstream_tracks.contains_key(name)
+                && !self.upstream_subscriptions.contains_key(name)
             {
                 remove.push(name.clone());
             }

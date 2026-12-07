@@ -149,6 +149,14 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         state.set_upstreams(upstreams);
         state.set_cache_config(cache_config);
     }
+    let (reconnect_tx, mut reconnect_rx) = tokio::sync::mpsc::unbounded_channel();
+    state.write().await.set_reconnect_sender(reconnect_tx);
+    let reconnect_state = state.clone();
+    tokio::spawn(async move {
+        while let Some((track, session_id)) = reconnect_rx.recv().await {
+            upstream::reconnect_track(reconnect_state.clone(), track, session_id).await;
+        }
+    });
     let prune_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));

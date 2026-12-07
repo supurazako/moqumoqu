@@ -148,3 +148,5 @@ relay must not be described as "MOQT conformant" at this point.
   [relay-m10.md](relay-m10.md).
 - M11: ordered multiple-upstream failover is implemented. See
   [relay-m11.md](relay-m11.md).
+- M12: pull-subscription reconnect after upstream GOAWAY is implemented. See
+  [relay-m12.md](relay-m12.md).
