@@ -224,6 +224,9 @@ After the fixes:
 - M7 demo adoption: `./demo.sh smoke` passed datagram and subgroup modes (49
   frames each) plus TRACK_STATUS, FETCH, discovery and fill without MOQtail;
   `./demo.sh smoke-federation` passed 49 push and 49 pull frames;
+- M8 batching: `./demo.sh bench` measured about 4.1k obj/s for one object per
+  subgroup stream and about 12k obj/s for eight objects per stream in an
+  unlimited local run; datagram stayed around 370 obj/s;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first

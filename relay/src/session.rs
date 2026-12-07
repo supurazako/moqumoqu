@@ -1739,7 +1739,14 @@ pub(crate) async fn forward_data_stream(
             continue;
         }
 
-        let out = encode_subgroup_for(header, subscription.track_alias, &matched, &cached, deduped);
+        let out = encode_subgroup_for(
+            header,
+            subscription.track_alias,
+            &matched,
+            &cached,
+            deduped,
+            Some(&buffer[header_len..]),
+        );
         let subgroup_timeout = min_timeout(subscription.subgroup_timeout, track_subgroup_timeout);
         tokio::spawn(forward_subgroup_to(
             subscription.connection,
@@ -1754,7 +1761,14 @@ pub(crate) async fn forward_data_stream(
             if !publish.forward {
                 continue;
             }
-            let out = encode_subgroup_for(header, publish.track_alias, &all, &cached, deduped);
+            let out = encode_subgroup_for(
+                header,
+                publish.track_alias,
+                &all,
+                &cached,
+                deduped,
+                Some(&buffer[header_len..]),
+            );
             tokio::spawn(forward_subgroup_to(
                 publish.connection,
                 out,
@@ -1771,7 +1785,20 @@ fn encode_subgroup_for(
     objects: &[&CachedObject],
     all_objects: &[CachedObject],
     deduped: bool,
+    raw_objects: Option<&[u8]>,
 ) -> Vec<u8> {
+    // The common case has no filter, timeout or duplicate removal. The only
+    // changed field is the Track Alias, so the object bytes can be copied
+    // verbatim instead of being parsed and re-encoded.
+    if !deduped
+        && objects.len() == all_objects.len()
+        && let Some(raw) = raw_objects
+    {
+        let mut out = data::encode_subgroup_header_for(&header, alias);
+        out.extend_from_slice(raw);
+        return out;
+    }
+
     let mut out_header = header;
     out_header.end_of_group = header.end_of_group && !deduped && objects.len() == all_objects.len();
     out_header.first_object = header.first_object

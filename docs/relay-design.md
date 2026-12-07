@@ -330,6 +330,16 @@ On SIGTERM or Ctrl-C:
   in each federation direction.
 - Full scope and result: [relay-m7.md](relay-m7.md).
 
+### M8: subgroup benchmark and fast path (implemented)
+
+- Add `./demo.sh bench` for subgroup batching and datagram baselines.
+- Copy object bytes verbatim when filtering, timeouts and deduplication leave
+  the subgroup unchanged.
+- Result: subgroup `objects-per-stream=8` reached about 12k obj/s versus about
+  4k obj/s for one object per stream in a local unlimited run; datagram stayed
+  around 370 obj/s.
+- Full scope and result: [relay-m8.md](relay-m8.md).
+
 ## Test plan
 
 - Unit tests for cache selection, alias allocation, request parity and filter
@@ -349,5 +359,5 @@ On SIGTERM or Ctrl-C:
   predictable memory cap.
 - M2 stayed cache-only; upstream request state lives in M5.
 - The relay accepts explicit certificate paths; `demo.sh` supplies defaults.
-- Subgroup stream batching is still a performance question. One stream per
-  object is retained for readability, not as a final optimization.
+- Subgroup stream batching was measured in M8. The bench path shows the
+  expected gain; the live video path still uses one object per group.

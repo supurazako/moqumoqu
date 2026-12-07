@@ -46,9 +46,10 @@ FETCH/FETCH_OK, PUBLISH_DONE, discovery, multiple publishers and subscribers,
 Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object and subgroup
 timeouts, future track announcements, Track Property Filters, held
 subscriptions, deduplication, namespace publishers, pull federation, M6
-publish federation and local-relay demo defaults. The seven interop-client
-cases pass, but transport extensions and relay meshes remain, so it is **not**
-advertised as fully conformant.
+publish federation, local-relay demo defaults and the M8 subgroup forwarding
+benchmark/fast path. The seven interop-client cases pass, but transport
+extensions and relay meshes remain, so it is **not** advertised as fully
+conformant.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 

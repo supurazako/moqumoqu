@@ -140,3 +140,5 @@ relay must not be described as "MOQT conformant" at this point.
   implemented. See [relay-m6.md](relay-m6.md).
 - M7: the local relay is the demo default; host and federation smoke tests
   are implemented. See [relay-m7.md](relay-m7.md).
+- M8: subgroup batching benchmark and the raw-object forwarding fast path
+  are implemented. See [relay-m8.md](relay-m8.md).
