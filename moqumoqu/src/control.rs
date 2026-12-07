@@ -93,6 +93,8 @@ pub mod request_error_code {
 
 // SETUP option types.
 const OPTION_PATH: u64 = 0x01;
+const OPTION_AUTH_TOKEN_CACHE: u64 = 0x04;
+const OPTION_IMPLEMENTATION: u64 = 0x07;
 const OPTION_AUTHORITY: u64 = 0x05;
 const OPTION_MAX_FILTER_RANGES: u64 = 0x06;
 const OPTION_MAX_REQUEST_UPDATES: u64 = 0x08;
@@ -436,11 +438,107 @@ pub fn encode_server_setup() -> Vec<u8> {
 
 /// Server SETUP advertising MAX_AUTH_TOKEN_CACHE_SIZE (Option Type 0x04).
 pub fn encode_server_setup_with_max_auth_token_cache(size: u64) -> Vec<u8> {
+    encode_server_setup_with_limits(size, 0, 0)
+}
+
+/// Server SETUP advertising the auth-token, filter-range and request-update
+/// limits. Zero values are omitted.
+pub fn encode_server_setup_with_limits(
+    max_auth_token_cache_size: u64,
+    max_filter_ranges: u64,
+    max_request_updates: u64,
+) -> Vec<u8> {
     let mut payload = Vec::new();
-    put_varint_option(&mut payload, 0x04, size);
+    let mut previous = 0u64;
+    if max_auth_token_cache_size > 0 {
+        put_varint_option(
+            &mut payload,
+            OPTION_AUTH_TOKEN_CACHE - previous,
+            max_auth_token_cache_size,
+        );
+        previous = OPTION_AUTH_TOKEN_CACHE;
+    }
+    if max_filter_ranges > 0 {
+        put_varint_option(
+            &mut payload,
+            OPTION_MAX_FILTER_RANGES - previous,
+            max_filter_ranges,
+        );
+        previous = OPTION_MAX_FILTER_RANGES;
+    }
+    put_bytes_option(
+        &mut payload,
+        OPTION_IMPLEMENTATION - previous,
+        b"moqumoqu/0.1",
+    );
+    previous = OPTION_IMPLEMENTATION;
+    if max_request_updates > 0 {
+        put_varint_option(
+            &mut payload,
+            OPTION_MAX_REQUEST_UPDATES - previous,
+            max_request_updates,
+        );
+    }
     let mut out = Vec::new();
     put_message(&mut out, SETUP, &payload);
     out
+}
+
+/// Decoded client SETUP options. Unknown options are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SetupOptions {
+    pub path: Option<Vec<u8>>,
+    pub authority: Option<Vec<u8>>,
+    pub implementation: Option<Vec<u8>>,
+    pub max_auth_token_cache_size: u64,
+    pub max_filter_ranges: u64,
+    pub max_request_updates: u64,
+}
+
+pub fn parse_setup_options(payload: &[u8]) -> DecodeResult<SetupOptions> {
+    enum Value {
+        VarInt(u64),
+        Bytes(Vec<u8>),
+    }
+    let mut options = SetupOptions::default();
+    let mut offset = 0;
+    let mut previous = 0u64;
+    while offset < payload.len() {
+        let (delta, a) = varint::get(&payload[offset..])?;
+        offset += a;
+        let kind = previous.checked_add(delta).ok_or(DecodeError::Invalid)?;
+        let value = if kind % 2 == 0 {
+            let (value, n) = varint::get(&payload[offset..])?;
+            offset += n;
+            Value::VarInt(value)
+        } else {
+            let (len, n) = varint::get(&payload[offset..])?;
+            offset += n;
+            let len = len as usize;
+            if len > u16::MAX as usize {
+                return Err(DecodeError::Invalid);
+            }
+            if payload.len() < offset + len {
+                return Err(DecodeError::NeedMore);
+            }
+            let value = payload[offset..offset + len].to_vec();
+            offset += len;
+            Value::Bytes(value)
+        };
+        match (kind, value) {
+            (0x01, Value::Bytes(value)) => options.path = Some(value),
+            (0x05, Value::Bytes(value)) => options.authority = Some(value),
+            (0x07, Value::Bytes(value)) => options.implementation = Some(value),
+            (0x04, Value::VarInt(value)) => {
+                options.max_auth_token_cache_size = value;
+            }
+            (0x06, Value::VarInt(value)) => options.max_filter_ranges = value,
+            (0x08, Value::VarInt(value)) => options.max_request_updates = value,
+            _ => {}
+        }
+        previous = kind;
+    }
+    Ok(options)
 }
 
 /// SUBSCRIBE asking for objects published from now on (LOCATION_FILTER NextObject).
@@ -659,6 +757,15 @@ pub fn encode_subscribe_ok(track_alias: u64) -> Vec<u8> {
 
 /// SUBSCRIBE_OK with an optional LARGEST_OBJECT (type 0x09) parameter.
 pub fn encode_subscribe_ok_with_largest(track_alias: u64, largest: Option<(u64, u64)>) -> Vec<u8> {
+    encode_subscribe_ok_with_largest_and_properties(track_alias, largest, &[])
+}
+
+/// SUBSCRIBE_OK with LARGEST_OBJECT and track properties.
+pub fn encode_subscribe_ok_with_largest_and_properties(
+    track_alias: u64,
+    largest: Option<(u64, u64)>,
+    properties: &[crate::params::Entry],
+) -> Vec<u8> {
     let mut payload = Vec::new();
     varint::put(&mut payload, track_alias);
     match largest {
@@ -670,6 +777,9 @@ pub fn encode_subscribe_ok_with_largest(track_alias: u64, largest: Option<(u64, 
         }
         None => varint::put(&mut payload, 0),
     }
+    crate::params::encode_properties(properties)
+        .map(|encoded| payload.extend_from_slice(&encoded))
+        .expect("track properties are valid");
     let mut out = Vec::new();
     put_message(&mut out, SUBSCRIBE_OK, &payload);
     out
@@ -699,6 +809,14 @@ pub fn encode_request_ok() -> Vec<u8> {
 
 /// REQUEST_OK with an optional LARGEST_OBJECT (type 0x09) parameter.
 pub fn encode_request_ok_largest(largest: Option<(u64, u64)>) -> Vec<u8> {
+    encode_request_ok_largest_and_properties(largest, &[])
+}
+
+/// REQUEST_OK with LARGEST_OBJECT and track properties.
+pub fn encode_request_ok_largest_and_properties(
+    largest: Option<(u64, u64)>,
+    properties: &[crate::params::Entry],
+) -> Vec<u8> {
     let mut payload = Vec::new();
     match largest {
         Some((group, object)) => {
@@ -709,6 +827,9 @@ pub fn encode_request_ok_largest(largest: Option<(u64, u64)>) -> Vec<u8> {
         }
         None => varint::put(&mut payload, 0),
     }
+    crate::params::encode_properties(properties)
+        .map(|encoded| payload.extend_from_slice(&encoded))
+        .expect("track properties are valid");
     let mut out = Vec::new();
     put_message(&mut out, REQUEST_OK, &payload);
     out
@@ -1335,6 +1456,7 @@ pub struct FetchOk {
     pub end_group: u64,
     pub end_object: u64,
     pub parameters: Vec<crate::params::Entry>,
+    pub properties: Vec<crate::params::Entry>,
 }
 
 pub fn parse_fetch_ok(payload: &[u8]) -> DecodeResult<FetchOk> {
@@ -1347,12 +1469,14 @@ pub fn parse_fetch_ok(payload: &[u8]) -> DecodeResult<FetchOk> {
     let mut offset = 1 + a + b;
     let (param_count, n) = varint::get(&payload[offset..])?;
     offset += n;
-    let (parameters, _) = crate::params::parse_parameters(&payload[offset..], param_count)?;
+    let (parameters, used) = crate::params::parse_parameters(&payload[offset..], param_count)?;
+    let properties = crate::params::parse_properties(&payload[offset + used..])?;
     Ok(FetchOk {
         end_of_track: end_of_track == 1,
         end_group,
         end_object,
         parameters,
+        properties,
     })
 }
 
@@ -2180,5 +2304,38 @@ mod tests {
         assert_eq!(delta, 0x04);
         let (value, _) = varint::get(&message.payload[n..]).unwrap();
         assert_eq!(value, 4096);
+    }
+    #[test]
+    fn setup_limits_roundtrip() {
+        let bytes = encode_server_setup_with_limits(4096, 32, 4);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SETUP);
+        let options = parse_setup_options(message.payload).unwrap();
+        assert_eq!(options.max_auth_token_cache_size, 4096);
+        assert_eq!(options.max_filter_ranges, 32);
+        assert_eq!(options.max_request_updates, 4);
+        assert_eq!(
+            options.implementation.as_deref(),
+            Some(b"moqumoqu/0.1".as_slice())
+        );
+    }
+
+    #[test]
+    fn subscribe_ok_and_request_ok_carry_track_properties() {
+        let properties = [crate::params::Entry {
+            kind: 0x02,
+            value: crate::params::Value::VarInt(500),
+        }];
+        let bytes = encode_subscribe_ok_with_largest_and_properties(7, Some((10, 2)), &properties);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE_OK);
+        let ok = parse_subscribe_ok_full(message.payload).unwrap();
+        assert_eq!(ok.properties, properties);
+
+        let bytes = encode_request_ok_largest_and_properties(Some((10, 2)), &properties);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, REQUEST_OK);
+        let ok = parse_request_ok(message.payload).unwrap();
+        assert_eq!(ok.properties, properties);
     }
 }

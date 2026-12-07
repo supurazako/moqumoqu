@@ -1,6 +1,6 @@
 //! Shared relay state: tracks, publishers, subscriptions and sessions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -39,6 +39,7 @@ impl TrackName {
 #[derive(Clone)]
 pub struct Publisher {
     pub session_id: SessionId,
+    pub request_id: u64,
 }
 
 #[derive(Clone)]
@@ -52,10 +53,12 @@ pub struct Subscription {
     pub filter: FilterSet,
     pub object_timeout: Option<Duration>,
     pub subgroup_timeout: Option<Duration>,
+    pub subscriber_priority: u8,
+    pub group_order: u8,
 }
 
 pub struct Track {
-    pub publisher: Option<Publisher>,
+    pub publishers: HashMap<(SessionId, u64), Publisher>,
     pub subscriptions: HashMap<(SessionId, u64), Subscription>,
     pub largest: Option<(u64, u64)>,
     pub cache: ObjectCache,
@@ -68,7 +71,7 @@ pub struct Track {
 impl Track {
     fn new() -> Self {
         Self {
-            publisher: None,
+            publishers: HashMap::new(),
             subscriptions: HashMap::new(),
             largest: None,
             cache: ObjectCache::new(600, 4 * 1024 * 1024),
@@ -96,6 +99,7 @@ pub struct SessionHandle {
     pub control_send: Arc<Mutex<noq::SendStream>>,
     pub next_request: Arc<AtomicU64>,
     pub token_cache: Arc<Mutex<moqumoqu::auth::TokenCache>>,
+    pub seen_requests: Arc<Mutex<HashSet<u64>>>,
 }
 
 impl SessionHandle {
@@ -134,6 +138,8 @@ pub struct RelayState {
     pub namespaces: HashMap<Vec<Vec<u8>>, NamespaceEntry>,
     pub namespace_subscriptions: HashMap<(SessionId, u64), NamespaceSubscription>,
     pub track_subscriptions: HashMap<(SessionId, u64), TrackSubscription>,
+    /// SUBSCRIBE requests waiting for a matching PUBLISH.
+    pub pending_subscriptions: HashMap<(SessionId, u64), (TrackName, Subscription)>,
 }
 
 impl RelayState {
@@ -146,6 +152,7 @@ impl RelayState {
             namespaces: HashMap::new(),
             namespace_subscriptions: HashMap::new(),
             track_subscriptions: HashMap::new(),
+            pending_subscriptions: HashMap::new(),
         }
     }
 
@@ -173,8 +180,9 @@ impl RelayState {
     }
 
     pub fn add_publisher(&mut self, track: TrackName, publisher: Publisher) {
+        let key = (publisher.session_id, publisher.request_id);
         let entry = self.tracks.entry(track).or_insert_with(Track::new);
-        entry.publisher = Some(publisher);
+        entry.publishers.insert(key, publisher);
         entry.end_of_track = false;
     }
 
@@ -185,8 +193,12 @@ impl RelayState {
         subgroup_timeout: Option<Duration>,
     ) {
         if let Some(entry) = self.tracks.get_mut(track) {
-            entry.object_timeout = object_timeout;
-            entry.subgroup_timeout = subgroup_timeout;
+            if object_timeout.is_some() {
+                entry.object_timeout = object_timeout;
+            }
+            if subgroup_timeout.is_some() {
+                entry.subgroup_timeout = subgroup_timeout;
+            }
         }
     }
 
@@ -207,7 +219,9 @@ impl RelayState {
         track: &TrackName,
         properties: Vec<moqumoqu::params::Entry>,
     ) {
-        if let Some(entry) = self.tracks.get_mut(track) {
+        if let Some(entry) = self.tracks.get_mut(track)
+            && (entry.properties.is_empty() || !properties.is_empty())
+        {
             entry.properties = properties;
         }
     }
@@ -228,6 +242,45 @@ impl RelayState {
 
     pub fn remove_track_subscription(&mut self, key: (SessionId, u64)) {
         self.track_subscriptions.remove(&key);
+    }
+
+    pub fn add_pending_subscription(&mut self, track: TrackName, subscription: Subscription) {
+        self.pending_subscriptions.insert(
+            (subscription.session_id, subscription.request_id),
+            (track, subscription),
+        );
+    }
+
+    pub fn remove_pending_subscription(&mut self, key: (SessionId, u64)) {
+        self.pending_subscriptions.remove(&key);
+    }
+
+    /// Removes and returns the subscriptions waiting for `track`.
+    pub fn take_pending_subscriptions(
+        &mut self,
+        track: &TrackName,
+    ) -> Vec<(TrackName, Subscription)> {
+        let keys: Vec<(SessionId, u64)> = self
+            .pending_subscriptions
+            .iter()
+            .filter(|(_, (name, _))| name == track)
+            .map(|(key, _)| *key)
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| self.pending_subscriptions.remove(&key))
+            .collect()
+    }
+
+    pub fn has_namespace_for(&self, track: &TrackName) -> bool {
+        self.namespaces.iter().any(|(namespace, entry)| {
+            !entry.publishers.is_empty()
+                && track.namespace.len() >= namespace.len()
+                && track
+                    .namespace
+                    .iter()
+                    .zip(namespace)
+                    .all(|(field, prefix)| field == prefix)
+        })
     }
 
     /// Returns track-discovery subscriptions whose prefix and Track Property
@@ -256,7 +309,7 @@ impl RelayState {
         subscription: Subscription,
     ) -> Result<Option<(u64, u64)>, &'static str> {
         let entry = self.tracks.get_mut(track).ok_or("track not found")?;
-        if entry.publisher.is_none() {
+        if entry.publishers.is_empty() {
             return Err("no publisher");
         }
         let largest = entry.largest;
@@ -273,11 +326,26 @@ impl RelayState {
         }
     }
 
-    pub fn set_forward(&mut self, track: &TrackName, key: (SessionId, u64), forward: bool) {
+    pub fn update_subscription(
+        &mut self,
+        track: &TrackName,
+        key: (SessionId, u64),
+        forward: Option<bool>,
+        subscriber_priority: Option<u8>,
+        group_order: Option<u8>,
+    ) {
         if let Some(entry) = self.tracks.get_mut(track)
             && let Some(subscription) = entry.subscriptions.get_mut(&key)
         {
-            subscription.forward = forward;
+            if let Some(forward) = forward {
+                subscription.forward = forward;
+            }
+            if let Some(priority) = subscriber_priority {
+                subscription.subscriber_priority = priority;
+            }
+            if let Some(order) = group_order {
+                subscription.group_order = order;
+            }
         }
     }
 
@@ -338,7 +406,7 @@ impl RelayState {
     pub fn has_publisher(&self, track: &TrackName) -> bool {
         self.tracks
             .get(track)
-            .is_some_and(|entry| entry.publisher.is_some())
+            .is_some_and(|entry| !entry.publishers.is_empty())
     }
 
     pub fn tracks_for_prefix(&self, prefix: &[Vec<u8>]) -> Vec<TrackName> {
@@ -385,21 +453,24 @@ impl RelayState {
         }
     }
 
-    /// Marks the track ended and returns the subscriptions to notify.
-    pub fn end_track(&mut self, track: &TrackName, session_id: SessionId) -> Vec<Subscription> {
+    /// Removes one publisher. The track ends when no publisher remains, and
+    /// the returned subscriptions should then receive PUBLISH_DONE.
+    pub fn end_publish(
+        &mut self,
+        track: &TrackName,
+        session_id: SessionId,
+        request_id: u64,
+    ) -> Vec<Subscription> {
         let Some(entry) = self.tracks.get_mut(track) else {
             return Vec::new();
         };
-        if !entry
-            .publisher
-            .as_ref()
-            .is_some_and(|publisher| publisher.session_id == session_id)
-        {
-            return Vec::new();
+        entry.publishers.remove(&(session_id, request_id));
+        if entry.publishers.is_empty() {
+            entry.end_of_track = true;
+            entry.subscriptions.values().cloned().collect()
+        } else {
+            Vec::new()
         }
-        entry.publisher = None;
-        entry.end_of_track = true;
-        entry.subscriptions.values().cloned().collect()
     }
 
     fn cleanup_session(&mut self, session_id: SessionId) -> RemovedSession {
@@ -408,9 +479,9 @@ impl RelayState {
             .iter()
             .filter(|(_, track)| {
                 track
-                    .publisher
-                    .as_ref()
-                    .is_some_and(|publisher| publisher.session_id == session_id)
+                    .publishers
+                    .keys()
+                    .any(|(publisher, _)| *publisher == session_id)
                     || track
                         .subscriptions
                         .values()
@@ -429,13 +500,13 @@ impl RelayState {
                 let Some(track) = self.tracks.get_mut(&name) else {
                     continue;
                 };
-                let publisher_gone = track
-                    .publisher
-                    .as_ref()
-                    .is_some_and(|publisher| publisher.session_id == session_id);
-                let subscriptions = if publisher_gone {
+                let had_publishers = !track.publishers.is_empty();
+                track
+                    .publishers
+                    .retain(|(publisher, _), _| *publisher != session_id);
+                let last_publisher_gone = had_publishers && track.publishers.is_empty();
+                let subscriptions = if last_publisher_gone {
                     track.end_of_track = true;
-                    track.publisher = None;
                     track.subscriptions.values().cloned().collect()
                 } else {
                     Vec::new()
@@ -443,8 +514,8 @@ impl RelayState {
                 track
                     .subscriptions
                     .retain(|_, subscription| subscription.session_id != session_id);
-                let remove = track.publisher.is_none() && track.subscriptions.is_empty();
-                (publisher_gone, subscriptions, remove)
+                let remove = track.publishers.is_empty() && track.subscriptions.is_empty();
+                (last_publisher_gone, subscriptions, remove)
             };
             if publisher_gone {
                 removed.tracks.push((name.clone(), subscriptions));
@@ -468,6 +539,8 @@ impl RelayState {
         self.namespace_subscriptions
             .retain(|(subscriber, _), _| *subscriber != session_id);
         self.track_subscriptions
+            .retain(|(subscriber, _), _| *subscriber != session_id);
+        self.pending_subscriptions
             .retain(|(subscriber, _), _| *subscriber != session_id);
         removed
     }
@@ -512,7 +585,13 @@ mod tests {
     fn cleanup_removes_publishers_for_the_session() {
         let mut state = RelayState::new();
         let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
-        state.add_publisher(track.clone(), Publisher { session_id: 1 });
+        state.add_publisher(
+            track.clone(),
+            Publisher {
+                session_id: 1,
+                request_id: 0,
+            },
+        );
         assert!(state.tracks.contains_key(&track));
         let removed = state.cleanup_session(1);
         assert!(!state.tracks.contains_key(&track));
@@ -522,7 +601,13 @@ mod tests {
     fn cache_updates_status_and_fetch() {
         let mut state = RelayState::new();
         let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
-        state.add_publisher(track.clone(), Publisher { session_id: 1 });
+        state.add_publisher(
+            track.clone(),
+            Publisher {
+                session_id: 1,
+                request_id: 0,
+            },
+        );
         state.cache_object(
             &track,
             CachedObject {
@@ -547,9 +632,69 @@ mod tests {
     fn end_track_sets_the_fetch_end_flag() {
         let mut state = RelayState::new();
         let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
-        state.add_publisher(track.clone(), Publisher { session_id: 1 });
-        assert!(state.end_track(&track, 1).is_empty());
+        state.add_publisher(
+            track.clone(),
+            Publisher {
+                session_id: 1,
+                request_id: 0,
+            },
+        );
+        assert!(state.end_publish(&track, 1, 0).is_empty());
         let result = state.fetch(&track, None).unwrap();
         assert!(result.end_of_track);
+    }
+
+    #[test]
+    fn track_stays_live_until_every_publisher_ends() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
+        for (session_id, request_id) in [(1, 0), (2, 0)] {
+            state.add_publisher(
+                track.clone(),
+                Publisher {
+                    session_id,
+                    request_id,
+                },
+            );
+        }
+        assert!(state.has_publisher(&track));
+        assert!(state.end_publish(&track, 1, 0).is_empty());
+        assert!(state.has_publisher(&track));
+        assert!(!state.fetch(&track, None).unwrap().end_of_track);
+        assert!(state.end_publish(&track, 2, 0).is_empty());
+        assert!(!state.has_publisher(&track));
+        assert!(state.fetch(&track, None).unwrap().end_of_track);
+    }
+
+    #[test]
+    fn cleanup_keeps_a_track_with_another_publisher() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
+        for (session_id, request_id) in [(1, 0), (2, 0)] {
+            state.add_publisher(
+                track.clone(),
+                Publisher {
+                    session_id,
+                    request_id,
+                },
+            );
+        }
+        let removed = state.cleanup_session(1);
+        assert!(removed.tracks.is_empty());
+        assert!(state.has_publisher(&track));
+    }
+
+    #[test]
+    fn namespace_lookup_requires_a_published_prefix() {
+        let mut state = RelayState::new();
+        let track = TrackName::new(
+            vec![b"moqumoqu".to_vec(), b"room".to_vec()],
+            b"video".to_vec(),
+        );
+        assert!(!state.has_namespace_for(&track));
+        state.add_namespace(vec![b"other".to_vec()], 1, 0);
+        assert!(!state.has_namespace_for(&track));
+        state.add_namespace(vec![b"moqumoqu".to_vec()], 1, 0);
+        assert!(state.has_namespace_for(&track));
     }
 }

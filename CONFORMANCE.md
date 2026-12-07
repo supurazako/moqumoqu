@@ -14,11 +14,12 @@ functionality they need. This project is a **non-relay endpoint subset**: it is
 not a relay, and it does not claim to implement every message. "Conformant" in
 this document means conformant for the messages and behaviours listed below;
 anything not listed is not claimed. Relays MUST implement all messages, so relay
-conformance is the responsibility of the external MOQtail relay. A local M4 demo relay is
-implemented in [`relay/`](relay/README.md) with cache, FETCH, discovery, Range
-Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object/subgroup timeouts,
-future track announcements, Track Property Filters and padding; it is not yet
-a conformant relay.
+conformance is the responsibility of the external MOQtail relay. A local relay
+is implemented in [`relay/`](relay/README.md) with cache, FETCH, discovery,
+Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object/subgroup
+timeouts, future track announcements, Track Property Filters, multiple
+publishers, held subscriptions and padding. M5 is in progress; it is not yet a
+conformant relay.
 
 Even a subset endpoint has mandatory behaviour for messages it does not
 implement: an unknown message type closes the session, and a known but
@@ -118,8 +119,8 @@ ignored. The firmware and host request handlers follow that rule.
 
 13. **Delivery timeouts** (Sections 5.2, 10.1-10.2). Added the parameter and
     property types 0x02/0x06, PUBLISH track properties, and an object timeout
-    check before sending. Subgroup FIN/ack timing is not available from the
-    demo transport, so only the object check is exercised.
+    check before sending. The local relay also waits for the subgroup FIN/ack
+    with `noq::SendStream::stopped()`; the endpoint library does not.
 
 14. **Fill** (Sections 3.4, 9.20.15). Added FILL_PARAMETERS (0x23) encoding and
     parsing. The host `subscribe --fill` requests a fill fetch stream and reads
@@ -167,8 +168,11 @@ ignored. The firmware and host request handlers follow that rule.
 - Endpoint delivery timeout enforcement covers the object send check. The
   local relay implements the subgroup FIN/ack timer with
   `noq::SendStream::stopped()`, but the firmware does not.
-- MAX_FILTER_RANGES is advertised by the client and checked by
-  `validate_range_filters`; the relay still enforces it for the demo.
+- The relay forwards objects from multiple publishers without deduplicating
+  them, and cannot yet request a track from a publisher that only sent
+  PUBLISH_NAMESPACE. Upstream federation and the full interop suite are M5.
+- MAX_FILTER_RANGES is advertised by the client and the relay (32) and checked
+  by `validate_range_filters`.
 - Track Property Filters are applied by the local relay during track
   discovery; the endpoint library only encodes and parses them.
 - Authorization policy (deciding whether a token is acceptable) is left to the
@@ -196,8 +200,8 @@ and the deliberate host-side leniency.
 
 After the fixes:
 
-- `cargo test -p moqumoqu`: 90 passed;
-- `cargo test -p relay`: 13 passed;
+- `cargo test -p moqumoqu`: 92 passed;
+- `cargo test -p relay`: 17 passed;
 - interop client: 7/7 cases against the MOQtail relay;
 - M5Stack: cache FETCH, live datagram video, telemetry/control, and
   SUBSCRIBE_UPDATE pause/resume all work;
@@ -215,8 +219,9 @@ After the fixes:
   USE_VALUE auth token was accepted; PUBLISH_STATE_NOTIFY and PUBLISH_DONE
   reached the subscriber; padding was accepted; a waiting SUBSCRIBE_TRACKS
   received tracks published later; a Track Property Filter selected only
-  matching tracks; the ESP32 cache join drew one cached frame and then live
-  datagrams;
+  matching tracks; a SUBSCRIBE held until its publisher appeared and then
+  received frames; two publishers for one track were both accepted; the ESP32
+  cache join drew one cached frame and then live datagrams;
 - publisher-side FETCH: with the relay cache empty, the relay forwarded FETCH
   upstream and the publisher returned the cached object;
 - GOAWAY: the ESP32 reconnected after the relay restarted, retried while the

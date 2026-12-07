@@ -1,10 +1,10 @@
 # Local MOQT relay
 
-M4 demo relay: cache/FETCH, discovery, Range Filters, fill, auth framing,
-PUBLISH_STATE_NOTIFY and object delivery timeouts.
+M5 in progress: the demo relay now covers the draft-22 message set, multiple
+publishers, held subscriptions and the main relay rules. Upstream federation
+and the full interop suite are still ahead.
 
-This is **not** a conformant relay. Draft-22 requires relays to implement all
-messages; M2 implements only the path below. See
+This is **not** yet a conformant relay. See
 [`docs/relay-design.md`](../docs/relay-design.md) and
 [`docs/relay-goal.md`](../docs/relay-goal.md).
 
@@ -23,15 +23,24 @@ The certificate must contain the name the client validates. The host tools
 connect with TLS name `localhost`, and the demo certificate includes
 `DNS:localhost`.
 
-## What M2 supports
+## What the relay supports
 
-- SETUP exchange and ALPN `moqt-22`.
+- SETUP exchange and ALPN `moqt-22`, including MAX_AUTH_TOKEN_CACHE_SIZE,
+  MAX_FILTER_RANGES, MOQT_IMPLEMENTATION and MAX_REQUEST_UPDATES.
+- Request ID validation: wrong parity or duplicate client Request IDs close
+  the session with INVALID_REQUEST_ID.
 - PUBLISH_NAMESPACE and PUBLISH, with REQUEST_OK.
+- Multiple publishers for the same track. PUBLISH_DONE is sent downstream
+  only after the last publisher ends.
 - SUBSCRIBE with a relay-assigned downstream Track Alias and SUBSCRIBE_OK.
+- A SUBSCRIBE for a not-yet-published track is held when a matching
+  PUBLISH_NAMESPACE exists, then released by the first PUBLISH.
 - Subgroup stream forwarding with the Track Alias rewritten.
 - Object datagram forwarding with the Track Alias rewritten.
 - A bounded per-track cache (600 objects / 4 MiB).
 - TRACK_STATUS with LARGEST_OBJECT.
+- Track properties included in PUBLISH, SUBSCRIBE_OK, TRACK_STATUS_OK and
+  FETCH_OK.
 - FETCH and FETCH_OK served from the cache, including fetch streams.
 - PUBLISH_DONE forwarded to subscribers.
 - Multiple publishers and subscribers with independent downstream aliases.
@@ -50,14 +59,19 @@ connect with TLS name `localhost`, and the demo certificate includes
   timeout resets the stream with DELIVERY_TIMEOUT (0x2).
 - Track Property Filters applied during SUBSCRIBE_TRACKS and future PUBLISH.
 - Padding streams and datagrams are accepted and discarded.
-- Basic REQUEST_UPDATE `FORWARD` handling for pause/resume.
+- REQUEST_UPDATE `FORWARD`, `SUBSCRIBER_PRIORITY` and `GROUP_ORDER` handling.
+- Prefix-overlap rejection for SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS.
+- Range filter count validation against MAX_FILTER_RANGES.
 - Unknown messages close the session; unsupported known requests get
   REQUEST_ERROR NOT_SUPPORTED.
 - Ctrl-C sends GOAWAY and closes the endpoint.
 
-## What M4 does not support yet
+## What M5 still needs
 
-- Upstream relay federation and full relay conformance (M5).
+- Upstream relay federation: sending SUBSCRIBE/FETCH to publishers that only
+  announced a namespace, and connecting relays to other relays.
+- Object deduplication across multiple publishers (SHOULD).
+- The full draft-22 interop suite and the final conformance report.
 - Cache eviction is count/byte bounded but has no TTL.
 
 ## ESP32 compatibility
@@ -118,6 +132,11 @@ cd ~/workspace/moqumoqu-demos/bad-apple
   --prefix moqumoqu
 
 ./video-tool/target/debug/video-tool subscribe-tracks \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --prefix moqumoqu
+
+# Announce a namespace and wait, to exercise a held SUBSCRIBE.
+./video-tool/target/debug/video-tool publish-namespace \
   --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
   --prefix moqumoqu
 

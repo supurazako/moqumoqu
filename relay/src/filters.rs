@@ -98,6 +98,10 @@ impl FilterSet {
         self.location
     }
 
+    pub fn range_filters(&self) -> Vec<(u64, RangeFilter)> {
+        self.ranges.clone()
+    }
+
     pub fn matches_cached_ranges(&self, object: &CachedObject) -> bool {
         let properties = params::parse_properties(&object.properties).unwrap_or_default();
         self.matches_ranges(

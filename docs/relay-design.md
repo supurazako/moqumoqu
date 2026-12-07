@@ -1,6 +1,7 @@
 # Local MOQT relay design
 
-Status: M4 implemented as a demo relay. M5 is planned.
+Status: M5 in progress. The demo relay covers the draft-22 message set and the
+main relay rules; upstream federation and the full interop suite remain.
 
 The first implementation target is [relay-goal.md](relay-goal.md) (M1), now
 implemented in [`relay/`](../relay/README.md).
@@ -42,6 +43,9 @@ Until then, the external MOQtail relay remains the reference for interop tests.
 ### Full relay (M5)
 
 - Every message defined in draft-22 Table 5.
+- Multiple publishers per track and stable track properties.
+- Held SUBSCRIBE requests and prefix-overlap rejection.
+- Request ID, filter-range and setup-limit validation.
 - Upstream relay/publisher behavior where required by relay rules.
 - Request migration, 0-RTT and WebTransport only if the transport layer
   supports them.
@@ -287,10 +291,15 @@ On SIGTERM or Ctrl-C:
 
 ### M5: full relay
 
-- Every draft-22 message and relay rule, upstream federation, request
-  migration and the remaining transport features where supported.
+- Message and relay-rule coverage: all Table 5 messages, request ID and
+  SETUP-limit validation, track properties in every response, multiple
+  publishers, held subscriptions and prefix-overlap rejection. Implemented.
+- Upstream federation: relay-to-publisher SUBSCRIBE/FETCH for namespace-only
+  publishers, and relay-to-relay connections. Remaining.
+- Request migration and the remaining transport features where supported.
+  Remaining.
 - Test: full interop suite and a conformance report that can honestly say
-  "relay conformant".
+  "relay conformant". Remaining.
 
 ## Test plan
 
