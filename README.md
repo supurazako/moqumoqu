@@ -52,6 +52,11 @@ multi-upstream failover and M12 upstream reconnect. The seven interop-client
 cases pass, but transport extensions and full relay meshes remain, so it is
 **not** advertised as fully conformant.
 
+Transport follow-up: [WebTransport and 0-RTT investigation](docs/transport-investigation.md).
+The short version is that a host-only WebTransport gateway is the safer first
+step, while native QUIC 0-RTT needs replay gating and a resumable client
+session store.
+
 Measured envelope (M5Stack Basic, display and client threads running):
 
 | Object size | Publish time | Notes |

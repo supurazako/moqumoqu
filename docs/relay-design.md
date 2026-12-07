@@ -378,6 +378,14 @@ On SIGTERM or Ctrl-C:
   GOAWAY and 127 after reconnect, with no PUBLISH_DONE.
 - Full scope and result: [relay-m12.md](relay-m12.md).
 
+## Transport follow-up
+
+WebTransport and 0-RTT are investigated separately in
+[transport-investigation.md](transport-investigation.md). The recommended
+order is a host-only WebTransport gateway (M13) before native QUIC 0-RTT
+(M14); direct MOQT-over-WebTransport requires a transport abstraction, and
+WebTransport is not practical on the ESP32.
+
 ## Test plan
 
 - Unit tests for cache selection, alias allocation, request parity and filter

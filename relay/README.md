@@ -101,8 +101,10 @@ connect with TLS name `localhost`, and the demo certificate includes
 
 ## What the demo still needs
 
-- WebTransport, 0-RTT and request migration need transport support beyond the
-  demo's native QUIC path.
+- WebTransport, 0-RTT and request migration are assessed in
+  [`docs/transport-investigation.md`](../docs/transport-investigation.md).
+  WebTransport is not practical on the ESP32; native QUIC 0-RTT needs replay
+  gating and a resumable client session store.
 - M11 tries upstreams in order for per-track requests; discovery stays on the
   first upstream. M12 reconnects pull subscriptions after GOAWAY, but push and
   discovery sessions are not reconnected. A full relay mesh is not
