@@ -144,3 +144,5 @@ relay must not be described as "MOQT conformant" at this point.
   are implemented. See [relay-m8.md](relay-m8.md).
 - M9: cache TTL, configurable per-track limits and empty-track pruning are
   implemented. See [relay-m9.md](relay-m9.md).
+- M10: live video batching with `--frames-per-group` is implemented. See
+  [relay-m10.md](relay-m10.md).

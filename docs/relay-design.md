@@ -349,6 +349,15 @@ On SIGTERM or Ctrl-C:
   disables expiry.
 - Full scope and result: [relay-m9.md](relay-m9.md).
 
+### M10: live video batching (implemented)
+
+- Add `publish --frames-per-group N` for subgroup video.
+- Update the host subscriber and firmware to decode every object in a stream.
+- Keep datagram delivery and telemetry/control unchanged.
+- Result: four-frame groups deliver through the relay; `N=1` remains the
+  default.
+- Full scope and result: [relay-m10.md](relay-m10.md).
+
 ## Test plan
 
 - Unit tests for cache selection, alias allocation, request parity and filter

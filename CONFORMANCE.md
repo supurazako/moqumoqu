@@ -229,6 +229,9 @@ After the fixes:
   unlimited local run; datagram stayed around 370 obj/s;
 - M9 cache: expired objects are hidden from FETCH and fill, expired objects
   and empty tracks are pruned, and `--cache-ttl-ms 0` disables expiry;
+- M10 live batching: four video frames per subgroup stream delivered 40
+  frames through the relay; the host subscriber and firmware decode every
+  object in a stream; default one-object streams still pass smoke;
 - namespace publisher: a relay-initiated SUBSCRIBE was accepted and the
   interop `announce-subscribe` case passed;
 - deduplication: repeated `(group, object)` pairs are ignored after the first
