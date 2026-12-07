@@ -2,6 +2,7 @@
 //! PUBLISH, SUBSCRIBE and subgroup/datagram forwarding.
 
 mod cache;
+mod filters;
 mod session;
 mod state;
 

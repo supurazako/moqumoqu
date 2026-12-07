@@ -996,6 +996,32 @@ pub fn parse_publish_skipped(payload: &[u8]) -> DecodeResult<PublishSkipped> {
     })
 }
 
+/// SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS share this body: request ID, a
+/// namespace prefix, and parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamespaceRequest {
+    pub request_id: u64,
+    pub namespace: Vec<Vec<u8>>,
+    pub parameters: Vec<crate::params::Entry>,
+}
+
+pub fn parse_namespace_request(payload: &[u8]) -> DecodeResult<NamespaceRequest> {
+    let (request_id, a) = varint::get(payload)?;
+    let mut offset = a;
+    let namespace = parse_namespace_fields(payload, &mut offset)?;
+    let (param_count, n) = varint::get(&payload[offset..])?;
+    offset += n;
+    let (parameters, used) = crate::params::parse_parameters(&payload[offset..], param_count)?;
+    if offset + used != payload.len() {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(NamespaceRequest {
+        request_id,
+        namespace,
+        parameters,
+    })
+}
+
 /// PUBLISH_NAMESPACE: request ID, namespace prefix, and parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishNamespace {
@@ -1356,6 +1382,24 @@ pub fn encode_subscribe_tracks_with_parameters(
     let mut out = Vec::new();
     put_message(&mut out, SUBSCRIBE_TRACKS, &payload);
     Ok(out)
+}
+
+/// NAMESPACE carries only the suffix below the SUBSCRIBE_NAMESPACE prefix.
+pub fn encode_namespace(suffix: &[&[u8]]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_namespace(&mut payload, suffix);
+    let mut out = Vec::new();
+    put_message(&mut out, NAMESPACE, &payload);
+    out
+}
+
+/// NAMESPACE_DONE carries only the suffix below the prefix.
+pub fn encode_namespace_done(suffix: &[&[u8]]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_namespace(&mut payload, suffix);
+    let mut out = Vec::new();
+    put_message(&mut out, NAMESPACE_DONE, &payload);
+    out
 }
 
 /// NAMESPACE carries the suffix below the subscribed prefix, and optionally a
@@ -2087,5 +2131,35 @@ mod tests {
         let announce = parse_publish_namespace(&payload).unwrap();
         assert_eq!(announce.request_id, 0);
         assert_eq!(announce.namespace, namespace);
+    }
+    #[test]
+    fn namespace_encoders_roundtrip() {
+        let bytes = encode_namespace(&[b"room"]);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, NAMESPACE);
+        assert_eq!(
+            parse_namespace(message.payload).unwrap().suffix,
+            vec![b"room".to_vec()]
+        );
+
+        let bytes = encode_namespace_done(&[b"gone"]);
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, NAMESPACE_DONE);
+        assert_eq!(
+            parse_namespace(message.payload).unwrap().suffix,
+            vec![b"gone".to_vec()]
+        );
+    }
+
+    #[test]
+    fn namespace_request_roundtrip() {
+        let mut payload = Vec::new();
+        varint::put(&mut payload, 0);
+        put_namespace(&mut payload, &[b"moqumoqu"]);
+        put_parameters(&mut payload, &[]).unwrap();
+        let request = parse_namespace_request(&payload).unwrap();
+        assert_eq!(request.request_id, 0);
+        assert_eq!(request.namespace, vec![b"moqumoqu".to_vec()]);
+        assert!(request.parameters.is_empty());
     }
 }

@@ -1,7 +1,7 @@
 # Local MOQT relay
 
-M2 demo relay: enough to move the Bad Apple video from a publisher to a
-subscriber and serve the latest cached group through FETCH.
+M3 demo relay: cache/FETCH, discovery and Range Filters on top of the basic
+publish/subscribe path.
 
 This is **not** a conformant relay. Draft-22 requires relays to implement all
 messages; M2 implements only the path below. See
@@ -34,16 +34,21 @@ connect with TLS name `localhost`, and the demo certificate includes
 - TRACK_STATUS with LARGEST_OBJECT.
 - FETCH and FETCH_OK served from the cache, including fetch streams.
 - PUBLISH_DONE forwarded to subscribers.
+- Multiple publishers and subscribers with independent downstream aliases.
+- Subgroup and Object ID Range Filters, Priority Filters and Object Property
+  Filters, evaluated per subscription and per FETCH.
+- SUBSCRIBE_NAMESPACE with NAMESPACE/NAMESPACE_DONE updates.
+- SUBSCRIBE_TRACKS with pushed PUBLISH and PUBLISH_SKIPPED.
 - Basic REQUEST_UPDATE `FORWARD` handling for pause/resume.
 - Unknown messages close the session; unsupported known requests get
   REQUEST_ERROR NOT_SUPPORTED.
 - Ctrl-C sends GOAWAY and closes the endpoint.
 
-## What M2 does not support yet
+## What M3 does not support yet
 
-- Discovery (SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, NAMESPACE) (M3).
-- Range filters, location filters beyond FETCH selection, fill (M3/M4).
-- Authorization, delivery timeouts, padding and PUBLISH_STATE_NOTIFY (M4).
+- Future track announcements after a SUBSCRIBE_TRACKS request.
+- Fill, authorization, delivery timeouts, padding and PUBLISH_STATE_NOTIFY
+  (M4).
 - Upstream relay federation and full relay conformance (M5).
 - Cache eviction is count/byte bounded but has no TTL.
 
@@ -56,6 +61,8 @@ two algorithms; without that, the ESP32 handshake times out.
 The firmware now completes its TRACK_STATUS + FETCH cache join against this
 relay: it draws one cached frame, subscribes to the live track and continues
 with datagram video. Control pause/resume also works through REQUEST_UPDATE.
+Range Filters are implemented in the relay; the ESP32 subscription filter is
+still the build-time Location Filter from the demo configuration.
 
 ## Test with the host tools
 
@@ -91,6 +98,20 @@ cd ~/workspace/moqumoqu-demos/bad-apple
 ./video-tool/target/debug/video-tool subscribe \
   --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
   --filter next --out /tmp/relay-m2
+
+# Range filter: only video objects with priority 190-210.
+./video-tool/target/debug/video-tool subscribe \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --filter next --range-filter priority:190-210 --out /tmp/relay-m3
+
+# Discovery.
+./video-tool/target/debug/video-tool subscribe-namespace \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --prefix moqumoqu
+
+./video-tool/target/debug/video-tool subscribe-tracks \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --prefix moqumoqu
 ```
 
 Repeat the publisher with `--delivery-mode subgroup` for subgroup forwarding.
@@ -105,6 +126,9 @@ session 1: PUBLISH moqumoqu/video alias 1
 session 2: TRACK_STATUS moqumoqu/video -> Some(Some((1796..., 0)))
 session 2: FETCH moqumoqu/video -> 1 objects, end 1796...:0
 session 3: SUBSCRIBE moqumoqu/video alias 10
+session 4: SUBSCRIBE_NAMESPACE prefix ["moqumoqu"]
+session 5: SUBSCRIBE_TRACKS prefix ["moqumoqu"]
+session 5: pushed PUBLISH moqumoqu/video accepted
 ```
 
 `cargo test -p relay` covers state and cache behaviour. The media and FETCH

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use moqumoqu::{control, data, datagram, fetch, params, varint};
@@ -10,7 +11,10 @@ use noq::{Connection, RecvStream, SendStream};
 use tokio::sync::Mutex;
 
 use crate::cache::CachedObject;
-use crate::state::{Publisher, SessionHandle, SessionId, Shared, Subscription, TrackName};
+use crate::filters::FilterSet;
+use crate::state::{
+    NamespaceSubscription, Publisher, SessionHandle, SessionId, Shared, Subscription, TrackName,
+};
 
 /// Reads complete control messages while preserving any bytes that belong to
 /// the next message.
@@ -74,6 +78,7 @@ pub async fn handle_connection(
         session_id,
         SessionHandle {
             control_send: control_send.clone(),
+            next_request: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         },
     );
 
@@ -163,7 +168,18 @@ pub async fn handle_connection(
         }
     }
 
-    state.write().await.remove_session(session_id);
+    let removed = state.write().await.remove_session(session_id);
+    for namespace in removed.namespaces {
+        notify_namespaces(&state, &namespace, true).await;
+    }
+    for (_track, subscriptions) in removed.tracks {
+        send_publish_done_to(
+            subscriptions,
+            control::publish_done_status::TRACK_ENDED,
+            b"publisher disconnected",
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -172,6 +188,8 @@ enum RequestAction {
     PublishNamespace,
     Publish,
     Subscribe,
+    SubscribeNamespace,
+    SubscribeTracks,
     TrackStatus,
     Fetch,
     RejectNotSupported,
@@ -183,6 +201,8 @@ fn classify_request(kind: u64) -> RequestAction {
         control::PUBLISH_NAMESPACE => RequestAction::PublishNamespace,
         control::PUBLISH => RequestAction::Publish,
         control::SUBSCRIBE => RequestAction::Subscribe,
+        control::SUBSCRIBE_NAMESPACE => RequestAction::SubscribeNamespace,
+        control::SUBSCRIBE_TRACKS => RequestAction::SubscribeTracks,
         control::TRACK_STATUS => RequestAction::TrackStatus,
         control::FETCH => RequestAction::Fetch,
         kind if control::is_request_first(kind) => RequestAction::RejectNotSupported,
@@ -204,12 +224,21 @@ async fn handle_request(
     match classify_request(kind) {
         RequestAction::PublishNamespace => {
             let request = control::parse_publish_namespace(&payload)?;
+            let namespace = request.namespace.clone();
             log::info!(
                 "session {session_id}: PUBLISH_NAMESPACE {} (request {})",
-                TrackName::new(request.namespace.clone(), b"*".to_vec()).label(),
+                TrackName::new(namespace.clone(), b"*".to_vec()).label(),
                 request.request_id
             );
+            state
+                .write()
+                .await
+                .add_namespace(namespace.clone(), session_id, request.request_id);
             send.write_all(&control::encode_request_ok()).await?;
+            notify_namespaces(&state, &namespace, false).await;
+
+            let task_state = state.clone();
+            let task_namespace = namespace.clone();
             tokio::spawn(async move {
                 let _send = send;
                 loop {
@@ -224,6 +253,13 @@ async fn handle_request(
                         }
                         Err(_) => break,
                     }
+                }
+                let removed = task_state
+                    .write()
+                    .await
+                    .remove_namespace(&task_namespace, session_id);
+                if removed {
+                    notify_namespaces(&task_state, &task_namespace, true).await;
                 }
             });
         }
@@ -301,6 +337,8 @@ async fn handle_request(
             let request = control::parse_track_status(&payload)?;
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
             let track_alias = state.read().await.next_alias();
+            let largest = state.read().await.track_status(&track).flatten();
+            let filter = FilterSet::from_parameters(&request.parameters, largest);
             let control = Arc::new(Mutex::new(send));
             let subscription = Subscription {
                 session_id,
@@ -309,6 +347,7 @@ async fn handle_request(
                 connection: connection.clone(),
                 control: control.clone(),
                 forward: true,
+                filter,
             };
             let largest = {
                 let mut state = state.write().await;
@@ -395,6 +434,13 @@ async fn handle_request(
                 let _ = control.lock().await.finish();
             });
         }
+        RequestAction::SubscribeNamespace => {
+            handle_subscribe_namespace(send, reader, payload, session_id, connection, state)
+                .await?;
+        }
+        RequestAction::SubscribeTracks => {
+            handle_subscribe_tracks(send, reader, payload, session_id, connection, state).await?;
+        }
         RequestAction::TrackStatus => {
             let request = control::parse_track_status(&payload)?;
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
@@ -436,8 +482,13 @@ async fn handle_request(
                 .await?;
                 return Ok(());
             };
-            let end = result
+            let filter_set = FilterSet::from_parameters(&request.parameters, result.largest);
+            let objects: Vec<CachedObject> = result
                 .objects
+                .into_iter()
+                .filter(|object| filter_set.matches_cached_ranges(object))
+                .collect();
+            let end = objects
                 .last()
                 .map(|object| (object.group, object.object))
                 .or(result.largest)
@@ -445,7 +496,7 @@ async fn handle_request(
             log::info!(
                 "session {session_id}: FETCH {} -> {} objects, end {}:{}",
                 track.label(),
-                result.objects.len(),
+                objects.len(),
                 end.0,
                 end.1
             );
@@ -454,7 +505,7 @@ async fn handle_request(
 
             let mut bytes = fetch::encode_fetch_header(request.request_id);
             let mut previous = None;
-            for object in result.objects {
+            for object in objects {
                 let input = fetch::FetchObjectInput {
                     group_id: object.group,
                     object_id: object.object,
@@ -497,6 +548,248 @@ async fn handle_request(
     Ok(())
 }
 
+fn namespace_matches_prefix(namespace: &[Vec<u8>], prefix: &[Vec<u8>]) -> bool {
+    prefix.len() <= namespace.len()
+        && namespace
+            .iter()
+            .zip(prefix)
+            .all(|(field, prefix)| field == prefix)
+}
+
+fn namespace_suffix<'a>(namespace: &'a [Vec<u8>], prefix: &[Vec<u8>]) -> Vec<&'a [u8]> {
+    namespace[prefix.len()..]
+        .iter()
+        .map(|field| field.as_slice())
+        .collect()
+}
+
+async fn notify_namespaces(state: &Shared, namespace: &[Vec<u8>], done: bool) {
+    let subscriptions = state.read().await.namespace_subscriptions();
+    for subscription in subscriptions {
+        if !namespace_matches_prefix(namespace, &subscription.prefix) {
+            continue;
+        }
+        let suffix = namespace_suffix(namespace, &subscription.prefix);
+        let message = if done {
+            control::encode_namespace_done(&suffix)
+        } else {
+            control::encode_namespace(&suffix)
+        };
+        let mut send = subscription.control.lock().await;
+        if let Err(error) = send.write_all(&message).await {
+            log::warn!("could not send namespace update: {error}");
+        }
+    }
+}
+
+async fn handle_subscribe_namespace(
+    send: SendStream,
+    mut reader: MessageReader,
+    payload: Vec<u8>,
+    session_id: SessionId,
+    connection: Connection,
+    state: Shared,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let request = control::parse_namespace_request(&payload)?;
+    let prefix = request.namespace.clone();
+    let control = Arc::new(Mutex::new(send));
+    control
+        .lock()
+        .await
+        .write_all(&control::encode_request_ok())
+        .await?;
+
+    let namespaces = state.read().await.known_namespaces();
+    for namespace in namespaces {
+        if namespace_matches_prefix(&namespace, &prefix) {
+            let suffix = namespace_suffix(&namespace, &prefix);
+            control
+                .lock()
+                .await
+                .write_all(&control::encode_namespace(&suffix))
+                .await?;
+        }
+    }
+    log::info!(
+        "session {session_id}: SUBSCRIBE_NAMESPACE prefix {:?}",
+        prefix
+            .iter()
+            .map(|field| String::from_utf8_lossy(field).into_owned())
+            .collect::<Vec<_>>()
+    );
+
+    let key = (session_id, request.request_id);
+    state
+        .write()
+        .await
+        .add_namespace_subscription(NamespaceSubscription {
+            session_id,
+            request_id: request.request_id,
+            prefix,
+            control: control.clone(),
+        });
+
+    let task_state = state.clone();
+    tokio::spawn(async move {
+        if let Ok((kind, _)) = reader.next().await {
+            log::error!("session {session_id}: unexpected SUBSCRIBE_NAMESPACE message {kind:#x}");
+            connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+        }
+        task_state.write().await.remove_namespace_subscription(key);
+    });
+    Ok(())
+}
+
+async fn handle_subscribe_tracks(
+    send: SendStream,
+    mut reader: MessageReader,
+    payload: Vec<u8>,
+    session_id: SessionId,
+    connection: Connection,
+    state: Shared,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let request = control::parse_namespace_request(&payload)?;
+    let prefix = request.namespace.clone();
+    log::info!(
+        "session {session_id}: SUBSCRIBE_TRACKS prefix {:?}",
+        prefix
+            .iter()
+            .map(|field| String::from_utf8_lossy(field).into_owned())
+            .collect::<Vec<_>>()
+    );
+    let mut send = send;
+    send.write_all(&control::encode_request_ok()).await?;
+
+    let tracks = state.read().await.tracks_for_prefix(&prefix);
+    for track in tracks {
+        let (has_publisher, largest) = {
+            let state = state.read().await;
+            (
+                state.has_publisher(&track),
+                state.track_status(&track).flatten(),
+            )
+        };
+        if !has_publisher {
+            log::info!("session {session_id}: PUBLISH_SKIPPED {}", track.label());
+            let suffix = namespace_suffix(&track.namespace, &prefix);
+            send.write_all(&control::encode_publish_skipped(&suffix, &track.track))
+                .await?;
+            continue;
+        }
+
+        let (publish_send, publish_recv) = connection.open_bi().await?;
+        let request_id = state
+            .read()
+            .await
+            .next_server_request(session_id)
+            .unwrap_or(1);
+        let track_alias = state.read().await.next_alias();
+        let namespace: Vec<&[u8]> = track
+            .namespace
+            .iter()
+            .map(|field| field.as_slice())
+            .collect();
+        let publish = control::encode_publish_with_properties(
+            request_id,
+            &namespace,
+            &track.track,
+            track_alias,
+            &[],
+        )?;
+        let mut publish_send = publish_send;
+        publish_send.write_all(&publish).await?;
+
+        let filter = FilterSet::from_parameters(&request.parameters, largest);
+        let control = Arc::new(Mutex::new(publish_send));
+        let subscription = Subscription {
+            session_id,
+            request_id,
+            track_alias,
+            connection: connection.clone(),
+            control: control.clone(),
+            forward: true,
+            filter,
+        };
+        if let Err(error) = state.write().await.add_subscription(&track, subscription) {
+            log::warn!(
+                "session {session_id}: could not register pushed PUBLISH {}: {error}",
+                track.label()
+            );
+        }
+
+        let task_state = state.clone();
+        let task_track = track.clone();
+        let close_connection = connection.clone();
+        let key = (session_id, request_id);
+        let mut publish_reader = MessageReader::new(publish_recv);
+        tokio::spawn(async move {
+            loop {
+                match publish_reader.next().await {
+                    Ok((control::REQUEST_OK, _)) => {
+                        log::info!(
+                            "session {session_id}: pushed PUBLISH {} accepted",
+                            task_track.label()
+                        );
+                    }
+                    Ok((control::REQUEST_UPDATE, payload)) => {
+                        if let Ok(update) = control::parse_request_update(&payload) {
+                            for entry in update.parameters {
+                                if entry.kind == params::FORWARD
+                                    && let params::Value::Uint8(value) = entry.value
+                                {
+                                    task_state.write().await.set_forward(
+                                        &task_track,
+                                        key,
+                                        value != 0,
+                                    );
+                                }
+                            }
+                        }
+                        if let Err(error) = control
+                            .lock()
+                            .await
+                            .write_all(&control::encode_request_ok())
+                            .await
+                        {
+                            log::warn!("could not answer pushed PUBLISH update: {error}");
+                            break;
+                        }
+                    }
+                    Ok((control::REQUEST_ERROR, payload)) => {
+                        log::warn!(
+                            "session {session_id}: pushed PUBLISH {} rejected: {:?}",
+                            task_track.label(),
+                            control::parse_request_error(&payload).ok()
+                        );
+                        break;
+                    }
+                    Ok((kind, _)) => {
+                        log::error!(
+                            "session {session_id}: unexpected pushed PUBLISH message {kind:#x}"
+                        );
+                        close_connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            task_state
+                .write()
+                .await
+                .remove_subscription(&task_track, key);
+        });
+    }
+
+    tokio::spawn(async move {
+        if let Ok((kind, _)) = reader.next().await {
+            log::error!("session {session_id}: unexpected SUBSCRIBE_TRACKS message {kind:#x}");
+            connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+        }
+        let _ = send.finish();
+    });
+    Ok(())
+}
+
 /// Marks a track ended and tells every subscriber with PUBLISH_DONE.
 async fn finish_track(
     state: &Shared,
@@ -506,6 +799,10 @@ async fn finish_track(
     reason: &[u8],
 ) {
     let subscriptions = state.write().await.end_track(track, session_id);
+    send_publish_done_to(subscriptions, status, reason).await;
+}
+
+async fn send_publish_done_to(subscriptions: Vec<Subscription>, status: u64, reason: &[u8]) {
     let message = control::encode_publish_done(status, u64::MAX, reason);
     for subscription in subscriptions {
         let mut send = subscription.control.lock().await;
@@ -593,8 +890,8 @@ async fn forward_data_stream(
     }
     if !cached.is_empty() {
         let mut state = state.write().await;
-        for object in cached {
-            state.cache_object(&track, object);
+        for object in &cached {
+            state.cache_object(&track, object.clone());
         }
     }
 
@@ -603,26 +900,78 @@ async fn forward_data_stream(
         return Ok(());
     }
 
-    let object_bytes = &buffer[header_len..];
     for subscription in subscriptions {
         if !subscription.forward {
             continue;
         }
-        let new_header = data::encode_subgroup_header_for(&header, subscription.track_alias);
-        let mut out = Vec::with_capacity(new_header.len() + object_bytes.len());
-        out.extend_from_slice(&new_header);
-        out.extend_from_slice(object_bytes);
-        match subscription.connection.open_uni().await {
-            Ok(mut send) => {
-                if let Err(error) = send.write_all(&out).await {
-                    log::warn!("could not forward subgroup: {error}");
-                }
-                let _ = send.finish();
-            }
-            Err(error) => log::warn!("could not open forwarding stream: {error}"),
+        let matched: Vec<&CachedObject> = cached
+            .iter()
+            .filter(|object| {
+                let properties = params::parse_properties(&object.properties).unwrap_or_default();
+                subscription.filter.matches(
+                    object.group,
+                    object.object,
+                    object.subgroup_id,
+                    object.priority,
+                    &properties,
+                )
+            })
+            .collect();
+        if matched.is_empty() {
+            continue;
         }
+
+        let mut out_header = header;
+        out_header.end_of_group = header.end_of_group && matched.len() == cached.len();
+        out_header.first_object = header.first_object
+            && matched.first().map(|object| object.object)
+                == cached.first().map(|object| object.object);
+        if out_header.subgroup_id_mode == data::SubgroupIdMode::FirstObject
+            && matched.first().map(|object| object.object)
+                != cached.first().map(|object| object.object)
+        {
+            let original = header
+                .resolved_subgroup_id(cached.first().map(|object| object.object).unwrap_or(0));
+            out_header.subgroup_id_mode = data::SubgroupIdMode::Explicit;
+            out_header.subgroup_id = Some(original);
+        }
+
+        let mut out = data::encode_subgroup_header_for(&out_header, subscription.track_alias);
+        let mut previous: Option<u64> = None;
+        for object in matched {
+            let delta = match previous {
+                None => object.object,
+                Some(previous) => object
+                    .object
+                    .checked_sub(previous)
+                    .and_then(|delta| delta.checked_sub(1))
+                    .unwrap_or(0),
+            };
+            if header.has_properties {
+                out.extend(data::encode_object_with_properties(
+                    delta,
+                    &object.properties,
+                    &object.payload,
+                ));
+            } else {
+                out.extend(data::encode_object(delta, &object.payload));
+            }
+            previous = Some(object.object);
+        }
+
+        tokio::spawn(forward_subgroup_to(subscription, out));
     }
     Ok(())
+}
+
+async fn forward_subgroup_to(subscription: Subscription, bytes: Vec<u8>) {
+    let opened =
+        tokio::time::timeout(Duration::from_secs(1), subscription.connection.open_uni()).await;
+    let Ok(Ok(mut send)) = opened else {
+        return;
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(1), send.write_all(&bytes)).await;
+    let _ = send.finish();
 }
 
 async fn forward_datagram(
@@ -671,7 +1020,15 @@ async fn forward_datagram(
 
     let rest = &data[a + b..];
     for subscription in subscriptions {
-        if !subscription.forward {
+        if !subscription.forward
+            || !subscription.filter.matches(
+                parsed.group_id,
+                parsed.object_id,
+                None,
+                parsed.publisher_priority.unwrap_or(128),
+                &parsed.properties,
+            )
+        {
             continue;
         }
         let mut out = Vec::with_capacity(data.len() + 4);
@@ -707,7 +1064,11 @@ mod tests {
         assert_eq!(classify_request(control::FETCH), RequestAction::Fetch);
         assert_eq!(
             classify_request(control::SUBSCRIBE_NAMESPACE),
-            RequestAction::RejectNotSupported
+            RequestAction::SubscribeNamespace
+        );
+        assert_eq!(
+            classify_request(control::SUBSCRIBE_TRACKS),
+            RequestAction::SubscribeTracks
         );
         assert_eq!(
             classify_request(control::SUBSCRIBE_OK),

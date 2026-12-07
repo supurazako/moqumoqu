@@ -8,6 +8,7 @@ use noq::{Connection, SendStream};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::cache::{CachedObject, ObjectCache};
+use crate::filters::FilterSet;
 
 pub type SessionId = u64;
 pub type Shared = Arc<RwLock<RelayState>>;
@@ -47,6 +48,7 @@ pub struct Subscription {
     pub connection: Connection,
     pub control: Arc<Mutex<SendStream>>,
     pub forward: bool,
+    pub filter: FilterSet,
 }
 
 pub struct Track {
@@ -75,9 +77,34 @@ pub struct FetchResult {
     pub end_of_track: bool,
 }
 
+pub struct RemovedSession {
+    pub namespaces: Vec<Vec<Vec<u8>>>,
+    pub tracks: Vec<(TrackName, Vec<Subscription>)>,
+}
+
 #[derive(Clone)]
 pub struct SessionHandle {
     pub control_send: Arc<Mutex<noq::SendStream>>,
+    pub next_request: Arc<AtomicU64>,
+}
+
+impl SessionHandle {
+    pub fn next_request(&self) -> u64 {
+        self.next_request.fetch_add(2, Ordering::Relaxed)
+    }
+}
+
+#[derive(Clone)]
+pub struct NamespaceSubscription {
+    pub session_id: SessionId,
+    pub request_id: u64,
+    pub prefix: Vec<Vec<u8>>,
+    pub control: Arc<Mutex<noq::SendStream>>,
+}
+
+#[derive(Default)]
+pub struct NamespaceEntry {
+    pub publishers: HashMap<SessionId, u64>,
 }
 
 pub struct RelayState {
@@ -85,6 +112,8 @@ pub struct RelayState {
     next_alias: AtomicU64,
     pub tracks: HashMap<TrackName, Track>,
     pub sessions: HashMap<SessionId, SessionHandle>,
+    pub namespaces: HashMap<Vec<Vec<u8>>, NamespaceEntry>,
+    pub namespace_subscriptions: HashMap<(SessionId, u64), NamespaceSubscription>,
 }
 
 impl RelayState {
@@ -94,6 +123,8 @@ impl RelayState {
             next_alias: AtomicU64::new(10),
             tracks: HashMap::new(),
             sessions: HashMap::new(),
+            namespaces: HashMap::new(),
+            namespace_subscriptions: HashMap::new(),
         }
     }
 
@@ -109,9 +140,15 @@ impl RelayState {
         self.sessions.insert(id, handle);
     }
 
-    pub fn remove_session(&mut self, id: SessionId) {
+    pub fn next_server_request(&self, session_id: SessionId) -> Option<u64> {
+        self.sessions
+            .get(&session_id)
+            .map(SessionHandle::next_request)
+    }
+
+    pub fn remove_session(&mut self, id: SessionId) -> RemovedSession {
         self.sessions.remove(&id);
-        self.cleanup_session(id);
+        self.cleanup_session(id)
     }
 
     pub fn add_publisher(&mut self, track: TrackName, publisher: Publisher) {
@@ -156,6 +193,74 @@ impl RelayState {
             .get(track)
             .map(|entry| entry.subscriptions.values().cloned().collect())
             .unwrap_or_default()
+    }
+
+    pub fn add_namespace(
+        &mut self,
+        namespace: Vec<Vec<u8>>,
+        session_id: SessionId,
+        request_id: u64,
+    ) {
+        self.namespaces
+            .entry(namespace)
+            .or_default()
+            .publishers
+            .insert(session_id, request_id);
+    }
+
+    pub fn remove_namespace(&mut self, namespace: &[Vec<u8>], session_id: SessionId) -> bool {
+        let remove = self
+            .namespaces
+            .get_mut(namespace)
+            .map(|entry| {
+                entry.publishers.remove(&session_id);
+                entry.publishers.is_empty()
+            })
+            .unwrap_or(false);
+        if remove {
+            self.namespaces.remove(namespace);
+        }
+        remove
+    }
+
+    pub fn known_namespaces(&self) -> Vec<Vec<Vec<u8>>> {
+        self.namespaces.keys().cloned().collect()
+    }
+
+    pub fn add_namespace_subscription(&mut self, subscription: NamespaceSubscription) {
+        self.namespace_subscriptions.insert(
+            (subscription.session_id, subscription.request_id),
+            subscription,
+        );
+    }
+
+    pub fn remove_namespace_subscription(&mut self, key: (SessionId, u64)) {
+        self.namespace_subscriptions.remove(&key);
+    }
+
+    pub fn namespace_subscriptions(&self) -> Vec<NamespaceSubscription> {
+        self.namespace_subscriptions.values().cloned().collect()
+    }
+
+    pub fn has_publisher(&self, track: &TrackName) -> bool {
+        self.tracks
+            .get(track)
+            .is_some_and(|entry| entry.publisher.is_some())
+    }
+
+    pub fn tracks_for_prefix(&self, prefix: &[Vec<u8>]) -> Vec<TrackName> {
+        self.tracks
+            .keys()
+            .filter(|track| {
+                prefix.len() <= track.namespace.len()
+                    && track
+                        .namespace
+                        .iter()
+                        .zip(prefix)
+                        .all(|(field, prefix)| field == prefix)
+            })
+            .cloned()
+            .collect()
     }
 
     /// Returns `None` when the track is unknown, otherwise the largest
@@ -204,7 +309,7 @@ impl RelayState {
         entry.subscriptions.values().cloned().collect()
     }
 
-    fn cleanup_session(&mut self, session_id: SessionId) {
+    fn cleanup_session(&mut self, session_id: SessionId) -> RemovedSession {
         let affected: Vec<TrackName> = self
             .tracks
             .iter()
@@ -221,27 +326,55 @@ impl RelayState {
             .map(|(name, _)| name.clone())
             .collect();
 
+        let mut removed = RemovedSession {
+            namespaces: Vec::new(),
+            tracks: Vec::new(),
+        };
+
         for name in affected {
-            let remove = {
+            let (publisher_gone, subscriptions, remove) = {
                 let Some(track) = self.tracks.get_mut(&name) else {
                     continue;
                 };
-                if track
+                let publisher_gone = track
                     .publisher
                     .as_ref()
-                    .is_some_and(|publisher| publisher.session_id == session_id)
-                {
+                    .is_some_and(|publisher| publisher.session_id == session_id);
+                let subscriptions = if publisher_gone {
+                    track.end_of_track = true;
                     track.publisher = None;
-                }
+                    track.subscriptions.values().cloned().collect()
+                } else {
+                    Vec::new()
+                };
                 track
                     .subscriptions
                     .retain(|_, subscription| subscription.session_id != session_id);
-                track.publisher.is_none() && track.subscriptions.is_empty()
+                let remove = track.publisher.is_none() && track.subscriptions.is_empty();
+                (publisher_gone, subscriptions, remove)
             };
+            if publisher_gone {
+                removed.tracks.push((name.clone(), subscriptions));
+            }
             if remove {
                 self.tracks.remove(&name);
             }
         }
+
+        let namespaces: Vec<Vec<Vec<u8>>> = self
+            .namespaces
+            .iter()
+            .filter(|(_, entry)| entry.publishers.contains_key(&session_id))
+            .map(|(namespace, _)| namespace.to_vec())
+            .collect();
+        for namespace in namespaces {
+            if self.remove_namespace(&namespace, session_id) {
+                removed.namespaces.push(namespace);
+            }
+        }
+        self.namespace_subscriptions
+            .retain(|(subscriber, _), _| *subscriber != session_id);
+        removed
     }
 }
 
@@ -286,8 +419,9 @@ mod tests {
         let track = TrackName::new(vec![b"moqumoqu".to_vec()], b"video".to_vec());
         state.add_publisher(track.clone(), Publisher { session_id: 1 });
         assert!(state.tracks.contains_key(&track));
-        state.cleanup_session(1);
+        let removed = state.cleanup_session(1);
         assert!(!state.tracks.contains_key(&track));
+        assert_eq!(removed.tracks.len(), 1);
     }
     #[test]
     fn cache_updates_status_and_fetch() {

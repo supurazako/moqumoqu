@@ -1,6 +1,6 @@
 # Local MOQT relay design
 
-Status: M2 implemented as a demo relay. M3-M5 are planned.
+Status: M3 implemented as a demo relay. M4-M5 are planned.
 
 The first implementation target is [relay-goal.md](relay-goal.md) (M1), now
 implemented in [`relay/`](../relay/README.md).
@@ -262,11 +262,14 @@ On SIGTERM or Ctrl-C:
 - Result: the ESP32 draws one cached frame, then continues with live
   datagrams; PUBLISH_DONE is forwarded to subscribers.
 
-### M3: multiple subscribers and discovery
+### M3: multiple subscribers and discovery (implemented)
 
 - Multiple publishers/subscribers, REQUEST_UPDATE, location/range filters.
 - SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, NAMESPACE, PUBLISH_SKIPPED.
 - Test: range-filter and pause/resume tests from the current README.
+- Result: two subscribers both receive the live stream; priority, object ID,
+  subgroup and object-property filters select as expected; namespace and track
+  discovery return the published namespaces and tracks.
 
 ### M4: fill, auth and notifications
 

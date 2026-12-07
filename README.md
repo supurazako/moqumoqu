@@ -40,10 +40,11 @@ MOQtail reference client and the parity plan.
 
 The demo currently uses an external MOQtail relay. A local relay design is in
 [docs/relay-design.md](docs/relay-design.md), with the first implementation
-target in [docs/relay-goal.md](docs/relay-goal.md). M2 is implemented in
+target in [docs/relay-goal.md](docs/relay-goal.md). M3 is implemented in
 [`relay/`](relay/README.md) as a demo relay: cache, TRACK_STATUS,
-FETCH/FETCH_OK and PUBLISH_DONE work. Discovery, filters and full relay
-conformance are still ahead, so it is **not** a conformant relay yet.
+FETCH/FETCH_OK, PUBLISH_DONE, discovery, multiple subscribers and Range Filters
+work. Fill, authorization and full relay conformance are still ahead, so it is
+**not** a conformant relay yet.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 
