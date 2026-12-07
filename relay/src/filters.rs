@@ -108,6 +108,33 @@ impl FilterSet {
         )
     }
 
+    /// Evaluates only TRACK_PROPERTY_FILTER entries against track properties.
+    pub fn matches_track_properties(&self, properties: &[Entry]) -> bool {
+        let mut sets: BTreeMap<u8, Vec<&(u64, RangeFilter)>> = BTreeMap::new();
+        for entry in &self.ranges {
+            if entry.0 == params::TRACK_PROPERTY_FILTER {
+                sets.entry(entry.1.set_id).or_default().push(entry);
+            }
+        }
+        if sets.is_empty() {
+            return true;
+        }
+        sets.values().any(|set| {
+            set.iter().all(|(_, filter)| {
+                filter
+                    .property_type
+                    .and_then(|kind| properties.iter().find(|entry| entry.kind == kind))
+                    .is_some_and(|entry| {
+                        if let Value::VarInt(value) = entry.value {
+                            filter.matches(value)
+                        } else {
+                            false
+                        }
+                    })
+            })
+        })
+    }
+
     fn matches_ranges(
         &self,
         subgroup_id: Option<u64>,
@@ -211,5 +238,32 @@ mod tests {
         };
         let set = FilterSet::from_parameters(&[filter], None);
         assert!(set.matches(0, 0, None, 128, &[property]));
+    }
+    #[test]
+    fn track_property_filters_match_track_properties() {
+        let filter = Entry {
+            kind: params::TRACK_PROPERTY_FILTER,
+            value: Value::RangeFilter(
+                RangeFilter::new(
+                    0,
+                    Some(0x02),
+                    vec![Range {
+                        start: 500,
+                        end: Some(500),
+                    }],
+                )
+                .unwrap(),
+            ),
+        };
+        let set = FilterSet::from_parameters(&[filter], None);
+        assert!(set.matches_track_properties(&[Entry {
+            kind: 0x02,
+            value: Value::VarInt(500),
+        }]));
+        assert!(!set.matches_track_properties(&[Entry {
+            kind: 0x02,
+            value: Value::VarInt(100),
+        }]));
+        assert!(FilterSet::default().matches_track_properties(&[]));
     }
 }

@@ -16,8 +16,9 @@ this document means conformant for the messages and behaviours listed below;
 anything not listed is not claimed. Relays MUST implement all messages, so relay
 conformance is the responsibility of the external MOQtail relay. A local M4 demo relay is
 implemented in [`relay/`](relay/README.md) with cache, FETCH, discovery, Range
-Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object timeouts and padding;
-it is not yet a conformant relay.
+Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object/subgroup timeouts,
+future track announcements, Track Property Filters and padding; it is not yet
+a conformant relay.
 
 Even a subset endpoint has mandatory behaviour for messages it does not
 implement: an unknown message type closes the session, and a known but
@@ -163,12 +164,13 @@ ignored. The firmware and host request handlers follow that rule.
 - WebTransport and 0-RTT are transport features; the demo uses native QUIC
   through `noq`. GOAWAY is handled by reconnecting and reissuing requests, not
   by moving in-flight requests to a new session.
-- Delivery timeout enforcement covers the object send check, not the QUIC
-  FIN/ack timer for subgroups.
+- Endpoint delivery timeout enforcement covers the object send check. The
+  local relay implements the subgroup FIN/ack timer with
+  `noq::SendStream::stopped()`, but the firmware does not.
 - MAX_FILTER_RANGES is advertised by the client and checked by
   `validate_range_filters`; the relay still enforces it for the demo.
-- Track Property Filters are encoded and parsed but the demo does not filter
-  PUBLISH messages by track properties.
+- Track Property Filters are applied by the local relay during track
+  discovery; the endpoint library only encodes and parses them.
 - Authorization policy (deciding whether a token is acceptable) is left to the
   application; the library provides the token cache and alias resolution.
 
@@ -195,6 +197,7 @@ and the deliberate host-side leniency.
 After the fixes:
 
 - `cargo test -p moqumoqu`: 90 passed;
+- `cargo test -p relay`: 13 passed;
 - interop client: 7/7 cases against the MOQtail relay;
 - M5Stack: cache FETCH, live datagram video, telemetry/control, and
   SUBSCRIBE_UPDATE pause/resume all work;
@@ -210,8 +213,10 @@ After the fixes:
   delivered 0 and 190-210 delivered 39; namespace/track discovery returned
   `moqumoqu`; fill returned one cached frame plus live datagrams; a
   USE_VALUE auth token was accepted; PUBLISH_STATE_NOTIFY and PUBLISH_DONE
-  reached the subscriber; padding was accepted; the ESP32 cache join drew one
-  cached frame and then live datagrams;
+  reached the subscriber; padding was accepted; a waiting SUBSCRIBE_TRACKS
+  received tracks published later; a Track Property Filter selected only
+  matching tracks; the ESP32 cache join drew one cached frame and then live
+  datagrams;
 - publisher-side FETCH: with the relay cache empty, the relay forwarded FETCH
   upstream and the publisher returned the cached object;
 - GOAWAY: the ESP32 reconnected after the relay restarted, retried while the

@@ -38,13 +38,17 @@ connect with TLS name `localhost`, and the demo certificate includes
 - Subgroup and Object ID Range Filters, Priority Filters and Object Property
   Filters, evaluated per subscription and per FETCH.
 - SUBSCRIBE_NAMESPACE with NAMESPACE/NAMESPACE_DONE updates.
-- SUBSCRIBE_TRACKS with pushed PUBLISH and PUBLISH_SKIPPED.
+- SUBSCRIBE_TRACKS with pushed PUBLISH, PUBLISH_SKIPPED and future track
+  announcements.
 - FILL_PARAMETERS with a fill fetch stream served from the cache.
 - AUTHORIZATION_TOKEN processing with a per-session alias cache; the server
   advertises MAX_AUTH_TOKEN_CACHE_SIZE = 4096.
 - PUBLISH_STATE_NOTIFY forwarding to subscribers.
 - OBJECT_DELIVERY_TIMEOUT parameters/track properties, checked before
   forwarding and when selecting fill objects.
+- SUBGROUP_DELIVERY_TIMEOUT using `noq::SendStream::stopped()` after FIN; a
+  timeout resets the stream with DELIVERY_TIMEOUT (0x2).
+- Track Property Filters applied during SUBSCRIBE_TRACKS and future PUBLISH.
 - Padding streams and datagrams are accepted and discarded.
 - Basic REQUEST_UPDATE `FORWARD` handling for pause/resume.
 - Unknown messages close the session; unsupported known requests get
@@ -53,10 +57,6 @@ connect with TLS name `localhost`, and the demo certificate includes
 
 ## What M4 does not support yet
 
-- SUBGROUP_DELIVERY_TIMEOUT's FIN/ack timer (the value is parsed and logged,
-  but the transport does not expose per-stream acknowledgement).
-- Future track announcements after a SUBSCRIBE_TRACKS request.
-- Track Property Filters applied to track selection.
 - Upstream relay federation and full relay conformance (M5).
 - Cache eviction is count/byte bounded but has no TTL.
 
@@ -120,6 +120,11 @@ cd ~/workspace/moqumoqu-demos/bad-apple
 ./video-tool/target/debug/video-tool subscribe-tracks \
   --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
   --prefix moqumoqu
+
+# Track property filter: only tracks with OBJECT_DELIVERY_TIMEOUT 500.
+./video-tool/target/debug/video-tool subscribe-tracks \
+  --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
+  --prefix moqumoqu --range-filter track-property:0x02:500-500
 
 # Fill, auth token and padding.
 ./video-tool/target/debug/video-tool subscribe \

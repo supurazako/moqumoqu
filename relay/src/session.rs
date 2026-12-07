@@ -14,6 +14,7 @@ use crate::cache::CachedObject;
 use crate::filters::FilterSet;
 use crate::state::{
     NamespaceSubscription, Publisher, SessionHandle, SessionId, Shared, Subscription, TrackName,
+    TrackSubscription,
 };
 
 /// Reads complete control messages while preserving any bytes that belong to
@@ -366,21 +367,39 @@ async fn handle_request(
                 .add_publisher(track.clone(), Publisher { session_id });
             let object_timeout =
                 timeout_parameter(&request.properties, params::OBJECT_DELIVERY_TIMEOUT);
-            if let Some(timeout) =
-                timeout_parameter(&request.properties, params::SUBGROUP_DELIVERY_TIMEOUT)
-            {
-                log::info!(
-                    "track {}: subgroup timeout {:?} (FIN/ack timer not enforced)",
-                    track.label(),
-                    timeout
-                );
-            }
-            state.write().await.set_timeouts(&track, object_timeout);
+            let subgroup_timeout =
+                timeout_parameter(&request.properties, params::SUBGROUP_DELIVERY_TIMEOUT);
+            state
+                .write()
+                .await
+                .set_timeouts(&track, object_timeout, subgroup_timeout);
+            state
+                .write()
+                .await
+                .set_track_properties(&track, request.properties.clone());
             aliases
                 .lock()
                 .await
                 .insert(request.track_alias, track.clone());
             send.write_all(&control::encode_request_ok()).await?;
+
+            let track_subscriptions = state.read().await.track_subscriptions_for(&track);
+            for subscription in track_subscriptions {
+                if let Err(error) = push_publish(
+                    &state,
+                    &subscription.connection,
+                    subscription.session_id,
+                    &track,
+                    &subscription.parameters,
+                )
+                .await
+                {
+                    log::warn!(
+                        "session {session_id}: could not push new track {}: {error}",
+                        track.label()
+                    );
+                }
+            }
 
             let publish_state = state.clone();
             let publish_track = track.clone();
@@ -481,14 +500,8 @@ async fn handle_request(
             };
             let object_timeout =
                 timeout_parameter(&request.parameters, params::OBJECT_DELIVERY_TIMEOUT);
-            if let Some(timeout) =
-                timeout_parameter(&request.parameters, params::SUBGROUP_DELIVERY_TIMEOUT)
-            {
-                log::info!(
-                    "session {session_id}: subgroup timeout {:?} (FIN/ack timer not enforced)",
-                    timeout
-                );
-            }
+            let subgroup_timeout =
+                timeout_parameter(&request.parameters, params::SUBGROUP_DELIVERY_TIMEOUT);
             let effective_object_timeout = min_timeout(object_timeout, track_timeout);
             let filter = FilterSet::from_parameters(&request.parameters, largest);
             let subscription_location = filter.location();
@@ -502,6 +515,7 @@ async fn handle_request(
                 forward: true,
                 filter,
                 object_timeout,
+                subgroup_timeout,
             };
             let largest = {
                 let mut state = state.write().await;
@@ -827,6 +841,121 @@ async fn handle_subscribe_namespace(
     Ok(())
 }
 
+async fn push_publish(
+    state: &Shared,
+    connection: &Connection,
+    session_id: SessionId,
+    track: &TrackName,
+    parameters: &[params::Entry],
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let (publish_send, publish_recv) = connection.open_bi().await?;
+    let (request_id, track_alias, largest) = {
+        let state = state.read().await;
+        (
+            state.next_server_request(session_id).unwrap_or(1),
+            state.next_alias(),
+            state.track_status(track).flatten(),
+        )
+    };
+    let namespace: Vec<&[u8]> = track
+        .namespace
+        .iter()
+        .map(|field| field.as_slice())
+        .collect();
+    let publish = control::encode_publish_with_properties(
+        request_id,
+        &namespace,
+        &track.track,
+        track_alias,
+        &[],
+    )?;
+    let mut publish_send = publish_send;
+    publish_send.write_all(&publish).await?;
+
+    let filter = FilterSet::from_parameters(parameters, largest);
+    let control = Arc::new(Mutex::new(publish_send));
+    let subscription = Subscription {
+        session_id,
+        request_id,
+        track_alias,
+        connection: connection.clone(),
+        control: control.clone(),
+        forward: true,
+        filter,
+        object_timeout: timeout_parameter(parameters, params::OBJECT_DELIVERY_TIMEOUT),
+        subgroup_timeout: timeout_parameter(parameters, params::SUBGROUP_DELIVERY_TIMEOUT),
+    };
+    if let Err(error) = state.write().await.add_subscription(track, subscription) {
+        return Err(format!(
+            "could not register pushed PUBLISH {}: {error}",
+            track.label()
+        )
+        .into());
+    }
+
+    let task_state = state.clone();
+    let task_track = track.clone();
+    let close_connection = connection.clone();
+    let key = (session_id, request_id);
+    let mut publish_reader = MessageReader::new(publish_recv);
+    tokio::spawn(async move {
+        loop {
+            match publish_reader.next().await {
+                Ok((control::REQUEST_OK, _)) => {
+                    log::info!(
+                        "session {session_id}: pushed PUBLISH {} accepted",
+                        task_track.label()
+                    );
+                }
+                Ok((control::REQUEST_UPDATE, payload)) => {
+                    if let Ok(update) = control::parse_request_update(&payload) {
+                        for entry in update.parameters {
+                            if entry.kind == params::FORWARD
+                                && let params::Value::Uint8(value) = entry.value
+                            {
+                                task_state
+                                    .write()
+                                    .await
+                                    .set_forward(&task_track, key, value != 0);
+                            }
+                        }
+                    }
+                    if let Err(error) = control
+                        .lock()
+                        .await
+                        .write_all(&control::encode_request_ok())
+                        .await
+                    {
+                        log::warn!("could not answer pushed PUBLISH update: {error}");
+                        break;
+                    }
+                }
+                Ok((control::REQUEST_ERROR, payload)) => {
+                    log::warn!(
+                        "session {session_id}: pushed PUBLISH {} rejected: {:?}",
+                        task_track.label(),
+                        control::parse_request_error(&payload).ok()
+                    );
+                    break;
+                }
+                Ok((kind, _)) => {
+                    log::error!(
+                        "session {session_id}: unexpected pushed PUBLISH message {kind:#x}"
+                    );
+                    close_connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        task_state
+            .write()
+            .await
+            .remove_subscription(&task_track, key);
+    });
+    Ok(())
+}
+
 async fn handle_subscribe_tracks(
     mut send: SendStream,
     mut reader: MessageReader,
@@ -849,15 +978,16 @@ async fn handle_subscribe_tracks(
     );
     send.write_all(&control::encode_request_ok()).await?;
 
+    let track_filter = FilterSet::from_parameters(&request.parameters, None);
     let tracks = state.read().await.tracks_for_prefix(&prefix);
     for track in tracks {
-        let (has_publisher, largest) = {
+        let (has_publisher, properties) = {
             let state = state.read().await;
-            (
-                state.has_publisher(&track),
-                state.track_status(&track).flatten(),
-            )
+            (state.has_publisher(&track), state.track_properties(&track))
         };
+        if !track_filter.matches_track_properties(&properties) {
+            continue;
+        }
         if !has_publisher {
             log::info!("session {session_id}: PUBLISH_SKIPPED {}", track.label());
             let suffix = namespace_suffix(&track.namespace, &prefix);
@@ -865,117 +995,38 @@ async fn handle_subscribe_tracks(
                 .await?;
             continue;
         }
-
-        let (publish_send, publish_recv) = connection.open_bi().await?;
-        let request_id = state
-            .read()
-            .await
-            .next_server_request(session_id)
-            .unwrap_or(1);
-        let track_alias = state.read().await.next_alias();
-        let namespace: Vec<&[u8]> = track
-            .namespace
-            .iter()
-            .map(|field| field.as_slice())
-            .collect();
-        let publish = control::encode_publish_with_properties(
-            request_id,
-            &namespace,
-            &track.track,
-            track_alias,
-            &[],
-        )?;
-        let mut publish_send = publish_send;
-        publish_send.write_all(&publish).await?;
-
-        let filter = FilterSet::from_parameters(&request.parameters, largest);
-        let control = Arc::new(Mutex::new(publish_send));
-        let subscription = Subscription {
-            session_id,
-            request_id,
-            track_alias,
-            connection: connection.clone(),
-            control: control.clone(),
-            forward: true,
-            filter,
-            object_timeout: timeout_parameter(&request.parameters, params::OBJECT_DELIVERY_TIMEOUT),
-        };
-        if let Err(error) = state.write().await.add_subscription(&track, subscription) {
+        if let Err(error) =
+            push_publish(&state, &connection, session_id, &track, &request.parameters).await
+        {
             log::warn!(
-                "session {session_id}: could not register pushed PUBLISH {}: {error}",
+                "session {session_id}: could not push {}: {error}",
                 track.label()
             );
         }
-
-        let task_state = state.clone();
-        let task_track = track.clone();
-        let close_connection = connection.clone();
-        let key = (session_id, request_id);
-        let mut publish_reader = MessageReader::new(publish_recv);
-        tokio::spawn(async move {
-            loop {
-                match publish_reader.next().await {
-                    Ok((control::REQUEST_OK, _)) => {
-                        log::info!(
-                            "session {session_id}: pushed PUBLISH {} accepted",
-                            task_track.label()
-                        );
-                    }
-                    Ok((control::REQUEST_UPDATE, payload)) => {
-                        if let Ok(update) = control::parse_request_update(&payload) {
-                            for entry in update.parameters {
-                                if entry.kind == params::FORWARD
-                                    && let params::Value::Uint8(value) = entry.value
-                                {
-                                    task_state.write().await.set_forward(
-                                        &task_track,
-                                        key,
-                                        value != 0,
-                                    );
-                                }
-                            }
-                        }
-                        if let Err(error) = control
-                            .lock()
-                            .await
-                            .write_all(&control::encode_request_ok())
-                            .await
-                        {
-                            log::warn!("could not answer pushed PUBLISH update: {error}");
-                            break;
-                        }
-                    }
-                    Ok((control::REQUEST_ERROR, payload)) => {
-                        log::warn!(
-                            "session {session_id}: pushed PUBLISH {} rejected: {:?}",
-                            task_track.label(),
-                            control::parse_request_error(&payload).ok()
-                        );
-                        break;
-                    }
-                    Ok((kind, _)) => {
-                        log::error!(
-                            "session {session_id}: unexpected pushed PUBLISH message {kind:#x}"
-                        );
-                        close_connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
-                        break;
-                    }
-                    Err(_) => break,
-                }
-            }
-            task_state
-                .write()
-                .await
-                .remove_subscription(&task_track, key);
-        });
     }
 
+    let control = Arc::new(Mutex::new(send));
+    state
+        .write()
+        .await
+        .add_track_subscription(TrackSubscription {
+            session_id,
+            request_id: request.request_id,
+            prefix,
+            parameters: request.parameters.clone(),
+            connection: connection.clone(),
+        });
+
+    let task_state = state.clone();
+    let task_control = control.clone();
+    let key = (session_id, request.request_id);
     tokio::spawn(async move {
         if let Ok((kind, _)) = reader.next().await {
             log::error!("session {session_id}: unexpected SUBSCRIBE_TRACKS message {kind:#x}");
             connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
         }
-        let _ = send.finish();
+        task_state.write().await.remove_track_subscription(key);
+        let _ = task_control.lock().await.finish();
     });
     Ok(())
 }
@@ -1151,11 +1202,12 @@ async fn forward_data_stream(
         }
     }
 
-    let (subscriptions, track_timeout) = {
+    let (subscriptions, track_timeout, track_subgroup_timeout) = {
         let state = state.read().await;
         (
             state.subscriptions_for(&track),
             state.track_object_timeout(&track),
+            state.track_subgroup_timeout(&track),
         )
     };
     if subscriptions.is_empty() {
@@ -1225,19 +1277,32 @@ async fn forward_data_stream(
             previous = Some(object.object);
         }
 
-        tokio::spawn(forward_subgroup_to(subscription, out));
+        let subgroup_timeout = min_timeout(subscription.subgroup_timeout, track_subgroup_timeout);
+        tokio::spawn(forward_subgroup_to(subscription, out, subgroup_timeout));
     }
     Ok(())
 }
 
-async fn forward_subgroup_to(subscription: Subscription, bytes: Vec<u8>) {
+async fn forward_subgroup_to(
+    subscription: Subscription,
+    bytes: Vec<u8>,
+    subgroup_timeout: Option<Duration>,
+) {
     let opened =
         tokio::time::timeout(Duration::from_secs(1), subscription.connection.open_uni()).await;
     let Ok(Ok(mut send)) = opened else {
         return;
     };
     let _ = tokio::time::timeout(Duration::from_secs(1), send.write_all(&bytes)).await;
-    let _ = send.finish();
+    if send.finish().is_err() {
+        return;
+    }
+    if let Some(timeout) = subgroup_timeout {
+        let stopped = send.stopped();
+        if tokio::time::timeout(timeout, stopped).await.is_err() {
+            let _ = send.reset(noq::VarInt::from_u32(2));
+        }
+    }
 }
 
 async fn forward_datagram(

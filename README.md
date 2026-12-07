@@ -43,8 +43,9 @@ The demo currently uses an external MOQtail relay. A local relay design is in
 target in [docs/relay-goal.md](docs/relay-goal.md). M4 is implemented in
 [`relay/`](relay/README.md) as a demo relay: cache, TRACK_STATUS,
 FETCH/FETCH_OK, PUBLISH_DONE, discovery, multiple subscribers, Range Filters,
-fill, auth framing, PUBLISH_STATE_NOTIFY, object timeouts and padding work.
-Full relay conformance is still ahead, so it is **not** a conformant relay yet.
+fill, auth framing, PUBLISH_STATE_NOTIFY, object and subgroup timeouts, future
+track announcements, Track Property Filters and padding work. Full relay
+conformance is still ahead, so it is **not** a conformant relay yet.
 
 Measured envelope (M5Stack Basic, display and client threads running):
 

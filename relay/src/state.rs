@@ -51,6 +51,7 @@ pub struct Subscription {
     pub forward: bool,
     pub filter: FilterSet,
     pub object_timeout: Option<Duration>,
+    pub subgroup_timeout: Option<Duration>,
 }
 
 pub struct Track {
@@ -60,6 +61,8 @@ pub struct Track {
     pub cache: ObjectCache,
     pub end_of_track: bool,
     pub object_timeout: Option<Duration>,
+    pub subgroup_timeout: Option<Duration>,
+    pub properties: Vec<moqumoqu::params::Entry>,
 }
 
 impl Track {
@@ -71,6 +74,8 @@ impl Track {
             cache: ObjectCache::new(600, 4 * 1024 * 1024),
             end_of_track: false,
             object_timeout: None,
+            subgroup_timeout: None,
+            properties: Vec::new(),
         }
     }
 }
@@ -112,6 +117,15 @@ pub struct NamespaceEntry {
     pub publishers: HashMap<SessionId, u64>,
 }
 
+#[derive(Clone)]
+pub struct TrackSubscription {
+    pub session_id: SessionId,
+    pub request_id: u64,
+    pub prefix: Vec<Vec<u8>>,
+    pub parameters: Vec<moqumoqu::params::Entry>,
+    pub connection: Connection,
+}
+
 pub struct RelayState {
     next_session: AtomicU64,
     next_alias: AtomicU64,
@@ -119,6 +133,7 @@ pub struct RelayState {
     pub sessions: HashMap<SessionId, SessionHandle>,
     pub namespaces: HashMap<Vec<Vec<u8>>, NamespaceEntry>,
     pub namespace_subscriptions: HashMap<(SessionId, u64), NamespaceSubscription>,
+    pub track_subscriptions: HashMap<(SessionId, u64), TrackSubscription>,
 }
 
 impl RelayState {
@@ -130,6 +145,7 @@ impl RelayState {
             sessions: HashMap::new(),
             namespaces: HashMap::new(),
             namespace_subscriptions: HashMap::new(),
+            track_subscriptions: HashMap::new(),
         }
     }
 
@@ -162,9 +178,15 @@ impl RelayState {
         entry.end_of_track = false;
     }
 
-    pub fn set_timeouts(&mut self, track: &TrackName, object_timeout: Option<Duration>) {
+    pub fn set_timeouts(
+        &mut self,
+        track: &TrackName,
+        object_timeout: Option<Duration>,
+        subgroup_timeout: Option<Duration>,
+    ) {
         if let Some(entry) = self.tracks.get_mut(track) {
             entry.object_timeout = object_timeout;
+            entry.subgroup_timeout = subgroup_timeout;
         }
     }
 
@@ -172,6 +194,60 @@ impl RelayState {
         self.tracks
             .get(track)
             .and_then(|entry| entry.object_timeout)
+    }
+
+    pub fn track_subgroup_timeout(&self, track: &TrackName) -> Option<Duration> {
+        self.tracks
+            .get(track)
+            .and_then(|entry| entry.subgroup_timeout)
+    }
+
+    pub fn set_track_properties(
+        &mut self,
+        track: &TrackName,
+        properties: Vec<moqumoqu::params::Entry>,
+    ) {
+        if let Some(entry) = self.tracks.get_mut(track) {
+            entry.properties = properties;
+        }
+    }
+
+    pub fn track_properties(&self, track: &TrackName) -> Vec<moqumoqu::params::Entry> {
+        self.tracks
+            .get(track)
+            .map(|entry| entry.properties.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn add_track_subscription(&mut self, subscription: TrackSubscription) {
+        self.track_subscriptions.insert(
+            (subscription.session_id, subscription.request_id),
+            subscription,
+        );
+    }
+
+    pub fn remove_track_subscription(&mut self, key: (SessionId, u64)) {
+        self.track_subscriptions.remove(&key);
+    }
+
+    /// Returns track-discovery subscriptions whose prefix and Track Property
+    /// Filters match `track`.
+    pub fn track_subscriptions_for(&self, track: &TrackName) -> Vec<TrackSubscription> {
+        let properties = self.track_properties(track);
+        self.track_subscriptions
+            .values()
+            .filter(|subscription| {
+                track.namespace.len() >= subscription.prefix.len()
+                    && track
+                        .namespace
+                        .iter()
+                        .zip(&subscription.prefix)
+                        .all(|(field, prefix)| field == prefix)
+                    && crate::filters::FilterSet::from_parameters(&subscription.parameters, None)
+                        .matches_track_properties(&properties)
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn add_subscription(
@@ -390,6 +466,8 @@ impl RelayState {
             }
         }
         self.namespace_subscriptions
+            .retain(|(subscriber, _), _| *subscriber != session_id);
+        self.track_subscriptions
             .retain(|(subscriber, _), _| *subscriber != session_id);
         removed
     }

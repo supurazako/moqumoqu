@@ -276,11 +276,14 @@ On SIGTERM or Ctrl-C:
 - FILL_PARAMETERS and fill fetch streams from cache.
 - Authorization token cache and advertised MAX_AUTH_TOKEN_CACHE_SIZE.
 - PUBLISH_STATE_NOTIFY forwarding, object delivery timeouts, padding.
+- Future track announcements after SUBSCRIBE_TRACKS.
+- Track Property Filters on track discovery.
 - Test: auth token, fill, padding and notification cases.
 - Result: fill returned a cached frame plus live video; a USE_VALUE token was
   accepted; PUBLISH_STATE_NOTIFY and PUBLISH_DONE reached the subscriber;
-  padding stream/datagram were accepted and ignored; 1 ms object expiry is
-  covered by a unit test.
+  padding stream/datagram were accepted and ignored; future tracks were pushed
+  to a waiting discovery subscriber; Track Property Filters selected matching
+  tracks; subgroup streams use `stopped()` for the FIN/ack timeout.
 
 ### M5: full relay
 
