@@ -1,0 +1,13 @@
+[package]
+name = "moqumoqu-client"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+moqumoqu = { path = "../moqumoqu" }
+noq = { version = "1.5.0", default-features = false, features = ["runtime-tokio", "rustls"] }
+tokio = { version = "1", features = ["net", "rt", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+getrandom = "0.4"
+hmac = "0.13"
+sha2 = { version = "0.11", default-features = false }

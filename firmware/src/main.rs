@@ -1,5 +1,4 @@
 mod moq_client;
-mod quic_crypto_provider;
 
 use esp_idf_svc::hal::{
     delay::FreeRtos,

@@ -5,21 +5,18 @@
 
 use std::{
     error::Error,
-    net::UdpSocket,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
-use rustls::{
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    pki_types::{CertificateDer, ServerName, UnixTime},
-    DigitallySignedStruct, SignatureScheme,
-};
-
 use esp_idf_svc::io::vfs::MountedEventfs;
-use hmac::{KeyInit as _, Mac as _};
-
-use crate::quic_crypto_provider;
+use moqumoqu_client::{
+    connect::{ConnectOptions, connect},
+    control::read_message,
+    session::exchange_setup,
+    stream::{StreamReadError, read_stream_objects},
+};
+use moqumoqu_esp::quic_crypto_provider;
 
 const NAMESPACE: &[u8] = b"moqumoqu";
 const TRACK: &[u8] = b"text";
@@ -49,17 +46,6 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
     let server_addr: std::net::SocketAddr = env!("QUIC_SERVER_ADDR").parse()?;
     let provider = Arc::new(quic_crypto_provider::provider());
     let server_cert: &[u8] = include_bytes!(env!("QUIC_SERVER_CERT_PATH"));
-    let mut tls_config = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(PinnedCert {
-            cert: server_cert.to_vec(),
-            provider,
-        }))
-        .with_no_client_auth();
-    tls_config.alpn_protocols = vec![moqumoqu::ALPN.to_vec()];
-    let quic_config = noq::crypto::rustls::QuicClientConfig::try_from(tls_config)?;
-    let mut client_config = noq::ClientConfig::new(Arc::new(quic_config));
     let mut transport = noq::TransportConfig::default();
     transport
         .max_concurrent_bidi_streams(2u32.into())
@@ -67,36 +53,35 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
         .stream_receive_window(4096u32.into())
         .receive_window(8_192u32.into())
         .send_window(8_192);
-    client_config.transport_config(Arc::new(transport));
-
-    let mut key = [0; 64];
-    getrandom::fill(&mut key).map_err(|error| format!("could not generate reset key: {error}"))?;
-    let endpoint_config = noq::EndpointConfig::new(Arc::new(ResetKey(key)));
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
-    let endpoint = noq::Endpoint::new(endpoint_config, None, socket, Arc::new(noq::TokioRuntime))?;
-    endpoint.set_default_client_config(client_config);
 
     log::info!("Connecting to MOQT relay at {server_addr}");
-    let connecting = endpoint.connect(server_addr, "localhost")?;
-    let connection = tokio::time::timeout(Duration::from_secs(10), connecting)
-        .await
-        .map_err(|_| "QUIC handshake timed out")??;
+    let (_endpoint, connection) = connect(ConnectOptions {
+        server_addr,
+        server_name: "localhost",
+        server_cert_der: server_cert,
+        provider,
+        transport,
+        handshake_timeout: Duration::from_secs(10),
+    })
+    .await?;
     log::info!("QUIC connection established");
 
-    let mut control_send = connection.open_uni().await?;
     let authority = server_addr.to_string();
-    control_send
-        .write_all(&moqumoqu::control::encode_setup(
-            b"/",
-            authority.as_bytes(),
-        ))
-        .await?;
-    let mut server_control = connection.accept_uni().await?;
-    let server_setup = read_message(&mut server_control).await?;
-    if server_setup.kind != moqumoqu::control::SETUP {
-        connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
-        return Err(format!("expected SETUP, got {:#x}", server_setup.kind).into());
-    }
+    let setup_message = moqumoqu::control::encode_setup(b"/", authority.as_bytes());
+    let control = match exchange_setup(&connection, &setup_message).await {
+        Ok(control) => control,
+        Err(error) => {
+            if matches!(
+                error,
+                moqumoqu_client::session::SetupError::UnexpectedMessage(_)
+            ) {
+                connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+            }
+            return Err(error.into());
+        }
+    };
+    let _control_send = control.send;
+    let server_control = control.recv;
     log::info!("SETUP exchange complete");
     tokio::spawn(watch_control(connection.clone(), server_control));
 
@@ -380,140 +365,40 @@ async fn publish_text_objects(
     Ok(())
 }
 
-async fn read_message(
-    recv: &mut noq::RecvStream,
-) -> Result<moqumoqu::control::Message<'static>, Box<dyn Error>> {
-    let mut buffer = Vec::new();
-    loop {
-        if let Ok(message) = moqumoqu::control::parse_message(&buffer) {
-            let payload: &'static [u8] = Box::leak(message.payload.to_vec().into_boxed_slice());
-            return Ok(moqumoqu::control::Message {
-                kind: message.kind,
-                payload,
-                consumed: message.consumed,
-            });
-        }
-        let mut chunk = [0u8; 512];
-        match tokio::time::timeout(Duration::from_secs(5), recv.read(&mut chunk)).await {
-            Ok(Ok(Some(n))) if n > 0 => buffer.extend_from_slice(&chunk[..n]),
-            Ok(Ok(_)) => return Err("control stream closed".into()),
-            Ok(Err(error)) => return Err(error.into()),
-            Err(_) => return Err("timed out waiting for a control message".into()),
-        }
-    }
-}
-
 async fn read_data_stream(mut stream: noq::RecvStream) -> Result<(), Box<dyn Error>> {
-    let mut buffer = Vec::new();
-    let mut header: Option<moqumoqu::data::SubgroupHeader> = None;
-    let mut previous_object_id = None;
-    let mut eof = false;
-
-    while !eof || !buffer.is_empty() {
-        if header.is_none() {
-            if let Ok((kind, _)) = moqumoqu::varint::get(&buffer) {
-                if moqumoqu::data::is_padding_stream(kind) {
-                    let mut chunk = [0u8; 512];
-                    while let Ok(Some(n)) = stream.read(&mut chunk).await {
-                        if n == 0 {
-                            break;
-                        }
-                    }
-                    return Ok(());
-                }
-            }
-            if let Ok((parsed, consumed)) = moqumoqu::data::parse_subgroup_header(&buffer) {
-                buffer.drain(..consumed);
-                header = Some(parsed);
-            }
-        }
-
-        if let Some(parsed) = header {
-            if let Ok(object_header) = moqumoqu::data::parse_object_header(
-                &buffer,
-                previous_object_id,
-                parsed.has_properties,
-            ) {
-                if let Some(payload_len) = object_header.payload_len {
-                    if payload_len > MAX_OBJECT_BYTES {
-                        log::warn!(
-                            "Object of {payload_len} bytes exceeds the {} byte limit; dropping the stream",
-                            MAX_OBJECT_BYTES
-                        );
-                        return Ok(());
+    let result = read_stream_objects(
+        &mut stream,
+        MAX_OBJECT_BYTES,
+        MAX_RECEIVE_BUFFER,
+        |object| {
+            if let Some(payload) = object.object.payload {
+                if payload.len() > 256 {
+                    log::info!("Object: {} bytes", payload.len());
+                } else {
+                    let text = String::from_utf8_lossy(payload);
+                    log::info!("Text object: {text}");
+                    if let Ok(mut last) = LAST_MESSAGE.lock() {
+                        last.clear();
+                        last.push_str(&text);
                     }
                 }
             }
-
-            while let Ok((object, consumed)) =
-                moqumoqu::data::parse_object(&buffer, previous_object_id, parsed.has_properties)
-            {
-                if let Some(payload) = object.payload {
-                    if payload.len() > 256 {
-                        log::info!("Object: {} bytes", payload.len());
-                    } else {
-                        let text = String::from_utf8_lossy(payload);
-                        log::info!("Text object: {text}");
-                        if let Ok(mut last) = LAST_MESSAGE.lock() {
-                            last.clear();
-                            last.push_str(&text);
-                        }
-                    }
-                }
-                previous_object_id = Some(object.object_id);
-                buffer.drain(..consumed);
-            }
+        },
+    )
+    .await;
+    match result {
+        Ok(()) => Ok(()),
+        Err(StreamReadError::ObjectTooLarge { len, limit }) => {
+            log::warn!(
+                "Object of {len} bytes exceeds the {limit} byte limit; dropping the stream"
+            );
+            Ok(())
         }
-
-        if eof {
-            break;
+        Err(StreamReadError::BufferLimit { limit }) => {
+            log::warn!("Object exceeds {limit} bytes; dropping the stream");
+            Ok(())
         }
-
-        let mut chunk = [0u8; 512];
-        match stream.read(&mut chunk).await? {
-            Some(n) if n > 0 => {
-                if buffer.len() + n > MAX_RECEIVE_BUFFER {
-                    log::warn!(
-                        "Object exceeds {} bytes; dropping the stream",
-                        MAX_RECEIVE_BUFFER
-                    );
-                    return Ok(());
-                }
-                buffer.extend_from_slice(&chunk[..n]);
-            }
-            _ => eof = true,
-        }
-    }
-
-    Ok(())
-}
-
-// Adapted from n0-computer/iroh-esp32-examples, noq-interop/noq-esp32-c6/src/keys.rs.
-// See ../LICENSE-iroh-esp32-examples.
-struct ResetKey([u8; 64]);
-
-impl ResetKey {
-    fn mac(&self, data: &[u8]) -> hmac::Hmac<sha2::Sha256> {
-        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&self.0)
-            .expect("HMAC accepts any key length");
-        mac.update(data);
-        mac
-    }
-}
-
-impl noq::crypto::HmacKey for ResetKey {
-    fn sign(&self, data: &[u8], signature_out: &mut [u8]) {
-        signature_out.copy_from_slice(&self.mac(data).finalize().into_bytes());
-    }
-
-    fn signature_len(&self) -> usize {
-        32
-    }
-
-    fn verify(&self, data: &[u8], signature: &[u8]) -> Result<(), noq::crypto::CryptoError> {
-        self.mac(data)
-            .verify_slice(signature)
-            .map_err(|_| noq::crypto::CryptoError)
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -525,67 +410,5 @@ pub fn publish_text(text: &str) -> bool {
             log::warn!("Not conncted yet; dropping: {text}");
             false
         }
-    }
-}
-
-/// Accepts only the pinned relay certificate. Time validity is not checked, so
-/// the device does not need a synchronized clock; the exact certificate match
-/// still prevents another server from impersonating the relay.
-#[derive(Debug)]
-struct PinnedCert {
-    cert: Vec<u8>,
-    provider: Arc<rustls::crypto::CryptoProvider>,
-}
-
-impl ServerCertVerifier for PinnedCert {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        if end_entity.as_ref() == self.cert.as_slice() {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::UnknownIssuer,
-            ))
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
     }
 }

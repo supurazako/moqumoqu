@@ -1,11 +1,12 @@
 [workspace]
 members = [
     "moqumoqu",
+    "moqumoqu-client",
     "text-publisher",
     "quic-probe",
     "interop-client",
     "relay",
     "webtransport-gateway",
 ]
-exclude = ["firmware"]
+exclude = ["firmware", "moqumoqu-esp"]
 resolver = "2"

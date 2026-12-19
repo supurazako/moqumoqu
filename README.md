@@ -12,6 +12,8 @@ The detailed requirements and implementation approach are still to be discussed.
 ## Layout
 
 - `moqumoqu/`: the MOQT draft-22 implementation
+- `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC (pinned-cert TLS, endpoint bootstrap, control-message framing, subgroup/object stream decoding)
+- `moqumoqu-esp/`: ESP-IDF hardware AES QUIC crypto provider for firmware targets (built outside the workspace)
 - `firmware/`: ESP32 application for M5Stack Basic (built outside the workspace)
 - `text-publisher/`: PC tool for publishing and subscribing to text tracks
 - `quic-probe/`: small QUIC connectivity probe
