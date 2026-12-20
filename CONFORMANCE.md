@@ -203,11 +203,44 @@ The fixed areas were re-checked against Sections 3.3.2, 3.4, 6.4.2.1, 8.6,
 the implemented subset. The remaining items are the scope limits listed above
 and the deliberate host-side leniency.
 
+## Automated tests
+
+Run all host tests with:
+
+```sh
+cargo test --workspace
+```
+
+The draft-22 checks are split into three layers, separate from the interop
+runner's TAP cases:
+
+- `moqumoqu/tests/draft22_conformance.rs`: table values, SETUP option shapes,
+  request/response bodies, Location/Range Filter delta encodings, timeouts,
+  fill, namespace messages, subgroup/object framing, datagrams, FETCH streams,
+  auth tokens and constants.
+- `moqumoqu/tests/protocol_security.rs`: truncated frames, trailing bytes,
+  oversized lengths, overflowing varints/offsets, invalid flags and statuses,
+  filter limits, auth-token shapes/cache bounds, and invalid Range Filter
+  structs; malformed input must return a decode error and must not panic.
+- `moqumoqu/tests/parser_robustness.rs`: deterministic seeded mutations, all
+  prefixes of valid encodings and pseudo-random buffers against every parser,
+  checking that calls never panic or report over-consumption.
+- `moqumoqu-client/tests/security.rs`: exact pinned-leaf matching (including
+  rejection of empty pins and appended bytes), ALPN/provider pinning, and
+  reset-key authentication/redaction.
+
+Parser hardening found by these checks: length conversion now rejects values
+that do not fit or overflow offset arithmetic (safe on 32-bit targets too),
+trailing bytes in fixed control bodies are rejected, parameter/property type
+overflow returns `Invalid`, and invalid manually-built Range Filters return
+`InvalidData` from `encode_body` instead of underflowing.
+
 ## Regression
 
 After the fixes:
 
-- `cargo test -p moqumoqu`: 93 passed;
+- `cargo test -p moqumoqu`: 93 unit tests plus the separate draft-22
+  conformance, protocol-security and deterministic parser-robustness suites;
 - `cargo test -p relay`: 21 passed;
 - interop client: 9/9 cases against the MOQtail relay and 9/9 against the
   local relay;

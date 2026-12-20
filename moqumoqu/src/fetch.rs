@@ -194,7 +194,7 @@ pub fn parse_fetch_object_with_order<'a>(
     }
 
     if flags_raw > u64::from(u8::MAX) {
-        return Err(DecodeError::NeedMore);
+        return Err(DecodeError::Invalid);
     }
     if flags_raw >= 128 {
         // Values 128-255 are reserved for range markers; only the three
@@ -288,14 +288,11 @@ pub fn parse_fetch_object_with_order<'a>(
     let properties = if has_properties {
         let (len, n) = varint::get(&input[offset..])?;
         offset += n;
-        let len = len as usize;
+        let len = crate::to_usize(len)?;
         if len > u16::MAX as usize {
             return Err(DecodeError::Invalid);
         }
-        if input.len() < offset + len {
-            return Err(DecodeError::NeedMore);
-        }
-        let properties = &input[offset..offset + len];
+        let properties = crate::take(input, offset, len)?;
         offset += len;
         properties
     } else {
@@ -304,11 +301,8 @@ pub fn parse_fetch_object_with_order<'a>(
 
     let (payload_len, n) = varint::get(&input[offset..])?;
     offset += n;
-    let payload_len = payload_len as usize;
-    if input.len() < offset + payload_len {
-        return Err(DecodeError::NeedMore);
-    }
-    let payload = &input[offset..offset + payload_len];
+    let payload_len = crate::to_usize(payload_len)?;
+    let payload = crate::take(input, offset, payload_len)?;
     offset += payload_len;
 
     let context = FetchContext {

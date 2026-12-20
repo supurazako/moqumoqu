@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Minimal MOQT (draft-22) message encoding and decoding.
 //!
 //! The wire format follows draft-ietf-moq-transport-22. Control messages,
@@ -39,6 +40,20 @@ pub enum DecodeError {
 }
 
 pub type DecodeResult<T> = Result<T, DecodeError>;
+
+/// Converts a wire length to `usize`, rejecting values that do not fit.
+pub(crate) fn to_usize(value: u64) -> DecodeResult<usize> {
+    usize::try_from(value).map_err(|_| DecodeError::Invalid)
+}
+
+/// Returns `len` bytes at `offset` without overflowing address arithmetic.
+pub(crate) fn take<'a>(input: &'a [u8], offset: usize, len: usize) -> DecodeResult<&'a [u8]> {
+    let end = offset.checked_add(len).ok_or(DecodeError::Invalid)?;
+    if end > input.len() {
+        return Err(DecodeError::NeedMore);
+    }
+    Ok(&input[offset..end])
+}
 
 impl From<NeedMore> for DecodeError {
     fn from(_: NeedMore) -> Self {

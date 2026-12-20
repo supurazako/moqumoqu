@@ -86,6 +86,9 @@ impl RangeFilter {
     /// Encodes the parameter value body: SetID, optional Property Type, then
     /// delta-encoded ranges. The parameter Type and Length are not included.
     pub fn encode_body(&self) -> Result<Vec<u8>, crate::InvalidData> {
+        if self.property_type.is_some_and(|kind| kind % 2 != 0) {
+            return Err(crate::InvalidData);
+        }
         let mut out = Vec::new();
         out.push(self.set_id);
         if let Some(property_type) = self.property_type {
@@ -93,10 +96,15 @@ impl RangeFilter {
         }
         let mut previous_end = 0u64;
         for (index, range) in self.ranges.iter().enumerate() {
-            varint::put(&mut out, range.start - previous_end);
+            let start_delta = range
+                .start
+                .checked_sub(previous_end)
+                .ok_or(crate::InvalidData)?;
+            varint::put(&mut out, start_delta);
             match range.end {
                 Some(end) => {
-                    varint::put(&mut out, end - range.start);
+                    let end_delta = end.checked_sub(range.start).ok_or(crate::InvalidData)?;
+                    varint::put(&mut out, end_delta);
                     previous_end = end;
                 }
                 None if index + 1 == self.ranges.len() => {}
@@ -214,14 +222,12 @@ fn parse_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)> {
         }
         Shape::Bytes => {
             let (len, a) = varint::get(input)?;
-            let len = len as usize;
+            let len = crate::to_usize(len)?;
             if len > u16::MAX as usize {
                 return Err(DecodeError::Invalid);
             }
-            if input.len() < a + len {
-                return Err(DecodeError::NeedMore);
-            }
-            Ok((Value::Bytes(input[a..a + len].to_vec()), a + len))
+            let bytes = crate::take(input, a, len)?;
+            Ok((Value::Bytes(bytes.to_vec()), a + len))
         }
         Shape::Location => {
             let (group, a) = varint::get(input)?;
@@ -255,17 +261,15 @@ fn parse_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)> {
         }
         Shape::RangeFilter => {
             let (len, a) = varint::get(input)?;
-            let len = len as usize;
+            let len = crate::to_usize(len)?;
             if len > u16::MAX as usize {
                 return Err(DecodeError::Invalid);
             }
-            if input.len() < a + len {
-                return Err(DecodeError::NeedMore);
-            }
+            let body = crate::take(input, a, len)?;
             if len == 0 {
                 return Ok((Value::Empty, a));
             }
-            let filter = RangeFilter::parse_body(kind, &input[a..a + len])?;
+            let filter = RangeFilter::parse_body(kind, body)?;
             Ok((Value::RangeFilter(filter), a + len))
         }
         Shape::Namespace => {
@@ -275,11 +279,9 @@ fn parse_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)> {
             for _ in 0..count {
                 let (len, b) = varint::get(&input[consumed..])?;
                 consumed += b;
-                let len = len as usize;
-                if input.len() < consumed + len {
-                    return Err(DecodeError::NeedMore);
-                }
-                fields.push(input[consumed..consumed + len].to_vec());
+                let len = crate::to_usize(len)?;
+                let field = crate::take(input, consumed, len)?;
+                fields.push(field.to_vec());
                 consumed += len;
             }
             Ok((Value::Namespace(fields), consumed))
@@ -294,7 +296,9 @@ pub fn parse_parameters(input: &[u8], count: u64) -> DecodeResult<(Vec<Entry>, u
     let mut previous_type = 0u64;
     for _ in 0..count {
         let (delta, a) = varint::get(&input[offset..])?;
-        let kind = previous_type.checked_add(delta).ok_or(NeedMore)?;
+        let kind = previous_type
+            .checked_add(delta)
+            .ok_or(DecodeError::Invalid)?;
         let (value, b) = parse_value(&input[offset + a..], kind)?;
         offset += a + b;
         previous_type = kind;
@@ -461,14 +465,12 @@ fn parse_property_value(input: &[u8], kind: u64) -> DecodeResult<(Value, usize)>
         Ok((Value::VarInt(value), len))
     } else {
         let (len, a) = varint::get(input)?;
-        let len = len as usize;
+        let len = crate::to_usize(len)?;
         if len > u16::MAX as usize {
             return Err(DecodeError::Invalid);
         }
-        if input.len() < a + len {
-            return Err(DecodeError::NeedMore);
-        }
-        Ok((Value::Bytes(input[a..a + len].to_vec()), a + len))
+        let bytes = crate::take(input, a, len)?;
+        Ok((Value::Bytes(bytes.to_vec()), a + len))
     }
 }
 
@@ -479,7 +481,9 @@ pub fn parse_properties(input: &[u8]) -> DecodeResult<Vec<Entry>> {
     let mut previous_type = 0u64;
     while offset < input.len() {
         let (delta, a) = varint::get(&input[offset..])?;
-        let kind = previous_type.checked_add(delta).ok_or(NeedMore)?;
+        let kind = previous_type
+            .checked_add(delta)
+            .ok_or(DecodeError::Invalid)?;
         let (value, b) = parse_property_value(&input[offset + a..], kind)?;
         offset += a + b;
         previous_type = kind;

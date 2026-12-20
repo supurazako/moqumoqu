@@ -265,19 +265,17 @@ pub fn parse_object_header(
 
     if has_properties {
         let (len, n) = varint::get(&input[offset..])?;
-        let len = len as usize;
+        let len = crate::to_usize(len)?;
         if len > u16::MAX as usize {
             return Err(DecodeError::Invalid);
         }
-        if input.len() < offset + n + len {
-            return Err(DecodeError::NeedMore);
-        }
+        crate::take(input, offset + n, len)?;
         offset += n + len;
     }
 
     let (payload_len, n) = varint::get(&input[offset..])?;
     offset += n;
-    let payload_len = payload_len as usize;
+    let payload_len = crate::to_usize(payload_len)?;
     if payload_len == 0 {
         let (status, m) = varint::get(&input[offset..])?;
         offset += m;
@@ -341,19 +339,17 @@ pub fn parse_object<'a>(
     let mut properties = Vec::new();
     if has_properties {
         let (len, n) = varint::get(&input[offset..])?;
-        let len = len as usize;
+        let len = crate::to_usize(len)?;
         if len > u16::MAX as usize {
             return Err(DecodeError::Invalid);
         }
-        if input.len() < offset + n + len {
-            return Err(DecodeError::NeedMore);
-        }
-        properties = crate::params::parse_properties(&input[offset + n..offset + n + len])?;
+        let property_bytes = crate::take(input, offset + n, len)?;
+        properties = crate::params::parse_properties(property_bytes)?;
         offset += n + len;
     }
 
     let (payload_len, n) = varint::get(&input[offset..])?;
-    let payload_len = payload_len as usize;
+    let payload_len = crate::to_usize(payload_len)?;
     offset += n;
 
     if payload_len == 0 {
@@ -379,10 +375,7 @@ pub fn parse_object<'a>(
         ));
     }
 
-    if input.len() < offset + payload_len {
-        return Err(DecodeError::NeedMore);
-    }
-    let payload = &input[offset..offset + payload_len];
+    let payload = crate::take(input, offset, payload_len)?;
     offset += payload_len;
     Ok((
         Object {

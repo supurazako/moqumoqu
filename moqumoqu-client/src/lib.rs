@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Reusable MOQT client foundation over raw QUIC (`noq`).
 //!
 //! Protocol encoding and decoding live in the `moqumoqu` crate. This crate adds

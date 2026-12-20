@@ -1,6 +1,9 @@
 //! Control-message framing over `noq` receive streams.
 
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
 
 /// Owned control message read from a stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,16 +43,22 @@ impl std::error::Error for ReadMessageError {
 async fn read_exact(
     recv: &mut noq::RecvStream,
     buffer: &mut [u8],
-    timeout: Option<Duration>,
+    deadline: Option<Instant>,
 ) -> Result<(), ReadMessageError> {
     let mut filled = 0;
     while filled < buffer.len() {
         let target = &mut buffer[filled..];
-        let result = match timeout {
-            Some(timeout) => match tokio::time::timeout(timeout, recv.read(target)).await {
-                Ok(result) => result,
-                Err(_) => return Err(ReadMessageError::Timeout),
-            },
+        let result = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(ReadMessageError::Timeout);
+                }
+                match tokio::time::timeout(remaining, recv.read(target)).await {
+                    Ok(result) => result,
+                    Err(_) => return Err(ReadMessageError::Timeout),
+                }
+            }
             None => recv.read(target).await,
         };
         match result {
@@ -65,12 +74,14 @@ async fn read_message_inner(
     recv: &mut noq::RecvStream,
     timeout: Option<Duration>,
 ) -> Result<Message, ReadMessageError> {
+    // The timeout covers the whole message, not each individual read.
+    let deadline = timeout.map(|timeout| Instant::now() + timeout);
     // Read the type one byte at a time so a read that returns two messages
     // cannot discard the second one.
     let mut kind_bytes = [0u8; 8];
     let mut kind_len = 0;
     let kind = loop {
-        read_exact(recv, &mut kind_bytes[kind_len..kind_len + 1], timeout).await?;
+        read_exact(recv, &mut kind_bytes[kind_len..kind_len + 1], deadline).await?;
         kind_len += 1;
         if let Ok((kind, _)) = moqumoqu::varint::get(&kind_bytes[..kind_len]) {
             break kind;
@@ -81,10 +92,10 @@ async fn read_message_inner(
     };
 
     let mut length = [0u8; 2];
-    read_exact(recv, &mut length, timeout).await?;
+    read_exact(recv, &mut length, deadline).await?;
     let length = u16::from_be_bytes(length) as usize;
     let mut payload = vec![0u8; length];
-    read_exact(recv, &mut payload, timeout).await?;
+    read_exact(recv, &mut payload, deadline).await?;
     Ok(Message { kind, payload })
 }
 

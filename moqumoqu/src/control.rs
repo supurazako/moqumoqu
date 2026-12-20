@@ -521,14 +521,11 @@ pub fn parse_setup_options(payload: &[u8]) -> DecodeResult<SetupOptions> {
         } else {
             let (len, n) = varint::get(&payload[offset..])?;
             offset += n;
-            let len = len as usize;
+            let len = crate::to_usize(len)?;
             if len > u16::MAX as usize {
                 return Err(DecodeError::Invalid);
             }
-            if payload.len() < offset + len {
-                return Err(DecodeError::NeedMore);
-            }
-            let value = payload[offset..offset + len].to_vec();
+            let value = crate::take(payload, offset, len)?.to_vec();
             offset += len;
             Value::Bytes(value)
         };
@@ -950,19 +947,20 @@ pub fn encode_goaway(new_session_uri: Option<&[u8]>, timeout: u64) -> Vec<u8> {
 
 pub fn parse_goaway(payload: &[u8]) -> DecodeResult<GoAway> {
     let (uri_len, a) = varint::get(payload)?;
-    let uri_len = uri_len as usize;
+    let uri_len = crate::to_usize(uri_len)?;
     if uri_len > 8_192 {
         return Err(DecodeError::Invalid);
     }
-    if payload.len() < a + uri_len {
-        return Err(DecodeError::NeedMore);
-    }
+    let uri = crate::take(payload, a, uri_len)?;
     let new_session_uri = if uri_len == 0 {
         None
     } else {
-        Some(String::from_utf8_lossy(&payload[a..a + uri_len]).into_owned())
+        Some(String::from_utf8_lossy(uri).into_owned())
     };
-    let (timeout, _) = varint::get(&payload[a + uri_len..])?;
+    let (timeout, b) = varint::get(&payload[a + uri_len..])?;
+    if a + uri_len + b != payload.len() {
+        return Err(DecodeError::Invalid);
+    }
     Ok(GoAway {
         new_session_uri,
         timeout,
@@ -995,14 +993,15 @@ pub fn parse_request_error(payload: &[u8]) -> DecodeResult<RequestError> {
     let (retry_interval, b) = varint::get(&payload[a..])?;
     let (reason_len, c) = varint::get(&payload[a + b..])?;
     let start = a + b + c;
-    let reason_len = reason_len as usize;
-    if payload.len() < start + reason_len {
-        return Err(DecodeError::NeedMore);
+    let reason_len = crate::to_usize(reason_len)?;
+    let reason = crate::take(payload, start, reason_len)?;
+    if start + reason_len != payload.len() {
+        return Err(DecodeError::Invalid);
     }
     Ok(RequestError {
         code,
         retry_interval,
-        reason: String::from_utf8_lossy(&payload[start..start + reason_len]).into_owned(),
+        reason: String::from_utf8_lossy(reason).into_owned(),
     })
 }
 
@@ -1044,14 +1043,15 @@ pub fn parse_publish_done(payload: &[u8]) -> DecodeResult<PublishDone> {
     let (stream_count, b) = varint::get(&payload[a..])?;
     let (len, c) = varint::get(&payload[a + b..])?;
     let start = a + b + c;
-    let len = len as usize;
-    if payload.len() < start + len {
-        return Err(DecodeError::NeedMore);
+    let len = crate::to_usize(len)?;
+    let reason = crate::take(payload, start, len)?;
+    if start + len != payload.len() {
+        return Err(DecodeError::Invalid);
     }
     Ok(PublishDone {
         status_code,
         stream_count,
-        reason: String::from_utf8_lossy(&payload[start..start + len]).into_owned(),
+        reason: String::from_utf8_lossy(reason).into_owned(),
     })
 }
 
@@ -1111,25 +1111,21 @@ pub fn parse_publish_skipped(payload: &[u8]) -> DecodeResult<PublishSkipped> {
     for _ in 0..fields {
         let (len, n) = varint::get(&payload[offset..])?;
         offset += n;
-        let len = len as usize;
-        if payload.len() < offset + len {
-            return Err(DecodeError::NeedMore);
-        }
-        namespace_suffix.push(payload[offset..offset + len].to_vec());
+        let len = crate::to_usize(len)?;
+        let field = crate::take(payload, offset, len)?;
+        namespace_suffix.push(field.to_vec());
         offset += len;
     }
     let (len, n) = varint::get(&payload[offset..])?;
     offset += n;
-    let len = len as usize;
-    if payload.len() < offset + len {
-        return Err(DecodeError::NeedMore);
-    }
+    let len = crate::to_usize(len)?;
+    let track = crate::take(payload, offset, len)?;
     if offset + len != payload.len() {
         return Err(DecodeError::Invalid);
     }
     Ok(PublishSkipped {
         namespace_suffix,
-        track: payload[offset..offset + len].to_vec(),
+        track: track.to_vec(),
     })
 }
 
@@ -1201,11 +1197,8 @@ pub fn parse_publish(payload: &[u8]) -> DecodeResult<Publish> {
     let namespace = parse_namespace_fields(payload, &mut offset)?;
     let (track_len, n) = varint::get(&payload[offset..])?;
     offset += n;
-    let track_len = track_len as usize;
-    if payload.len() < offset + track_len {
-        return Err(DecodeError::NeedMore);
-    }
-    let track = payload[offset..offset + track_len].to_vec();
+    let track_len = crate::to_usize(track_len)?;
+    let track = crate::take(payload, offset, track_len)?.to_vec();
     offset += track_len;
     let (track_alias, n) = varint::get(&payload[offset..])?;
     offset += n;
@@ -1231,11 +1224,9 @@ fn parse_namespace_fields(payload: &[u8], offset: &mut usize) -> DecodeResult<Ve
     for _ in 0..fields {
         let (len, n) = varint::get(&payload[*offset..])?;
         *offset += n;
-        let len = len as usize;
-        if payload.len() < *offset + len {
-            return Err(DecodeError::NeedMore);
-        }
-        namespace.push(payload[*offset..*offset + len].to_vec());
+        let len = crate::to_usize(len)?;
+        let field = crate::take(payload, *offset, len)?;
+        namespace.push(field.to_vec());
         *offset += len;
     }
     Ok(namespace)
@@ -1271,26 +1262,24 @@ pub fn parse_track_status(payload: &[u8]) -> DecodeResult<TrackStatus> {
     for _ in 0..fields {
         let (len, n) = varint::get(&payload[offset..])?;
         offset += n;
-        let len = len as usize;
-        if payload.len() < offset + len {
-            return Err(DecodeError::NeedMore);
-        }
-        namespace.push(payload[offset..offset + len].to_vec());
+        let len = crate::to_usize(len)?;
+        let field = crate::take(payload, offset, len)?;
+        namespace.push(field.to_vec());
         offset += len;
     }
 
     let (len, n) = varint::get(&payload[offset..])?;
     offset += n;
-    let len = len as usize;
-    if payload.len() < offset + len {
-        return Err(DecodeError::NeedMore);
-    }
-    let track = payload[offset..offset + len].to_vec();
+    let len = crate::to_usize(len)?;
+    let track = crate::take(payload, offset, len)?.to_vec();
     offset += len;
 
     let (param_count, n) = varint::get(&payload[offset..])?;
     offset += n;
-    let (parameters, _) = crate::params::parse_parameters(&payload[offset..], param_count)?;
+    let (parameters, used) = crate::params::parse_parameters(&payload[offset..], param_count)?;
+    if offset + used != payload.len() {
+        return Err(DecodeError::Invalid);
+    }
     Ok(TrackStatus {
         request_id,
         namespace,
@@ -1350,7 +1339,10 @@ pub fn encode_request_update_with_parameters(
 pub fn parse_request_update(payload: &[u8]) -> DecodeResult<RequestUpdate> {
     let (request_id, a) = varint::get(payload)?;
     let (param_count, b) = varint::get(&payload[a..])?;
-    let (parameters, _) = crate::params::parse_parameters(&payload[a + b..], param_count)?;
+    let (parameters, used) = crate::params::parse_parameters(&payload[a + b..], param_count)?;
+    if a + b + used != payload.len() {
+        return Err(DecodeError::Invalid);
+    }
     Ok(RequestUpdate {
         request_id,
         parameters,
@@ -1557,18 +1549,20 @@ pub fn parse_namespace(payload: &[u8]) -> DecodeResult<Namespace> {
     for _ in 0..fields {
         let (len, n) = varint::get(&payload[offset..])?;
         offset += n;
-        let len = len as usize;
-        if payload.len() < offset + len {
-            return Err(DecodeError::NeedMore);
-        }
-        suffix.push(payload[offset..offset + len].to_vec());
+        let len = crate::to_usize(len)?;
+        let field = crate::take(payload, offset, len)?;
+        suffix.push(field.to_vec());
         offset += len;
     }
 
     let parameters = if offset < payload.len() {
         let (count, n) = varint::get(&payload[offset..])?;
         offset += n;
-        crate::params::parse_parameters(&payload[offset..], count)?.0
+        let (parameters, used) = crate::params::parse_parameters(&payload[offset..], count)?;
+        if offset + used != payload.len() {
+            return Err(DecodeError::Invalid);
+        }
+        parameters
     } else {
         Vec::new()
     };

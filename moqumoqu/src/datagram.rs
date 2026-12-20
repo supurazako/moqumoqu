@@ -130,15 +130,13 @@ pub fn parse_datagram(input: &[u8]) -> DecodeResult<(ObjectDatagram<'_>, usize)>
 
     let properties = if kind & PROPERTIES != 0 {
         let (len, n) = varint::get(&input[offset..])?;
-        let len = len as usize;
+        let len = crate::to_usize(len)?;
         if len == 0 || len > u16::MAX as usize {
             return Err(DecodeError::Invalid);
         }
         let start = offset + n;
-        if input.len() < start + len {
-            return Err(DecodeError::NeedMore);
-        }
-        let entries = params::parse_properties(&input[start..start + len])?;
+        let property_bytes = crate::take(input, start, len)?;
+        let entries = params::parse_properties(property_bytes)?;
         offset = start + len;
         entries
     } else {
@@ -159,7 +157,11 @@ pub fn parse_datagram(input: &[u8]) -> DecodeResult<(ObjectDatagram<'_>, usize)>
         (None, Some(&input[offset..]))
     };
 
-    let used = if payload.is_some() { input.len() } else { offset };
+    let used = if payload.is_some() {
+        input.len()
+    } else {
+        offset
+    };
     Ok((
         ObjectDatagram {
             track_alias,
@@ -227,15 +229,8 @@ mod tests {
     #[test]
     fn datagram_with_loc_timestamp() {
         let properties = crate::data::encode_loc_timestamp(123_456);
-        let bytes = encode_datagram_with_properties(
-            7,
-            42,
-            0,
-            Some(200),
-            true,
-            &properties,
-            b"frame",
-        );
+        let bytes =
+            encode_datagram_with_properties(7, 42, 0, Some(200), true, &properties, b"frame");
         let (datagram, _) = parse_datagram(&bytes).unwrap();
         assert_eq!(datagram.payload, Some(b"frame".as_slice()));
         assert_eq!(datagram.properties.len(), 1);
@@ -245,5 +240,4 @@ mod tests {
             crate::params::Value::VarInt(123_456)
         );
     }
-
 }

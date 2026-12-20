@@ -41,6 +41,18 @@ MOQtail reference client and the parity plan, and
 [docs/security-model.md](docs/security-model.md) for the threat model and
 security profiles.
 
+## Tests
+
+```sh
+cargo test --workspace                 # codec, conformance, security, parser robustness, relay
+./interop-client/run-local.sh          # 9 TAP interop cases against the local relay
+```
+
+The draft-22 conformance, negative/security and deterministic parser tests are
+separate from the interop TAP cases; see [CONFORMANCE.md](CONFORMANCE.md) and
+`moqumoqu/tests/`. Device/media performance tests live in the demo repository
+and are separate from Bad Apple playback tests.
+
 ## Relay
 
 The demo uses the in-repo relay by default; set `RELAY_BIN` to use an external

@@ -147,11 +147,15 @@ Baseline contract:
 
 Implemented or partially implemented:
 
-- `moqumoqu` is dependency-free and `moqumoqu`/`moqumoqu-client` currently
-  contain no `unsafe` blocks.
-- `moqumoqu-client` provides pinned-certificate TLS configuration, QUIC
-  endpoint bootstrap with reset-protection keys, control-message framing,
-  SETUP exchange and incremental subgroup/object stream decoding.
+- `moqumoqu` is dependency-free; both `moqumoqu` and `moqumoqu-client`
+  forbid `unsafe` with `#![forbid(unsafe_code)]`.
+- `moqumoqu-client` provides pinned-certificate TLS configuration (exact
+  leaf match, empty pins rejected, TLS 1.3 only), QUIC endpoint bootstrap
+  with reset-protection keys, control-message framing with a whole-message
+  timeout, SETUP exchange and incremental subgroup/object stream decoding.
+- `moqumoqu` has separate draft-22 conformance tests, negative/malformed
+  protocol tests, and deterministic no-panic parser mutation tests; the
+  client has pinning, ALPN/provider and reset-key authentication tests.
 - `moqumoqu-esp` provides the ESP32 hardware-AES QUIC crypto provider.
 - The Basic and Tab5 firmware use the shared client and crypto crates; the
   Tab5 board path is documented in the separate `moqumoqu-demos` demo
@@ -163,8 +167,9 @@ Known gaps / next hardening work:
 
 - `LocalPinned`/`InsecureDev`/`Managed` profile types are a design target,
   not yet encoded as distinct Rust APIs.
-- Add `#![forbid(unsafe_code)]` and fuzzing/property tests for parsers and
-  stream state machines.
+- Extend parser/stream tests with coverage-guided fuzzing and
+  endpoint-level rate-limit and close-code checks against the relay and
+  device.
 - Firmware currently embeds Wi-Fi credentials and the relay certificate path
   via compile-time environment variables; move to runtime provisioning and
   encrypted NVS storage.
