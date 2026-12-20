@@ -1,7 +1,7 @@
 # Local MOQT relay
 
 M6 demo relay: the draft-22 message set, multiple publishers, deduplication,
-held subscriptions, pull federation, publish federation and the seven interop
+held subscriptions, pull federation, publish federation and the nine interop
 cases are covered. Transport extensions such as WebTransport, 0-RTT and
 request migration are not part of this native-QUIC demo.
 
@@ -230,12 +230,21 @@ upstream alias and forwards both subgroup streams and datagrams.
 
 For the interop cases:
 
+Use the local wrapper from the repository root:
+
+```sh
+./interop-client/run-local.sh
+```
+
+Or against a separately started relay:
+
 ```sh
 cargo run -q -p interop-client -- \
   -r moqt://127.0.0.1:14442 --tls-disable-verify
 ```
 
-All seven cases pass against this relay.
+All nine cases pass against this relay; see
+[`interop-client/README.md`](../interop-client/README.md) for the case list.
 
 ### Push federation
 

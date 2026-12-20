@@ -19,7 +19,7 @@ relay is implemented in [`relay/`](relay/README.md) with cache, FETCH,
 discovery, Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY,
 object/subgroup timeouts, future track announcements, Track Property Filters,
 multiple publishers, deduplication, held subscriptions, RENDEZVOUS_TIMEOUT,
-namespace publishers, pull federation and M6 publish federation. All seven
+namespace publishers, pull federation and M6 publish federation. All nine
 interop-client cases pass against it. Remaining limits are transport
 extensions, relay meshes and cache TTL, so it is not yet advertised as a fully
 conformant relay.
@@ -209,7 +209,7 @@ After the fixes:
 
 - `cargo test -p moqumoqu`: 93 passed;
 - `cargo test -p relay`: 21 passed;
-- interop client: 7/7 cases against the MOQtail relay and 7/7 against the
+- interop client: 9/9 cases against the MOQtail relay and 9/9 against the
   local relay;
 - local pull federation: a subscriber on a downstream relay received datagram
   and subgroup video from a publisher on an upstream relay; TRACK_STATUS,

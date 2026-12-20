@@ -17,7 +17,8 @@ The detailed requirements and implementation approach are still to be discussed.
 - `firmware/`: ESP32 application for M5Stack Basic (built outside the workspace)
 - `text-publisher/`: PC tool for publishing and subscribing to text tracks
 - `quic-probe/`: small QUIC connectivity probe
-- `interop-client/`: TAP test client for the MoQ interop runner
+- `interop-client/`: TAP test client for the MoQ interop runner, with a local
+  relay runner (`run-local.sh`)
 
 ## Demo
 
@@ -52,9 +53,10 @@ timeouts, future track announcements, Track Property Filters, held
 subscriptions, deduplication, namespace publishers, pull federation, M6
 publish federation, local-relay demo defaults, the M8 subgroup forwarding
 benchmark/fast path, M9 cache TTL/limits, M10 live video batching, M11
-multi-upstream failover and M12 upstream reconnect. The seven interop-client
-cases pass, but transport extensions and full relay meshes remain, so it is
-**not** advertised as fully conformant.
+multi-upstream failover and M12 upstream reconnect. The nine interop-client
+cases pass (see [`interop-client/README.md`](interop-client/README.md)), but
+transport extensions and full relay meshes remain, so it is **not** advertised
+as fully conformant.
 
 Transport follow-up: [WebTransport and 0-RTT investigation](docs/transport-investigation.md).
 The host-only M13 WebTransport gateway spike is implemented in

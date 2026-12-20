@@ -2,7 +2,7 @@
 
 Status: M6 demo relay implemented. It covers the draft-22 message set, the
 main relay rules, multiple publishers with deduplication, namespace publishers,
-pull federation, M6 publish federation and the seven interop cases. Transport
+pull federation, M6 publish federation and the nine interop cases. Transport
 extensions remain out of scope.
 
 The first implementation target is [relay-goal.md](relay-goal.md) (M1), now
@@ -305,7 +305,7 @@ On SIGTERM or Ctrl-C:
   Implemented.
 - Request migration, WebTransport and 0-RTT remain transport features.
 - Relay-to-relay publishing of local namespaces upstream is not implemented.
-- Test: the seven interop-client cases pass against the local relay; the
+- Test: the nine interop-client cases pass against the local relay; the
   conformance document reports the remaining transport and publishing scope.
 
 ### M6: publish federation (implemented)
@@ -433,7 +433,7 @@ abstraction, and WebTransport is not practical on the ESP32. Native QUIC
 - Host integration: relay + `video-tool publish` + `video-tool subscribe`.
 - Host control: track-status, fetch, discovery, request updates.
 - ESP32 integration: FETCH, datagram video, pause/resume, GOAWAY reconnect.
-- Interop client: run the seven existing TAP cases against the new relay.
+- Interop client: run the interop TAP cases against the new relay.
 - Soak test: multiple publishers/subscribers, cache eviction and reconnect.
 - Performance: bench-publish/bench-subscribe before and after stream batching.
 

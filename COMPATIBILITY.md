@@ -45,10 +45,15 @@ no = not implemented.
 | QUIC datagram delivery | yes | yes | yes |
 | WebTransport | yes | no | no |
 
-The `interop-client` passes the seven non-media cases: setup-only,
-announce-only, publish-namespace-done, subscribe-error, rendezvous-timeout,
-announce-subscribe, and subscribe-before-announce. These cover the control
-plane, not the media plane above.
+The `interop-client` passes the nine interop-runner control-plane cases:
+setup-only, announce-only, publish-namespace-done,
+subscribe-namespace-lifecycle, publish-namespace-multi-publisher-retention,
+subscribe-error, rendezvous-timeout, announce-subscribe, and
+subscribe-before-announce. See [`interop-client/README.md`](interop-client/README.md)
+and run them against the local relay with
+`./interop-client/run-local.sh`. These cover the control plane, not the media
+plane above; malformed-input conformance, parser robustness and security tests
+are a separate test layer.
 
 ## Parity plan
 

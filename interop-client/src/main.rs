@@ -10,16 +10,18 @@ use std::{
 
 use noq::{Connection, Endpoint, RecvStream, SendStream};
 use rustls::{
+    DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     pki_types::{CertificateDer, ServerName, UnixTime},
-    DigitallySignedStruct, SignatureScheme,
 };
 use tokio::time::timeout;
 
-const TESTS: [&str; 7] = [
+const TESTS: [&str; 9] = [
     "setup-only",
     "announce-only",
     "publish-namespace-done",
+    "subscribe-namespace-lifecycle",
+    "publish-namespace-multi-publisher-retention",
     "subscribe-error",
     "rendezvous-timeout",
     "announce-subscribe",
@@ -28,6 +30,46 @@ const TESTS: [&str; 7] = [
 
 const TEST_NAMESPACE: [&[u8]; 2] = [b"moq-test", b"interop"];
 const TEST_TRACK: &[u8] = b"test-track";
+
+fn unique_run_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{nanos}", std::process::id())
+}
+
+fn test_roles(name: &str) -> &'static [&'static str] {
+    match name {
+        "setup-only" => &["client"],
+        "announce-only" | "publish-namespace-done" => &["publisher"],
+        "subscribe-namespace-lifecycle" => &["subscriber", "publisher"],
+        "publish-namespace-multi-publisher-retention" => &[
+            "observer",
+            "publisher_1",
+            "publisher_2",
+            "subscriber_1",
+            "subscriber_2",
+        ],
+        "subscribe-error" | "rendezvous-timeout" => &["subscriber"],
+        "announce-subscribe" | "subscribe-before-announce" => &["publisher", "subscriber"],
+        _ => &[],
+    }
+}
+
+fn test_spec_revision(name: &str) -> Option<u32> {
+    match name {
+        "subscribe-namespace-lifecycle" | "publish-namespace-multi-publisher-retention" => Some(1),
+        _ => None,
+    }
+}
+
+fn test_timeout(name: &str) -> Duration {
+    match name {
+        "publish-namespace-multi-publisher-retention" => Duration::from_secs(8),
+        _ => Duration::from_secs(6),
+    }
+}
 
 struct Args {
     relay: String,
@@ -40,7 +82,8 @@ fn parse_args() -> Args {
     let mut relay = std::env::var("RELAY_URL").unwrap_or_else(|_| "https://localhost:4443".into());
     let mut test = std::env::var("TESTCASE").ok();
     let mut list = false;
-    let mut tls_disable_verify = std::env::var("TLS_DISABLE_VERIFY").is_ok_and(|value| value == "1");
+    let mut tls_disable_verify =
+        std::env::var("TLS_DISABLE_VERIFY").is_ok_and(|value| value == "1");
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -208,7 +251,7 @@ struct Outcome {
 
 async fn run_test(name: &str, relay: &Relay, insecure: bool) -> Outcome {
     let start = Instant::now();
-    let result = timeout(Duration::from_secs(6), execute(name, relay, insecure)).await;
+    let result = timeout(test_timeout(name), execute(name, relay, insecure)).await;
     let (passed, message) = match result {
         Ok(Ok(())) => (true, None),
         Ok(Err(error)) => (false, Some(error)),
@@ -290,10 +333,7 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
             if response.kind == moqumoqu::control::REQUEST_ERROR {
                 Ok(())
             } else {
-                Err(format!(
-                    "expected REQUEST_ERROR, got {:#x}",
-                    response.kind
-                ))
+                Err(format!("expected REQUEST_ERROR, got {:#x}", response.kind))
             }
         }
         "rendezvous-timeout" => {
@@ -303,21 +343,20 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
                 .open_bi()
                 .await
                 .map_err(|error| error.to_string())?;
-            send.write_all(&moqumoqu::control::encode_subscribe_with_rendezvous_timeout(
-                0,
-                &[b"nonexistent", b"rendezvous"],
-                TEST_TRACK,
-                500,
-            ))
+            send.write_all(
+                &moqumoqu::control::encode_subscribe_with_rendezvous_timeout(
+                    0,
+                    &[b"nonexistent", b"rendezvous"],
+                    TEST_TRACK,
+                    500,
+                ),
+            )
             .await
             .map_err(|error| error.to_string())?;
             let response = read_message(&mut recv, Duration::from_secs(2)).await?;
             session.close().await;
             if response.kind != moqumoqu::control::REQUEST_ERROR {
-                return Err(format!(
-                    "expected REQUEST_ERROR, got {:#x}",
-                    response.kind
-                ));
+                return Err(format!("expected REQUEST_ERROR, got {:#x}", response.kind));
             }
             let error = moqumoqu::control::parse_request_error(&response.payload)
                 .map_err(|_| "malformed REQUEST_ERROR")?;
@@ -332,6 +371,10 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
         }
         "announce-subscribe" => announce_subscribe(relay, insecure).await,
         "subscribe-before-announce" => subscribe_before_announce(relay, insecure).await,
+        "subscribe-namespace-lifecycle" => subscribe_namespace_lifecycle(relay, insecure).await,
+        "publish-namespace-multi-publisher-retention" => {
+            publish_namespace_multi_publisher_retention(relay, insecure).await
+        }
         other => Err(format!("unknown test: {other}")),
     }
 }
@@ -376,8 +419,24 @@ async fn main() {
         println!("{status} {} - {name}", index + 1);
         println!("  ---");
         println!("  duration_ms: {}", outcome.duration_ms);
+        println!(
+            "  implementation_version: \"moqumoqu-interop-client {}\"",
+            env!("CARGO_PKG_VERSION")
+        );
+        if let Some(revision) = test_spec_revision(name) {
+            println!("  test_spec_revision: {revision}");
+        }
         if let Some(message) = &outcome.message {
             println!("  message: \"{}\"", yaml_escape(message));
+        }
+        if outcome.passed {
+            println!("  sessions:");
+            for role in test_roles(name) {
+                println!("    {role}:");
+                println!("      moqt_version: \"moqt-22\"");
+                println!("      transport: \"quic\"");
+                println!("      alpn: \"moqt-22\"");
+            }
         }
         println!("  ...");
         if !outcome.passed {
@@ -520,6 +579,318 @@ async fn subscribe_before_announce(relay: &Relay, insecure: bool) -> Result<(), 
     }
 }
 
+async fn subscribe_namespace_lifecycle(relay: &Relay, insecure: bool) -> Result<(), String> {
+    let run = unique_run_id();
+    let prefix_parts: [&[u8]; 3] = [b"moq-test", b"interop", run.as_bytes()];
+    let child_parts: [&[u8]; 4] = [b"moq-test", b"interop", run.as_bytes(), b"ns"];
+    let expected_suffix: &[u8] = b"ns";
+
+    let subscriber_session = connect(relay, insecure).await?;
+    let mut subscriber = subscribe_namespace(&subscriber_session, &prefix_parts).await?;
+
+    let publisher_session = connect(relay, insecure).await?;
+    let mut publisher = publish_namespace(&publisher_session, 0, &child_parts).await?;
+
+    expect_namespace(
+        &mut subscriber.reader,
+        moqumoqu::control::NAMESPACE,
+        expected_suffix,
+    )
+    .await?;
+
+    publisher.withdraw()?;
+    expect_namespace(
+        &mut subscriber.reader,
+        moqumoqu::control::NAMESPACE_DONE,
+        expected_suffix,
+    )
+    .await?;
+
+    subscriber_session.close().await;
+    publisher_session.close().await;
+    Ok(())
+}
+
+async fn publish_namespace_multi_publisher_retention(
+    relay: &Relay,
+    insecure: bool,
+) -> Result<(), String> {
+    let run = unique_run_id();
+    let prefix_parts: [&[u8]; 3] = [b"moq-test", b"interop", run.as_bytes()];
+    let shared_parts: [&[u8]; 4] = [b"moq-test", b"interop", run.as_bytes(), b"shared"];
+    let sync_parts: [&[u8]; 4] = [b"moq-test", b"interop", run.as_bytes(), b"sync"];
+
+    let observer_session = connect(relay, insecure).await?;
+    let mut observer = subscribe_namespace(&observer_session, &prefix_parts).await?;
+
+    let publisher_1_session = connect(relay, insecure).await?;
+    let mut publisher_1 = publish_namespace(&publisher_1_session, 0, &shared_parts).await?;
+    expect_namespace(
+        &mut observer.reader,
+        moqumoqu::control::NAMESPACE,
+        b"shared",
+    )
+    .await?;
+
+    let publisher_2_session = connect(relay, insecure).await?;
+    let mut publisher_2_shared = publish_namespace(&publisher_2_session, 0, &shared_parts)
+        .await
+        .map_err(|error| format!("publisher_2 shared announcement: {error}"))?;
+    let mut publisher_2_sync = publish_namespace(&publisher_2_session, 2, &sync_parts)
+        .await
+        .map_err(|error| format!("publisher_2 sync announcement: {error}"))?;
+    expect_namespace_before(
+        &mut observer.reader,
+        moqumoqu::control::NAMESPACE,
+        b"sync",
+        b"shared",
+    )
+    .await
+    .map_err(|error| format!("observer waiting for sync namespace: {error}"))?;
+
+    publisher_2_shared
+        .withdraw()
+        .map_err(|error| format!("publisher_2 shared withdrawal: {error}"))?;
+    publisher_2_sync
+        .withdraw()
+        .map_err(|error| format!("publisher_2 sync withdrawal: {error}"))?;
+    expect_namespace_done_without(&mut observer.reader, b"sync", b"shared")
+        .await
+        .map_err(|error| format!("observer waiting for sync withdrawal: {error}"))?;
+
+    let subscriber_1_session = connect(relay, insecure).await?;
+    let mut subscriber_1 = subscribe_namespace(&subscriber_1_session, &prefix_parts).await?;
+    expect_namespace(
+        &mut subscriber_1.reader,
+        moqumoqu::control::NAMESPACE,
+        b"shared",
+    )
+    .await?;
+
+    let subscriber_2_session = connect(relay, insecure).await?;
+    let mut subscriber_2 = subscribe_namespace(&subscriber_2_session, &prefix_parts).await?;
+    expect_namespace(
+        &mut subscriber_2.reader,
+        moqumoqu::control::NAMESPACE,
+        b"shared",
+    )
+    .await?;
+
+    publisher_1.withdraw()?;
+    expect_namespace(
+        &mut subscriber_1.reader,
+        moqumoqu::control::NAMESPACE_DONE,
+        b"shared",
+    )
+    .await?;
+    expect_namespace(
+        &mut subscriber_2.reader,
+        moqumoqu::control::NAMESPACE_DONE,
+        b"shared",
+    )
+    .await?;
+
+    subscriber_1_session.close().await;
+    subscriber_2_session.close().await;
+    observer_session.close().await;
+    publisher_1_session.close().await;
+    publisher_2_session.close().await;
+    Ok(())
+}
+
+struct ControlReader {
+    recv: RecvStream,
+    buffer: Vec<u8>,
+}
+
+impl ControlReader {
+    fn new(recv: RecvStream) -> Self {
+        Self {
+            recv,
+            buffer: Vec::new(),
+        }
+    }
+
+    async fn read(&mut self, limit: Duration) -> Result<Message, String> {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Ok(message) = moqumoqu::control::parse_message(&self.buffer) {
+                let result = Message {
+                    kind: message.kind,
+                    payload: message.payload.to_vec(),
+                };
+                self.buffer.drain(..message.consumed);
+                return Ok(result);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("timed out waiting for a message".into());
+            }
+            let mut chunk = [0u8; 512];
+            match timeout(remaining, self.recv.read(&mut chunk)).await {
+                Ok(Ok(Some(n))) if n > 0 => self.buffer.extend_from_slice(&chunk[..n]),
+                Ok(Ok(_)) => return Err("stream closed".into()),
+                Ok(Err(error)) => return Err(error.to_string()),
+                Err(_) => return Err("timed out waiting for a message".into()),
+            }
+        }
+    }
+}
+
+struct NamespaceSubscription {
+    _send: SendStream,
+    reader: ControlReader,
+}
+
+async fn subscribe_namespace(
+    session: &Session,
+    prefix: &[&[u8]],
+) -> Result<NamespaceSubscription, String> {
+    let (mut send, recv) = session
+        .connection
+        .open_bi()
+        .await
+        .map_err(|error| error.to_string())?;
+    send.write_all(&moqumoqu::control::encode_subscribe_namespace(0, prefix))
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut reader = ControlReader::new(recv);
+    let response = reader.read(Duration::from_secs(2)).await?;
+    if response.kind != moqumoqu::control::REQUEST_OK {
+        return Err(format!("expected REQUEST_OK, got {:#x}", response.kind));
+    }
+    Ok(NamespaceSubscription {
+        _send: send,
+        reader,
+    })
+}
+
+struct NamespacePublisher {
+    send: SendStream,
+    _recv: RecvStream,
+}
+
+impl NamespacePublisher {
+    fn withdraw(&mut self) -> Result<(), String> {
+        self.send
+            .reset(0u32.into())
+            .map_err(|error| error.to_string())
+    }
+}
+
+async fn publish_namespace(
+    session: &Session,
+    request_id: u64,
+    namespace: &[&[u8]],
+) -> Result<NamespacePublisher, String> {
+    let (mut send, mut recv) = session
+        .connection
+        .open_bi()
+        .await
+        .map_err(|error| error.to_string())?;
+    send.write_all(&moqumoqu::control::encode_publish_namespace(
+        request_id, namespace,
+    ))
+    .await
+    .map_err(|error| error.to_string())?;
+    let response = read_message(&mut recv, Duration::from_secs(2)).await?;
+    if response.kind != moqumoqu::control::REQUEST_OK {
+        return Err(format!("expected REQUEST_OK, got {:#x}", response.kind));
+    }
+    Ok(NamespacePublisher { send, _recv: recv })
+}
+
+async fn expect_namespace(
+    reader: &mut ControlReader,
+    expected_kind: u64,
+    expected_suffix: &[u8],
+) -> Result<(), String> {
+    let message = reader.read(Duration::from_secs(2)).await?;
+    check_namespace_message(message, expected_kind, expected_suffix)
+}
+
+fn check_namespace_message(
+    message: Message,
+    expected_kind: u64,
+    expected_suffix: &[u8],
+) -> Result<(), String> {
+    if message.kind != expected_kind {
+        return Err(format!(
+            "expected message {expected_kind:#x}, got {:#x}",
+            message.kind
+        ));
+    }
+    let namespace = moqumoqu::control::parse_namespace(&message.payload)
+        .map_err(|_| "malformed namespace message".to_string())?;
+    if namespace.suffix.len() != 1 || namespace.suffix[0] != expected_suffix {
+        return Err(format!(
+            "unexpected namespace suffix {:?}",
+            namespace
+                .suffix
+                .iter()
+                .map(|field| String::from_utf8_lossy(field).into_owned())
+                .collect::<Vec<_>>()
+        ));
+    }
+    Ok(())
+}
+
+async fn expect_namespace_before(
+    reader: &mut ControlReader,
+    expected_kind: u64,
+    expected_suffix: &[u8],
+    skipped_suffix: &[u8],
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("timed out waiting for namespace update".into());
+        }
+        let message = reader.read(remaining).await?;
+        if message.kind == moqumoqu::control::NAMESPACE
+            && namespace_suffix_is(&message, skipped_suffix)?
+        {
+            continue;
+        }
+        return check_namespace_message(message, expected_kind, expected_suffix);
+    }
+}
+
+async fn expect_namespace_done_without(
+    reader: &mut ControlReader,
+    expected_suffix: &[u8],
+    forbidden_suffix: &[u8],
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "timed out waiting for NAMESPACE_DONE {}",
+                String::from_utf8_lossy(expected_suffix)
+            ));
+        }
+        let message = reader.read(remaining).await?;
+        if message.kind == moqumoqu::control::NAMESPACE_DONE
+            && namespace_suffix_is(&message, forbidden_suffix)?
+        {
+            return Err(format!(
+                "received unexpected NAMESPACE_DONE {}",
+                String::from_utf8_lossy(forbidden_suffix)
+            ));
+        }
+        check_namespace_message(message, moqumoqu::control::NAMESPACE_DONE, expected_suffix)?;
+        return Ok(());
+    }
+}
+
+fn namespace_suffix_is(message: &Message, suffix: &[u8]) -> Result<bool, String> {
+    let namespace = moqumoqu::control::parse_namespace(&message.payload)
+        .map_err(|_| "malformed namespace message".to_string())?;
+    Ok(namespace.suffix.len() == 1 && namespace.suffix[0] == suffix)
+}
+
 fn yaml_escape(value: &str) -> String {
     value
         .replace('\\', "\\\\")
@@ -572,8 +943,6 @@ impl ServerCertVerifier for NoVerification {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.0.signature_verification_algorithms.supported_schemes()
     }
 }
