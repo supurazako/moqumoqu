@@ -1,0 +1,189 @@
+# Security model
+
+## Scope and audience
+
+The initial target is **home hackers building local IoT/media projects**:
+people who run their own relay on a home PC/Mac, connect M5Stack devices over
+their home Wi-Fi, and experiment with firmware and visual programs.
+
+This profile is intentionally pragmatic. The goal is not enterprise or
+nation-state security; it is a safe, predictable baseline that is still
+pleasant to use on a trusted home LAN and does not become dangerous through
+ordinary mistakes.
+
+Future profiles (`Managed`, remote deployment) can add stronger identity,
+authorization and end-to-end guarantees without weakening the defaults
+described here.
+
+## Assets
+
+- Relay identity (the relay's certificate/private key and how devices pin it)
+- Device configuration and credentials (Wi-Fi credentials, tokens, future
+  per-device keys)
+- Integrity and availability of devices, firmware and the relay
+- Media/application payloads and metadata
+- The user's home LAN and PC
+
+## Assumptions (LocalPinned profile)
+
+- The home LAN uses WPA2/WPA3 and is not hostile by default.
+- The relay runs on a machine controlled by the user and is trusted.
+- Physical access to the device and relay is controlled by the owner.
+- The user may copy example code and configurations and is not assumed to be
+  a security expert.
+- The device has no reliable wall-clock time at boot.
+
+## Threat coverage
+
+### In scope
+
+| Threat | Expected mitigation |
+|---|---|
+| Malformed or hostile MOQT packets from the LAN or from an exposed relay | Memory-safe parsing, strict bounds, resource limits, no panics on untrusted input |
+| Fake relay / person-in-the-middle | TLS 1.3, ALPN pinning, exact pinned relay certificate (no verification-skip in normal API) |
+| Accidental insecure configuration | Secure defaults and explicit profile selection; insecure modes are feature-gated and named clearly |
+| Resource exhaustion (huge objects, many streams, slow consumers) | Per-object/stream/session limits and bounded queues with target-specific profiles |
+| Secret leakage through logs | No payload/key logging in the library; secret debug output redacted |
+| Untrusted VPL program reading keys or calling arbitrary device APIs | Capability-based runtime; programs receive only explicit media/device capabilities |
+| Certificate renewal or device relocation requiring reflashing | Runtime provisioning and configurable trust/relay settings (target design) |
+| Relay exposure beyond the home LAN | Do not publish the demo relay directly to the internet; use a VPN (for example WireGuard/Tailscale) or a future `Managed` deployment |
+
+### Out of scope for the default home profile
+
+- Physical extraction attacks, fault injection, side channels and chip
+  decapping
+- A compromised relay or PC (E2EE and host hardening are separate features)
+- Compromised C6/ESP-Hosted firmware or other supply-chain attacks
+- Wi-Fi jamming, power loss and physical denial of service
+- Protecting secrets embedded in an unencrypted firmware image if the device
+  is stolen
+
+If a deployment needs these guarantees, use a stricter profile and document
+its provisioning and hardware protections explicitly.
+
+## Security profiles
+
+### `LocalPinned` (default for home/M5Stack use)
+
+- Self-signed relay certificate generated locally and pinned by the device.
+- TLS 1.3 only; the ESP32 provider (`moqumoqu-esp`) restricts cipher suites to
+  X25519 with AES-128-GCM and uses hardware AES/GCM.
+- Exact certificate pinning; certificate validity time is not checked because
+  devices may boot without a clock.
+- QUIC 0-RTT disabled by default.
+- Bounded object/stream/session resources using a target profile (Basic:
+  minimal memory; Tab5: larger PSRAM budget).
+- The relay is trusted: no E2EE is implied.
+- The home LAN is trusted enough that anonymous access is acceptable for a
+  local demo, but the relay is not intended to be exposed to the public
+  internet.
+
+### `InsecureDev` (development only)
+
+- Enabled only through an explicit Cargo feature and/or clearly named CLI
+  flag; never enabled by default and never selectable from VPL.
+- May disable certificate verification, allow anonymous access or enable
+  verbose payload diagnostics for local debugging.
+- Must not be tied to `debug_assertions`: firmware uses the dev Cargo profile
+  even on devices.
+- Production builds should compile this mode out and log a prominent warning
+  if it is enabled.
+
+### `Managed` (future)
+
+- Device identity and authorization: mutual TLS or scoped tokens, relay-side
+  ACLs, default-deny policy for managed deployments.
+- Trust anchors and certificate rotation/revocation instead of a single
+  embedded leaf certificate.
+- Optional E2EE for payload confidentiality against an untrusted relay.
+- Signed OTA, Secure Boot v2, Flash Encryption, NVS Encryption and debug-port
+  lockdown as documented deployment steps.
+
+## Library guarantees and boundaries
+
+### Protocol library (`moqumoqu`)
+
+Baseline contract:
+
+- Memory-safe Rust implementation; `#![forbid(unsafe_code)]` is the intended
+  policy for the protocol and client crates.
+- Parsing untrusted input returns a typed error instead of panicking.
+- No unbounded allocation driven directly by untrusted length fields.
+- Exact wire-format behavior for the supported draft version, covered by tests.
+
+### Client library (`moqumoqu-client`)
+
+Baseline contract:
+
+- Connection setup requires a trust anchor (currently a pinned DER
+  certificate) and a crypto provider; there is no ordinary "skip
+  verification" constructor.
+- ALPN is fixed to `moqumoqu::ALPN`; TLS 1.3 is required.
+- Control-message framing and subgroup/object parsing are incremental and
+  bounded.
+- Reset-protection keys are generated from OS randomness and redacted from
+  `Debug` output.
+- 0-RTT is not used by the default client connection path.
+
+### ESP transport crate (`moqumoqu-esp`)
+
+- Isolates ESP-IDF FFI and the hardware-AES QUIC crypto provider behind a
+  small documented unsafe boundary.
+- Provides the AES-128-GCM/X25519-only provider used by firmware.
+- Does not store long-lived secrets; key storage and provisioning belong to
+  the device runtime.
+
+### What the library cannot guarantee
+
+- Confidentiality of firmware or Wi-Fi credentials stored in unencrypted flash
+- Integrity of a device whose physical debug/flashing interface is accessible
+- Confidentiality of media from the relay unless an application-layer E2EE
+  scheme is added
+- Availability against radio jamming, power loss or a compromised host
+- Security of C BSP components, ESP-IDF, C6 firmware or user-provided VPL
+  programs beyond the capability enforcement runtime
+
+## Current implementation status (2026-12)
+
+Implemented or partially implemented:
+
+- `moqumoqu` is dependency-free and `moqumoqu`/`moqumoqu-client` currently
+  contain no `unsafe` blocks.
+- `moqumoqu-client` provides pinned-certificate TLS configuration, QUIC
+  endpoint bootstrap with reset-protection keys, control-message framing,
+  SETUP exchange and incremental subgroup/object stream decoding.
+- `moqumoqu-esp` provides the ESP32 hardware-AES QUIC crypto provider.
+- The Basic and Tab5 firmware use the shared client and crypto crates; the
+  Tab5 board path is documented in the separate `moqumoqu-demos` demo
+  repository (`bad-apple/README.md`).
+- The demo relay keeps 0-RTT behind an explicit experimental flag and waits
+  for authentication before processing early data.
+
+Known gaps / next hardening work:
+
+- `LocalPinned`/`InsecureDev`/`Managed` profile types are a design target,
+  not yet encoded as distinct Rust APIs.
+- Add `#![forbid(unsafe_code)]` and fuzzing/property tests for parsers and
+  stream state machines.
+- Firmware currently embeds Wi-Fi credentials and the relay certificate path
+  via compile-time environment variables; move to runtime provisioning and
+  encrypted NVS storage.
+- The demo relay accepts anonymous clients (`with_no_client_auth`) and has no
+  default-deny publish/subscribe policy. It is for trusted local demos only.
+- No E2EE, signed OTA, Secure Boot or Flash Encryption is enabled in the
+  development builds. Production hardening steps must be documented separately.
+- The factory ESP32-C6 firmware may be older than the host ESP-Hosted
+  component; treat the radio as a separately updated component and keep its
+  firmware supply chain in mind.
+
+## VPL implications
+
+Visual programs should target a small capability API, not raw MOQT, TLS or
+filesystem APIs:
+
+- Capabilities: connect to the configured relay, publish/subscribe to allowed
+  tracks, display/sound output, button/GPIO input.
+- No access to keys, tokens, raw sockets or `InsecureDev` modes.
+- Runtime-enforced limits on object size, rate, memory and execution time.
+- If community-shared programs are supported later, validate signed program
+  bundles and keep the same capability policy on the device.

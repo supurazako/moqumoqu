@@ -36,7 +36,9 @@ subscribes to a text track; the separate video demo adds video, telemetry,
 control, benchmark tracks, and a cache-join FETCH.
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for the feature matrix against the
-MOQtail reference client and the parity plan.
+MOQtail reference client and the parity plan, and
+[docs/security-model.md](docs/security-model.md) for the threat model and
+security profiles.
 
 ## Relay
 
