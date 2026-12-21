@@ -13,7 +13,8 @@ ordinary mistakes.
 
 Future profiles (`Managed`, remote deployment) can add stronger identity,
 authorization and end-to-end guarantees without weakening the defaults
-described here.
+described here. A first `Managed` slice now exists: pinned TLS plus scoped
+relay bearer tokens (see below).
 
 ## Assets
 
@@ -46,7 +47,8 @@ described here.
 | Secret leakage through logs | No payload/key logging in the library; secret debug output redacted |
 | Untrusted VPL program reading keys or calling arbitrary device APIs | Capability-based runtime; programs receive only explicit media/device capabilities |
 | Certificate renewal or device relocation requiring reflashing | Runtime NVS provisioning over USB serial; app rebuild/reflash is not needed (NVS encryption/hardware protection remains a hardening item) |
-| Relay exposure beyond the home LAN | Do not publish the demo relay directly to the internet; use a VPN (for example WireGuard/Tailscale) or a future `Managed` deployment |
+| Unauthorized LAN client publishing/subscribing when the relay is managed | `relay --auth-file` enables scoped bearer tokens with default-deny, operation and namespace/track ACLs; firmware uses `ClientProfile::Managed` and sends the provisioned token |
+| Relay exposure beyond the home LAN | Do not publish the demo relay directly to the internet; use a VPN (for example WireGuard/Tailscale). `--auth-file` adds application-layer authorization on the LAN but is not a substitute for internet hardening |
 
 ### Out of scope for the default home profile
 
@@ -89,15 +91,34 @@ its provisioning and hardware protections explicitly.
 - Production builds should compile this mode out and log a prominent warning
   if it is enabled.
 
-### `Managed` (future)
+### `Managed` (first slice implemented)
 
-- Device identity and authorization: mutual TLS or scoped tokens, relay-side
-  ACLs, default-deny policy for managed deployments.
-- Trust anchors and certificate rotation/revocation instead of a single
-  embedded leaf certificate.
-- Optional E2EE for payload confidentiality against an untrusted relay.
-- Signed OTA, Secure Boot v2, Flash Encryption, NVS Encryption and debug-port
-  lockdown as documented deployment steps.
+- `ClientProfile::Managed { cert_der, auth_token }` keeps the pinned TLS 1.3
+  relay leaf and adds an application-layer bearer token. The client sends it
+  as a MOQT `AUTHORIZATION_TOKEN` `USE_VALUE` parameter (token type 0) on
+  requests; aliases can still be used through the draft-22 token cache.
+- The relay `--auth-file <path>` loads scoped rules at startup:
+  `label token publish,subscribe namespace-prefix track-prefix` (one per
+  line, `*` wildcards, comments with `#`). When `--auth-file` is present,
+  requests without a matching token and scope are denied with `UNAUTHORIZED`;
+  malformed token structures return `MALFORMED_AUTH_TOKEN`.
+- ACLs cover both operation (`publish` vs `subscribe`) and namespace/track
+  prefix. Track-scoped tokens cannot make namespace-wide requests
+  (`PUBLISH_NAMESPACE`, `SUBSCRIBE_NAMESPACE`, `SUBSCRIBE_TRACKS`).
+- Multiple rules allow overlapping tokens during rotation: add the new
+  token, restart the relay, reprovision devices, then remove the old line.
+  The file is loaded at startup; SIGHUP hot reload is not implemented yet.
+- Tokens are provisioned into NVS schema v3 through `QUIC_AUTH_TOKEN` /
+  `set auth_token`; status, logs and serial transcripts mask the value.
+  Tokens are visible non-whitespace ASCII up to 256 bytes and are stored in
+  unencrypted NVS on devices without NVS encryption (borrowed Tab5), so treat
+  physical flash access as in scope for credentials until encrypted hardware
+  is used.
+- Still future for a full managed deployment: CA trust anchors and
+  certificate rotation/revocation instead of a single embedded leaf,
+  mutual TLS, SIGHUP reload, E2EE for payload confidentiality against an
+  untrusted relay, and signed OTA / Secure Boot v2 / Flash Encryption / NVS
+  Encryption / debug-port lockdown as documented deployment steps.
 
 ## Library guarantees and boundaries
 
@@ -117,7 +138,8 @@ Baseline contract:
 
 - Connection setup requires a trust anchor (currently a pinned DER
   certificate) and a crypto provider; there is no ordinary "skip
-  verification" constructor.
+  verification" constructor. `Managed` adds a required non-empty bearer
+  token to the pinned profile without changing TLS verification.
 - ALPN is fixed to `moqumoqu::ALPN`; TLS 1.3 is required.
 - Control-message framing and subgroup/object parsing are incremental and
   bounded.
@@ -159,50 +181,60 @@ Implemented or partially implemented:
   forbid `unsafe` with `#![forbid(unsafe_code)]`.
 - `moqumoqu-client` provides explicit security profiles: the default
   `ClientProfile::LocalPinned` uses TLS 1.3 with exact leaf pinning (empty pins
-  rejected, no wall-clock check), while `ClientProfile::InsecureDev` is
-  compiled only with the `insecure-dev` Cargo feature, disables certificate
-  verification and logs a warning. `connect()` requires a profile; there is
-  no ordinary skip-verification path in the default build. Resource limits
-  stay explicit target-specific transport/stream arguments.
+  rejected, no wall-clock check); `ClientProfile::Managed` keeps that pin and
+  adds a required non-empty bearer token for request authorization; meanwhile
+  `ClientProfile::InsecureDev` is compiled only with the `insecure-dev` Cargo
+  feature, disables certificate verification and logs a warning. `connect()`
+  requires a profile; there is no ordinary skip-verification path in the
+  default build. Resource limits stay explicit target-specific
+  transport/stream arguments.
 - `moqumoqu-client` also provides QUIC endpoint bootstrap with
   reset-protection keys, control-message framing with a whole-message timeout,
   SETUP exchange and incremental subgroup/object stream decoding.
 - `moqumoqu` has separate draft-22 conformance tests, negative/malformed
   protocol tests, and deterministic no-panic parser mutation tests; the
-  client has pinning, LocalPinned/InsecureDev profile, ALPN/provider and
-  reset-key authentication tests (run the feature-gated test with
+  client has pinning, LocalPinned/Managed/InsecureDev profile, ALPN/provider
+  and reset-key authentication tests (run the feature-gated test with
   `cargo test -p moqumoqu-client --features insecure-dev`).
 - `relay/tests/endpoint_security.rs` starts the real relay binary and checks
   end-to-end QUIC close codes and `REQUEST_ERROR` responses for bad request
   IDs, duplicate track aliases, malformed/out-of-order SETUP and control
   frames, malformed request frames, invalid filters and auth-token errors.
+  With `--auth-file` it also checks default-deny, malformed/unknown tokens,
+  operation/namespace/track ACLs, overlapping rotation tokens and token-alias
+  cache resolution while a session stays usable. Relay unit tests cover
+  policy parsing, scope matching, constant-time comparison and rotation
+  overlap.
 - `moqumoqu-esp` provides the ESP32 hardware-AES QUIC crypto provider plus
   NVS-backed device configuration and serial provisioning (via
   `moqumoqu-provision` and `tools/provision.py`). Firmware no longer embeds
   Wi-Fi passwords or the relay certificate via `env!`/`include_bytes!`;
   missing/invalid NVS config enters the `MOQUMOQU_PROVISION_READY` console loop,
-  stages bounded values (credentials, relay/cert, delivery mode, audio-only
-  and video filter/range), writes `cert` as validated DER and commits schema
-  v2 with a `ready` marker last. The provisioning protocol rejects control
-  characters, oversized lines/certificates, invalid hex/DER/addresses, bad
-  runtime options/ranges and requires all required fields.
-- `moqumoqu-provision` has 12 host tests for validation, hex/DER checks,
-  boundary/overlong inputs, command/state flow, runtime option parsing and
-  schema v2 encode/decode, NVS key-length limits, schema v1-to-v2 migration
-  defaults and corrupt/missing v2 options. `tools/test_provision.py` covers
-  env parsing, runtime option commands/validation, command building, pty
-  framing and error/timeout capture. `tools/provision_hil_check.py` runs
-  malformed-input HIL tests (unknown/bad/control/overlong lines, invalid
-  UTF-8, bad runtime options/ranges, rejected partial commits, serial
-  close/reopen while staged, split writes, no password echo, runtime options
-  staged, final commit). Tab5 HIL verified fresh and `--reset` provisioning,
-  partial/no-ready and invalid-ready NVS images entering provisioning, a real
-  v1 NVS config migrating to v2 defaults after firmware update, non-default v2
-  runtime options (datagram, audio-only, range filter) persisting through NVS
-  and reloading as the same values, Bad Apple playback from NVS config, and
-  that no credentials or derivative bytes are compiled into firmware. These
-  checks found a 4 KiB USB-Serial-JTAG RX overflow on very long lines;
-  provisioning console buffers are now 16 KiB.
+  stages bounded values (credentials, relay/cert, delivery mode, audio-only,
+  video filter/range and optional auth token), writes `cert` as validated DER
+  and commits schema v3 with a `ready` marker last. The provisioning protocol
+  rejects control characters, oversized lines/certificates, invalid hex/DER/
+  addresses, bad runtime options/ranges and malformed tokens, and requires
+  all required fields.
+- `moqumoqu-provision` has 13 host tests for validation, hex/DER checks,
+  boundary/overlong inputs, command/state flow, runtime option parsing,
+  schema v3 encode/decode, NVS key-length limits, v1/v2-to-v3 migration
+  defaults and corrupt/missing options or tokens. `tools/test_provision.py`
+  covers env parsing, runtime option/auth-token commands and validation,
+  command building, pty framing and error/timeout capture.
+  `tools/provision_hil_check.py` runs malformed-input HIL tests
+  (unknown/bad/control/overlong lines, invalid UTF-8, bad runtime
+  options/ranges, malformed auth token, rejected partial commits, serial
+  close/reopen while staged, split writes, no password/token echo, runtime
+  options and token staged, final commit). Tab5 HIL verified fresh and
+  `--reset` provisioning, partial/no-ready and invalid-ready NVS images
+  entering provisioning, a real v1 NVS config migrating to v2 defaults, and a
+  real v2 config migrating to v3 with no token, non-default runtime options
+  and auth-token values persisting through NVS while logs/status mask the
+  token, Bad Apple playback from NVS config, and that no credentials or
+  derivative bytes are compiled into firmware. These checks found a 4 KiB
+  USB-Serial-JTAG RX overflow on very long lines; provisioning console
+  buffers are now 16 KiB.
 - The Basic and Tab5 firmware use the shared client and crypto crates; the
   Tab5 board path is documented in the separate `moqumoqu-demos` demo
   repository (`bad-apple/README.md`).
@@ -211,11 +243,12 @@ Implemented or partially implemented:
 
 Known gaps / next hardening work:
 
-- `Managed` profile and its trust rotation/mTLS/E2EE pieces are still a
-  design target; only `LocalPinned` and the dev-only `InsecureDev` exist.
+- `Managed` is a first slice (pinned TLS + scoped bearer tokens). Trust
+  anchors/CA rotation, mutual TLS, SIGHUP policy reload and E2EE remain future
+  work.
 - Extend tests with coverage-guided fuzzing and device-side serial negative /
-  rate-limit checks (relay endpoint close-code and request-error coverage is
-  now automated).
+  rate-limit checks (relay endpoint close-code, token ACL and request-error
+  coverage is now automated).
 - Firmware configuration lives in unencrypted NVS by default. Tab5 has an
   opt-in HMAC-eFuse NVS encryption configuration (commented in
   `firmware-tab5/sdkconfig.defaults`; compile-verified) that is left disabled
@@ -223,8 +256,11 @@ Known gaps / next hardening work:
   (the Flash Encryption/nvs_keys path is also irreversible). Enable only on
   owned devices, then HIL-verify encrypted save/load; Basic/public Basic still
   need partition-table/flash workflow updates before encryption can be enabled.
-- The demo relay accepts anonymous clients (`with_no_client_auth`) and has no
-  default-deny publish/subscribe policy. It is for trusted local demos only.
+- Without `--auth-file` the demo relay still accepts anonymous clients for
+  local demos. Managed relays use default-deny token ACLs, but tokens are
+  static, reload on restart only, and are stored in unencrypted NVS on devices
+  without NVS encryption; use a VPN rather than exposing the relay directly to
+  the internet.
 - No E2EE, signed OTA, Secure Boot or Flash Encryption is enabled in the
   development builds. Production hardening steps must be documented separately.
 - The factory ESP32-C6 firmware may be older than the host ESP-Hosted

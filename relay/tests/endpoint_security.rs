@@ -6,11 +6,16 @@
 //! Close codes and `REQUEST_ERROR` responses are checked at the wire level.
 
 use std::{
+    fs,
     io::{BufRead, BufReader},
     net::{SocketAddr, UdpSocket},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -51,22 +56,50 @@ struct TestRelay {
     child: Child,
     addr: SocketAddr,
     cert_der: Vec<u8>,
+    auth_file: Option<PathBuf>,
 }
+
+static NEXT_AUTH_FILE: AtomicU64 = AtomicU64::new(0);
 
 impl TestRelay {
     fn start() -> Self {
+        Self::start_inner(None)
+    }
+
+    fn start_with_auth(policy: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "moqumoqu-auth-test-{}-{}.txt",
+            std::process::id(),
+            NEXT_AUTH_FILE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&path, policy).expect("write auth policy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+                .expect("set auth policy permissions");
+        }
+        Self::start_inner(Some(path))
+    }
+
+    fn start_inner(auth_file: Option<PathBuf>) -> Self {
         let fixture = fixture();
         let socket = UdpSocket::bind("127.0.0.1:0").expect("reserve a local UDP port");
         let addr = socket.local_addr().expect("read local UDP address");
         drop(socket);
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_relay"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_relay"));
+        command
             .arg("--bind")
             .arg(addr.to_string())
             .arg("--cert-file")
             .arg(&fixture.cert_pem)
             .arg("--key-file")
-            .arg(&fixture.key_pem)
+            .arg(&fixture.key_pem);
+        if let Some(path) = &auth_file {
+            command.arg("--auth-file").arg(path);
+        }
+        let mut child = command
             .env("RUST_LOG", "info")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -93,6 +126,7 @@ impl TestRelay {
             child,
             addr,
             cert_der: fixture.cert_der,
+            auth_file,
         }
     }
 
@@ -109,6 +143,9 @@ impl Drop for TestRelay {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(path) = &self.auth_file {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -205,6 +242,109 @@ async fn assert_closed(connection: &Connection, code: u64, reason: &[u8]) -> Str
     assert_eq!(actual_code, code, "close code (reason {actual_reason:?})");
     assert_eq!(actual_reason, reason, "close reason");
     String::from_utf8_lossy(&actual_reason).into_owned()
+}
+
+fn token_entry(token: &[u8]) -> Entry {
+    auth::bearer_parameter(token).expect("valid bearer token")
+}
+
+fn publish_namespace_request(
+    request_id: u64,
+    namespace: &[&[u8]],
+    token: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut parameters = Vec::new();
+    if let Some(token) = token {
+        parameters.push(token_entry(token));
+    }
+    control::encode_publish_namespace_with_parameters(request_id, namespace, &parameters)
+        .unwrap()
+}
+
+fn publish_request(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    track_alias: u64,
+    token: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut parameters = vec![Entry {
+        kind: params::FORWARD,
+        value: Value::Uint8(1),
+    }];
+    if let Some(token) = token {
+        parameters.push(token_entry(token));
+    }
+    control::encode_publish_with_parameters(
+        request_id,
+        namespace,
+        track,
+        track_alias,
+        &parameters,
+        &[],
+    )
+    .unwrap()
+}
+
+fn subscribe_request(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    token: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut parameters = control::subscribe_parameters(
+        control::LocationFilter::NextObject,
+        &[],
+        0,
+        0,
+        None,
+    )
+    .unwrap();
+    if let Some(token) = token {
+        parameters.push(token_entry(token));
+    }
+    control::encode_subscribe_with_parameters(request_id, namespace, track, &parameters).unwrap()
+}
+
+fn track_status_request(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    token: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut parameters = Vec::new();
+    if let Some(token) = token {
+        parameters.push(token_entry(token));
+    }
+    control::encode_track_status_with_parameters(request_id, namespace, track, &parameters)
+        .unwrap()
+}
+
+fn subscribe_namespace_request(
+    request_id: u64,
+    prefix: &[&[u8]],
+    token: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut parameters = Vec::new();
+    if let Some(token) = token {
+        parameters.push(token_entry(token));
+    }
+    control::encode_subscribe_namespace_with_parameters(request_id, prefix, &parameters).unwrap()
+}
+
+async fn request_response(client: &TestClient, message: &[u8]) -> Message {
+    let (_send, mut recv) = open_request(&client.connection, message).await;
+    read_response(&mut recv).await
+}
+
+fn assert_request_error(response: &Message, expected_code: u64) {
+    assert_eq!(response.kind, control::REQUEST_ERROR);
+    assert_eq!(
+        control::parse_request_error(&response.payload)
+            .unwrap()
+            .code,
+        expected_code
+    );
 }
 
 #[tokio::test]
@@ -487,4 +627,195 @@ async fn invalid_filters_and_auth_tokens_return_request_errors() {
     );
     let _ = send6;
     client.close().await;
+}
+
+#[tokio::test]
+async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
+    let relay = TestRelay::start_with_auth(
+        "# rotation-style overlapping tokens are allowed\n\
+         pub-video video-pub publish moqumoqu video\n\
+         sub-video video-sub subscribe moqumoqu video\n\
+         sub-audio audio-sub subscribe moqumoqu *\n\
+         overlap overlap-secret publish moqumoqu video\n",
+    );
+
+    // Default-deny, malformed and unknown tokens.
+    let client = TestClient::connect(&relay).await;
+    let response = request_response(
+        &client,
+        &track_status_request(0, &[b"moqumoqu"], b"video", None),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+
+    let malformed = control::encode_subscribe_with_parameters(
+        2,
+        &[b"moqumoqu"],
+        b"video",
+        &[Entry {
+            kind: params::AUTHORIZATION_TOKEN,
+            value: Value::Bytes(vec![0x09]),
+        }],
+    )
+    .unwrap();
+    let response = request_response(&client, &malformed).await;
+    assert_request_error(
+        &response,
+        control::request_error_code::MALFORMED_AUTH_TOKEN,
+    );
+
+    let response = request_response(
+        &client,
+        &track_status_request(4, &[b"moqumoqu"], b"video", Some(b"unknown-token")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    client.close().await;
+
+    // Scoped authorization, legacy track checks, and publish/subscribe ACLs.
+    let publisher = TestClient::connect(&relay).await;
+    let response = request_response(
+        &publisher,
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"video-sub")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+    let response = request_response(
+        &publisher,
+        &track_status_request(2, &[b"other"], b"video", Some(b"video-sub")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    let response = request_response(
+        &publisher,
+        &track_status_request(4, &[b"moqumoqu"], b"audio", Some(b"video-sub")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    let response = request_response(
+        &publisher,
+        &track_status_request(6, &[b"moqumoqu"], b"audio", Some(b"audio-sub")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+
+    // A track-scoped token cannot publish namespace-wide requests.
+    let response = request_response(
+        &publisher,
+        &publish_namespace_request(8, &[b"moqumoqu"], Some(b"video-pub")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    let (publish_send, mut publish_recv) = open_request(
+        &publisher.connection,
+        &publish_request(10, &[b"moqumoqu"], b"video", 1, Some(b"video-pub")),
+    )
+    .await;
+    assert_eq!(read_response(&mut publish_recv).await.kind, control::REQUEST_OK);
+    // A second, independently scoped token overlaps during rotation.
+    let (overlap_send, mut overlap_recv) = open_request(
+        &publisher.connection,
+        &publish_request(12, &[b"moqumoqu"], b"video", 2, Some(b"overlap-secret")),
+    )
+    .await;
+    assert_eq!(read_response(&mut overlap_recv).await.kind, control::REQUEST_OK);
+
+    let response = request_response(
+        &publisher,
+        &publish_request(14, &[b"moqumoqu"], b"video", 3, Some(b"video-sub")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    let response = request_response(
+        &publisher,
+        &publish_namespace_request(16, &[b"moqumoqu"], Some(b"video-sub")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+
+    // Track-scoped subscriber cannot widen to a namespace subscription.
+    let response = request_response(
+        &publisher,
+        &subscribe_namespace_request(18, &[b"moqumoqu"], Some(b"video-sub")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    // Wildcard operations namespaces work for the wildcard-track token.
+    let (namespace_sub_send, mut namespace_sub_recv) = open_request(
+        &publisher.connection,
+        &subscribe_namespace_request(20, &[b"moqumoqu"], Some(b"audio-sub")),
+    )
+    .await;
+    assert_eq!(
+        read_response(&mut namespace_sub_recv).await.kind,
+        control::REQUEST_OK
+    );
+
+    let (subscribe_send, mut subscribe_recv) = open_request(
+        &publisher.connection,
+        &subscribe_request(22, &[b"moqumoqu"], b"video", Some(b"video-sub")),
+    )
+    .await;
+    assert_eq!(read_response(&mut subscribe_recv).await.kind, control::SUBSCRIBE_OK);
+    let response = request_response(
+        &publisher,
+        &subscribe_request(24, &[b"moqumoqu"], b"audio", Some(b"video-sub")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+
+    // Token alias cache: register once, then authorize later requests with
+    // USE_ALIAS in a fresh session without resending the token value.
+    let alias_client = TestClient::connect(&relay).await;
+    let mut register_parameters = control::subscribe_parameters(
+        control::LocationFilter::NextObject,
+        &[],
+        0,
+        0,
+        None,
+    )
+    .unwrap();
+    register_parameters.push(Entry {
+        kind: params::AUTHORIZATION_TOKEN,
+        value: Value::Bytes(
+            auth::Token::register(9, auth::TOKEN_TYPE_BEARER, b"video-sub")
+                .encode()
+                .unwrap(),
+        ),
+    });
+    let subscribe = control::encode_subscribe_with_parameters(
+        0,
+        &[b"moqumoqu"],
+        b"video",
+        &register_parameters,
+    )
+    .unwrap();
+    let (alias_sub_send, mut alias_sub_recv) = open_request(&alias_client.connection, &subscribe).await;
+    assert_eq!(
+        read_response(&mut alias_sub_recv).await.kind,
+        control::SUBSCRIBE_OK
+    );
+    let use_alias = Entry {
+        kind: params::AUTHORIZATION_TOKEN,
+        value: Value::Bytes(auth::Token::use_alias(9).encode().unwrap()),
+    };
+    let status = control::encode_track_status_with_parameters(
+        2,
+        &[b"moqumoqu"],
+        b"video",
+        &[use_alias],
+    )
+    .unwrap();
+    let response = request_response(&alias_client, &status).await;
+    assert_eq!(response.kind, control::REQUEST_OK);
+
+    let _ = (
+        publish_send,
+        overlap_send,
+        namespace_sub_send,
+        subscribe_send,
+        alias_sub_send,
+    );
+    alias_client.close().await;
+    publisher.close().await;
 }

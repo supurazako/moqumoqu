@@ -20,6 +20,38 @@ RUST_LOG=info cargo run -p relay -- \
   --key-file ~/moqumoqu-relay/relay-key.pem
 ```
 
+## Scoped token authorization
+
+Pass `--auth-file <path>` to enable application-layer authorization. Without
+that flag the relay keeps the anonymous local-demo behavior. With it, every
+request must carry a matching MOQT `AUTHORIZATION_TOKEN` and the policy is
+default-deny.
+
+Policy file lines are whitespace-separated (lines starting with `#` are
+comments):
+
+```text
+# label token operations namespace-prefix track-prefix
+pub-video video-pub-secret publish moqumoqu video
+sub-video video-sub-secret subscribe moqumoqu video
+demo demo-secret publish,subscribe moqumoqu *
+```
+
+- `operations`: comma-separated `publish` and/or `subscribe`.
+- `namespace-prefix`: `*` or `/`-separated namespace fields (field-wise prefix).
+- `track-prefix`: `*` or a byte prefix. Namespace-wide requests
+  (`PUBLISH_NAMESPACE`, `SUBSCRIBE_NAMESPACE`, `SUBSCRIBE_TRACKS`) require
+  `*`.
+- Keep the file mode `0600`; the relay logs a warning if other users can read
+  it and never logs token values.
+
+Multiple rules/tokens can be active at once. Rotate by adding a new token
+line, restarting the relay, reprovisioning devices with the new token, then
+removing the old line and restarting again. The file is read at startup only
+(SIGHUP reload is not implemented yet). Tokens use MOQT token type 0 and
+`USE_VALUE`; the per-session alias cache (`REGISTER` / `USE_ALIAS`) is also
+resolved through the same policy.
+
 Federation is optional. Start a downstream relay with an upstream address and
 the upstream certificate in DER form:
 
@@ -89,7 +121,9 @@ connect with TLS name `localhost`, and the demo certificate includes
   federation, the missing fill range is fetched upstream and merged into the
   local cache first.
 - AUTHORIZATION_TOKEN processing with a per-session alias cache; the server
-  advertises MAX_AUTH_TOKEN_CACHE_SIZE = 4096.
+  advertises MAX_AUTH_TOKEN_CACHE_SIZE = 4096. `--auth-file` adds scoped
+  bearer-token authorization (default-deny, publish/subscribe and
+  namespace/track prefix ACLs, multiple tokens for rotation overlap).
 - PUBLISH_STATE_NOTIFY forwarding to subscribers.
 - OBJECT_DELIVERY_TIMEOUT parameters/track properties, checked before
   forwarding and when selecting fill objects.
@@ -130,8 +164,8 @@ two algorithms; without that, the ESP32 handshake times out.
 The firmware completes its TRACK_STATUS + FETCH cache join against this relay:
 it draws one cached frame, subscribes to the live track and continues with
 datagram video. Control pause/resume works through REQUEST_UPDATE. The firmware
-does not request fill or send auth tokens; those paths are exercised by the
-host tools.
+sends its NVS-provisioned bearer token when configured (`Managed` profile);
+fill and other host tool paths are exercised by the host tools.
 
 ## Test with the host tools
 

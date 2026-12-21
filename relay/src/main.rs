@@ -5,6 +5,7 @@
 mod cache;
 mod config;
 mod filters;
+mod policy;
 mod session;
 mod state;
 mod upstream;
@@ -37,6 +38,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut bind = "0.0.0.0:14434".to_string();
     let mut cert_file = None;
     let mut key_file = None;
+    let mut auth_file = None;
     let mut upstream_addrs = Vec::new();
     let mut upstream_cert_file = None;
     let mut upstream_authority = "localhost".to_string();
@@ -51,6 +53,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             "--bind" => bind = args.next().ok_or("--bind needs a value")?,
             "--cert-file" => cert_file = Some(args.next().ok_or("--cert-file needs a value")?),
             "--key-file" => key_file = Some(args.next().ok_or("--key-file needs a value")?),
+            "--auth-file" => auth_file = Some(args.next().ok_or("--auth-file needs a value")?),
             "--upstream" => {
                 upstream_addrs.push(
                     args.next()
@@ -97,6 +100,13 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     let cert_file = cert_file.ok_or("--cert-file is required")?;
     let key_file = key_file.ok_or("--key-file is required")?;
+    let auth_policy = match auth_file {
+        Some(path) => Some(Arc::new(
+            policy::AuthPolicy::load(std::path::Path::new(&path))
+                .map_err(|error| format!("invalid --auth-file: {error}"))?,
+        )),
+        None => None,
+    };
     if publish_upstream && upstream_addrs.is_empty() {
         return Err("--publish-upstream requires --upstream".into());
     }
@@ -154,6 +164,15 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         let mut state = state.write().await;
         state.set_upstreams(upstreams);
         state.set_cache_config(cache_config);
+        if let Some(policy) = auth_policy {
+            log::info!(
+                "scoped token authorization enabled: {} rules, default deny",
+                policy.rule_count()
+            );
+            state.set_auth_policy(Some(policy));
+        } else {
+            log::info!("no --auth-file: anonymous local demo mode");
+        }
     }
     let (reconnect_tx, mut reconnect_rx) = tokio::sync::mpsc::unbounded_channel();
     state.write().await.set_reconnect_sender(reconnect_tx);
@@ -256,7 +275,7 @@ fn upstream_client_config(
 fn print_usage() {
     eprintln!(
         "usage: relay --cert-file <pem> --key-file <pem> [--bind <addr:port>] \
-         [--upstream <addr:port>]... --upstream-cert-file <der> \
+         [--auth-file <path>] [--upstream <addr:port>]... --upstream-cert-file <der> \
          [--upstream-authority <name>] [--publish-upstream] \
          [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>] \
          [--enable-0rtt]"

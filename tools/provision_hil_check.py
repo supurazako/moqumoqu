@@ -44,6 +44,7 @@ def main(argv=None) -> int:
     parser.add_argument("--video-start-object", default=None)
     parser.add_argument("--video-end-group", default=None)
     parser.add_argument("--video-end-object", default=None)
+    parser.add_argument("--auth-token", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
@@ -60,7 +61,7 @@ def main(argv=None) -> int:
             values.cert_der,
         )
         valid_commands = prov.build_commands(
-            ssid, password, relay, cert_der, values.runtime
+            ssid, password, relay, cert_der, values.runtime, values.auth_token
         )
 
         print(f"erasing NVS and starting HIL provisioning checks on {args.port}")
@@ -93,6 +94,7 @@ def main(argv=None) -> int:
         expect_error("set video_filter range 0 x 1 0", "video_filter must be")
         expect_error("set video_filter range 5 0 4 0", "before start")
         expect_error("set video_filter group-end 5 0 4", "before start")
+        expect_error("set auth_token has space", "auth_token")
         expect_error("set ssid bad\tname", "control characters")
         expect_error("commit", "missing required field: ssid")
 
@@ -112,7 +114,7 @@ def main(argv=None) -> int:
         status = session.wait_for("MOQUMOQU_OK status", args.timeout)
         expected = (
             "MOQUMOQU_OK status ssid=unset password=unset relay=unset cert=unset "
-            "delivery_mode=unset audio_only=unset video_filter=unset"
+            "delivery_mode=unset audio_only=unset video_filter=unset auth_token=unset"
         )
         if status != expected:
             raise prov.ProvisionError(f"unexpected initial status: {status!r}")
@@ -157,8 +159,11 @@ def main(argv=None) -> int:
         session.wait_for(valid_commands[5][1], args.timeout)
         session.write_line(valid_commands[6][0])
         session.wait_for(valid_commands[6][1], args.timeout)
+        session.write_line(valid_commands[7][0])
+        session.wait_for(valid_commands[7][1], args.timeout)
 
         runtime = values.runtime
+        auth_status = "set" if values.auth_token else "unset"
         session.write_line("status")
         status = session.wait_for("MOQUMOQU_OK status", args.timeout)
         expected_status = (
@@ -166,7 +171,8 @@ def main(argv=None) -> int:
             f"cert={len(cert_der)} bytes "
             f"delivery_mode={runtime.delivery_mode} "
             f"audio_only={int(runtime.audio_only)} "
-            f"video_filter={runtime.filter_display()}"
+            f"video_filter={runtime.filter_display()} "
+            f"auth_token={auth_status}"
         )
         if status != expected_status:
             raise prov.ProvisionError(
@@ -179,8 +185,11 @@ def main(argv=None) -> int:
         if committed != "MOQUMOQU_COMMITTED":
             raise prov.ProvisionError(f"unexpected commit response: {committed!r}")
         transcript.extend(session.output)
-        if password and password in "\n".join(transcript):
+        serial_text = "\n".join(transcript)
+        if password and password in serial_text:
             raise prov.ProvisionError("password was echoed on the serial console")
+        if values.auth_token and values.auth_token in serial_text:
+            raise prov.ProvisionError("auth_token was echoed on the serial console")
     except (prov.ProvisionError, OSError, ValueError) as error:
         print(f"HIL FAIL: {error}", file=sys.stderr)
         return 1
@@ -190,10 +199,11 @@ def main(argv=None) -> int:
 
     print(
         f"HIL PASS: malformed inputs rejected, runtime options staged, "
-        f"staged state survived serial reopen, password not echoed, "
+        f"staged state survived serial reopen, secrets not echoed, "
         f"commit saved ({len(cert_der)} DER bytes, "
         f"delivery_mode={values.runtime.delivery_mode}, "
-        f"video_filter={values.runtime.filter_display()})"
+        f"video_filter={values.runtime.filter_display()}, "
+        f"auth_token={'set' if values.auth_token else 'unset'})"
     )
     return 0
 

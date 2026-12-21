@@ -12,10 +12,10 @@ The detailed requirements and implementation approach are still to be discussed.
 ## Layout
 
 - `moqumoqu/`: the MOQT draft-22 implementation
-- `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC with explicit `LocalPinned` (default) and feature-gated `InsecureDev` security profiles, endpoint bootstrap, control-message framing, subgroup/object stream decoding
+- `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC with explicit `LocalPinned` (default), `Managed` (pinned + bearer token) and feature-gated `InsecureDev` security profiles, endpoint bootstrap, control-message framing, subgroup/object stream decoding
 - `moqumoqu-provision/`: dependency-free runtime device config validation and serial provisioning protocol
 - `moqumoqu-esp/`: ESP-IDF hardware AES QUIC crypto provider and NVS/console provisioning bridge for firmware targets (built outside the workspace)
-- `tools/provision.py`: host provisioning tool for writing Wi-Fi/relay/pinned certificate into device NVS over serial
+- `tools/provision.py`: host provisioning tool for writing Wi-Fi/relay/pinned certificate, runtime options and optional auth token into device NVS over serial
 - `firmware/`: ESP32 application for M5Stack Basic (built outside the workspace)
 - `text-publisher/`: PC tool for publishing and subscribing to text tracks
 - `quic-probe/`: small QUIC connectivity probe
@@ -101,8 +101,9 @@ Known limitations:
 - WebTransport and 0-RTT are not implemented. GOAWAY is handled by
   reconnecting and reissuing FETCH/SUBSCRIBE, not by moving in-flight requests
   to a new session.
-- Authorization Tokens have a session cache and alias resolution, but the
-  application still decides whether a token is acceptable. Delivery-timeout
+- Authorization Tokens have a session cache and alias resolution, and the
+  relay supports an opt-in scoped-token policy (`--auth-file`); without that
+  flag the local demo relay still accepts anonymous clients. Delivery-timeout
   enforcement covers the object send check, not the QUIC FIN/ack timer.
 - SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, range filters, fill, padding, and
   latency reporting are exercised by the host tools; the ESP32 demo uses

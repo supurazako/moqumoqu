@@ -49,6 +49,7 @@ class ProvisionScriptTests(unittest.TestCase):
                 ("set delivery_mode subgroup", "MOQUMOQU_OK delivery_mode set"),
                 ("set audio_only 0", "MOQUMOQU_OK audio_only set"),
                 ("set video_filter next", "MOQUMOQU_OK video_filter set"),
+                ("set auth_token", "MOQUMOQU_OK auth_token set"),
                 ("commit", "MOQUMOQU_COMMITTED"),
             ],
         )
@@ -92,6 +93,25 @@ class ProvisionScriptTests(unittest.TestCase):
             ],
         )
         self.assertEqual(runtime.filter_display(), "range(1,2,3,4)")
+
+        with_token = prov.build_commands(
+            "home wifi",
+            "secret pass",
+            "192.0.2.1:14434",
+            minimal_der(),
+            runtime,
+            "relay-token",
+        )
+        self.assertEqual(
+            with_token[7], ("set auth_token relay-token", "MOQUMOQU_OK auth_token set")
+        )
+        self.assertEqual(with_token[8], ("commit", "MOQUMOQU_COMMITTED"))
+        for bad_token in ("bad token", "bad\ntoken", "tökén", "x" * 257):
+            with self.subTest(bad_token=bad_token):
+                with self.assertRaises(prov.ProvisionError):
+                    prov.build_commands(
+                        "ssid", "pass", "192.0.2.1:14434", minimal_der(), auth_token=bad_token
+                    )
 
         cases = [
             ("next", (), "next"),
@@ -172,9 +192,10 @@ class ProvisionScriptTests(unittest.TestCase):
                 f"QUIC_SERVER_ADDR=192.0.2.1:1\nQUIC_SERVER_CERT_PATH={cert_path}\n"
                 f"QUIC_DELIVERY_MODE=datagram\nQUIC_AUDIO_ONLY=1\n"
                 f"QUIC_VIDEO_FILTER=range\nQUIC_VIDEO_START_GROUP=2\n"
-                f"QUIC_VIDEO_END_GROUP=3\n",
+                f"QUIC_VIDEO_END_GROUP=3\nQUIC_AUTH_TOKEN=token-from-file\n",
                 encoding="utf-8",
             )
+            # Token in the file is overridden by the CLI below.
 
             class Args:
                 pass
@@ -192,6 +213,7 @@ class ProvisionScriptTests(unittest.TestCase):
             args.video_start_object = "4"
             args.video_end_group = None
             args.video_end_object = None
+            args.auth_token = "token-from-cli"
             values = prov.resolve_values(args)
             self.assertEqual(
                 (values.ssid, values.password, values.relay),
@@ -203,12 +225,14 @@ class ProvisionScriptTests(unittest.TestCase):
             self.assertEqual(
                 values.runtime.filter_display(), "range(2,4,3,0)"
             )
+            self.assertEqual(values.auth_token, "token-from-cli")
 
             args.env_file = None
             args.ssid = None
             args.delivery_mode = None
             args.audio_only = None
             args.video_start_object = None
+            args.auth_token = None
             saved = {
                 key: os.environ.pop(key, None)
                 for key in (
@@ -223,6 +247,7 @@ class ProvisionScriptTests(unittest.TestCase):
                     "QUIC_VIDEO_START_OBJECT",
                     "QUIC_VIDEO_END_GROUP",
                     "QUIC_VIDEO_END_OBJECT",
+                    "QUIC_AUTH_TOKEN",
                 )
             }
             try:

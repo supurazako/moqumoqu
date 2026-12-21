@@ -26,14 +26,18 @@ pub const NVS_KEY_VIDEO_START_GROUP: &str = "vid_start_grp";
 pub const NVS_KEY_VIDEO_START_OBJECT: &str = "vid_start_obj";
 pub const NVS_KEY_VIDEO_END_GROUP: &str = "vid_end_grp";
 pub const NVS_KEY_VIDEO_END_OBJECT: &str = "vid_end_obj";
+/// Optional relay bearer token; empty means no application-layer token.
+pub const NVS_KEY_AUTH_TOKEN: &str = "auth_token";
 /// Written last so a partial NVS write is never loaded as a valid config.
 pub const NVS_KEY_READY: &str = "ready";
 
-/// Stored schema version. Schema v1 had no version key and no runtime options.
-pub const CONFIG_SCHEMA_VERSION: u8 = 2;
+/// Stored schema version. v1 had no version/options; v2 added runtime
+/// options; v3 adds the optional relay auth token.
+pub const CONFIG_SCHEMA_VERSION: u8 = 3;
 pub const MAX_SSID_BYTES: usize = 32;
 pub const MAX_PASSWORD_BYTES: usize = 64;
 pub const MAX_CERT_DER_BYTES: usize = 4096;
+pub const MAX_AUTH_TOKEN_BYTES: usize = 256;
 /// Maximum accepted provisioning input line, including `set cert <hex>`.
 pub const MAX_LINE_BYTES: usize = MAX_CERT_DER_BYTES * 2 + 32;
 
@@ -253,6 +257,7 @@ pub struct DeviceConfig {
     pub relay_addr: SocketAddr,
     pub relay_cert_der: Vec<u8>,
     pub options: RuntimeOptions,
+    pub auth_token: String,
 }
 
 impl DeviceConfig {
@@ -278,12 +283,31 @@ impl DeviceConfig {
         relay_cert_der: impl Into<Vec<u8>>,
         options: RuntimeOptions,
     ) -> Result<Self, ProvisionError> {
+        Self::with_options_and_auth_token(
+            wifi_ssid,
+            wifi_password,
+            relay_addr,
+            relay_cert_der,
+            options,
+            "",
+        )
+    }
+
+    pub fn with_options_and_auth_token(
+        wifi_ssid: impl Into<String>,
+        wifi_password: impl Into<String>,
+        relay_addr: SocketAddr,
+        relay_cert_der: impl Into<Vec<u8>>,
+        options: RuntimeOptions,
+        auth_token: impl Into<String>,
+    ) -> Result<Self, ProvisionError> {
         let config = Self {
             wifi_ssid: wifi_ssid.into(),
             wifi_password: wifi_password.into(),
             relay_addr,
             relay_cert_der: relay_cert_der.into(),
             options,
+            auth_token: auth_token.into(),
         };
         config.validate()?;
         Ok(config)
@@ -296,7 +320,8 @@ impl DeviceConfig {
             return Err(ProvisionError::InvalidRelayAddress);
         }
         validate_certificate_der(&self.relay_cert_der)?;
-        self.options.validate()
+        self.options.validate()?;
+        validate_auth_token(&self.auth_token)
     }
 }
 
@@ -316,6 +341,7 @@ pub enum ProvisionError {
     InvalidAudioOnly,
     InvalidVideoFilter,
     InvalidFilterRange,
+    InvalidAuthToken,
     MissingField(&'static str),
     UnknownCommand,
     InvalidStoredConfig,
@@ -365,6 +391,12 @@ impl fmt::Display for ProvisionError {
             Self::InvalidFilterRange => {
                 formatter.write_str("video filter end range is before start")
             }
+            Self::InvalidAuthToken => {
+                write!(
+                    formatter,
+                    "auth_token exceeds {MAX_AUTH_TOKEN_BYTES} bytes or contains non-graphic characters"
+                )
+            }
             Self::MissingField(field) => write!(formatter, "missing required field: {field}"),
             Self::UnknownCommand => formatter.write_str("unknown command (try: help)"),
             Self::InvalidStoredConfig => {
@@ -401,6 +433,22 @@ pub fn validate_password(password: &str) -> Result<(), ProvisionError> {
         return Err(ProvisionError::PasswordTooLong);
     }
     validate_text(password, MAX_PASSWORD_BYTES)
+}
+
+/// An empty token disables application-layer relay authorization. Non-empty
+/// tokens are visible, non-whitespace ASCII so they fit the provisioning line
+/// protocol and relay policy files without quoting.
+pub fn validate_auth_token(token: &str) -> Result<(), ProvisionError> {
+    if token.len() > MAX_AUTH_TOKEN_BYTES {
+        return Err(ProvisionError::InvalidAuthToken);
+    }
+    if !token
+        .bytes()
+        .all(|byte| byte.is_ascii_graphic() && !byte.is_ascii_whitespace())
+    {
+        return Err(ProvisionError::InvalidAuthToken);
+    }
+    Ok(())
 }
 
 fn der_length(der: &[u8]) -> Option<usize> {
@@ -510,9 +558,10 @@ pub struct StoredConfigBlobs<'a> {
     pub video_start_object: Option<&'a [u8]>,
     pub video_end_group: Option<&'a [u8]>,
     pub video_end_object: Option<&'a [u8]>,
+    pub auth_token: Option<&'a [u8]>,
 }
 
-/// Encoded NVS blobs for a schema v2 configuration. The caller writes
+/// Encoded NVS blobs for a schema v3 configuration. The caller writes
 /// [`blobs`](Self::blobs) in order and writes `ready` last.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedStoredConfig {
@@ -528,10 +577,11 @@ pub struct EncodedStoredConfig {
     pub video_start_object: Vec<u8>,
     pub video_end_group: Vec<u8>,
     pub video_end_object: Vec<u8>,
+    pub auth_token: Vec<u8>,
 }
 
 impl EncodedStoredConfig {
-    pub fn blobs(&self) -> [(&'static str, &[u8]); 12] {
+    pub fn blobs(&self) -> [(&'static str, &[u8]); 13] {
         [
             (NVS_KEY_VERSION, &self.version),
             (NVS_KEY_SSID, &self.ssid),
@@ -545,11 +595,12 @@ impl EncodedStoredConfig {
             (NVS_KEY_VIDEO_START_OBJECT, &self.video_start_object),
             (NVS_KEY_VIDEO_END_GROUP, &self.video_end_group),
             (NVS_KEY_VIDEO_END_OBJECT, &self.video_end_object),
+            (NVS_KEY_AUTH_TOKEN, &self.auth_token),
         ]
     }
 }
 
-/// Validates and encodes a configuration for schema v2 NVS storage.
+/// Validates and encodes a configuration for schema v3 NVS storage.
 pub fn encode_stored_config(config: &DeviceConfig) -> Result<EncodedStoredConfig, ProvisionError> {
     config.validate()?;
     let (start_group, start_object, end_group, end_object) =
@@ -567,6 +618,7 @@ pub fn encode_stored_config(config: &DeviceConfig) -> Result<EncodedStoredConfig
         video_start_object: encode_text_blob(&start_object.to_string()),
         video_end_group: encode_text_blob(&end_group.to_string()),
         video_end_object: encode_text_blob(&end_object.to_string()),
+        auth_token: encode_text_blob(&config.auth_token),
     })
 }
 
@@ -624,10 +676,12 @@ fn decode_runtime_options(blobs: &StoredConfigBlobs<'_>) -> Result<RuntimeOption
 ///
 /// `ready` is the commit marker written last. Missing marker or any missing
 /// field returns `Ok(None)` (incomplete provisioning); an invalid marker or
-/// field returns an error. Schema v1 configurations (no `version` or option
-/// blobs) migrate to default runtime options. Schema v2 requires all option
-/// blobs once `ready` is present. This mirrors the NVS layer without
-/// depending on ESP-IDF, so partial/corrupt storage handling is host-testable.
+/// field returns an error. Schema v1 configurations (no `version`/option
+/// blobs) migrate to default runtime options and no auth token. Schema v2
+/// adds required runtime option blobs and migrates with no auth token.
+/// Schema v3 requires all option blobs and an `auth_token` blob (possibly the
+/// empty sentinel) once `ready` is present. This mirrors the NVS layer
+/// without depending on ESP-IDF, so partial/corrupt handling is host-testable.
 pub fn decode_stored_config(
     blobs: StoredConfigBlobs<'_>,
 ) -> Result<Option<DeviceConfig>, ProvisionError> {
@@ -638,6 +692,7 @@ pub fn decode_stored_config(
         password,
         relay,
         cert,
+        auth_token,
         ..
     } = blobs;
     let Some(ready) = ready else {
@@ -648,7 +703,8 @@ pub fn decode_stored_config(
     }
     let schema = match version {
         None | Some([1]) => 1,
-        Some([2]) => CONFIG_SCHEMA_VERSION,
+        Some([2]) => 2,
+        Some([3]) => CONFIG_SCHEMA_VERSION,
         Some(_) => return Err(ProvisionError::InvalidStoredConfig),
     };
     let (Some(ssid), Some(password), Some(relay), Some(cert)) = (ssid, password, relay, cert)
@@ -678,7 +734,25 @@ pub fn decode_stored_config(
     } else {
         decode_runtime_options(&blobs)?
     };
-    let config = DeviceConfig::with_options(ssid, password, relay_addr, cert.to_vec(), options)?;
+    let auth_token = if schema < 3 {
+        String::new()
+    } else {
+        let Some(blob) = auth_token else {
+            return Err(ProvisionError::InvalidStoredConfig);
+        };
+        let token = decode_text_blob(blob, MAX_AUTH_TOKEN_BYTES)
+            .map_err(|_| ProvisionError::InvalidAuthToken)?;
+        validate_auth_token(&token)?;
+        token
+    };
+    let config = DeviceConfig::with_options_and_auth_token(
+        ssid,
+        password,
+        relay_addr,
+        cert.to_vec(),
+        options,
+        auth_token,
+    )?;
     Ok(Some(config))
 }
 
@@ -699,6 +773,7 @@ pub struct Provisioner {
     delivery_mode: Option<DeliveryMode>,
     audio_only: Option<bool>,
     video_filter: Option<VideoFilter>,
+    auth_token: Option<String>,
 }
 
 impl Provisioner {
@@ -716,7 +791,7 @@ impl Provisioner {
         }
         if line == "help" {
             return Ok(Some(ProvisionEvent::Reply(
-                "commands: status, set ssid <ssid>, set password <password>, set relay <ip:port>, set cert <hex DER>, set delivery_mode <subgroup|datagram>, set audio_only <0|1>, set video_filter <next|none|relative SG|absolute SG SO|group-end SG SO EG|range SG SO EG EO>, commit, clear"
+                "commands: status, set ssid <ssid>, set password <password>, set relay <ip:port>, set cert <hex DER>, set delivery_mode <subgroup|datagram>, set audio_only <0|1>, set video_filter <next|none|relative SG|absolute SG SO|group-end SG SO EG|range SG SO EG EO>, set auth_token <token> (empty clears), commit, clear"
                     .to_string(),
             )));
         }
@@ -796,6 +871,14 @@ impl Provisioner {
                 filter.describe()
             ))));
         }
+        if let Some(value) = command_value(line, "set auth_token") {
+            validate_auth_token(value)?;
+            let len = value.len();
+            self.auth_token = Some(value.to_string());
+            return Ok(Some(ProvisionEvent::Reply(format!(
+                "auth_token set ({len} bytes)"
+            ))));
+        }
         Err(ProvisionError::UnknownCommand)
     }
 
@@ -823,8 +906,13 @@ impl Provisioner {
         let video_filter = self
             .video_filter
             .map_or_else(|| "unset".to_string(), |filter| filter.describe());
+        let auth_token = if self.auth_token.as_deref().is_some_and(|token| !token.is_empty()) {
+            "set"
+        } else {
+            "unset"
+        };
         format!(
-            "status ssid={ssid} password={password} relay={relay} cert={cert} delivery_mode={delivery_mode} audio_only={audio_only} video_filter={video_filter}"
+            "status ssid={ssid} password={password} relay={relay} cert={cert} delivery_mode={delivery_mode} audio_only={audio_only} video_filter={video_filter} auth_token={auth_token}"
         )
     }
 
@@ -847,7 +935,14 @@ impl Provisioner {
             audio_only: self.audio_only.unwrap_or_default(),
             video_filter: self.video_filter.unwrap_or_default(),
         };
-        DeviceConfig::with_options(ssid, password, relay, cert_der, options)
+        DeviceConfig::with_options_and_auth_token(
+            ssid,
+            password,
+            relay,
+            cert_der,
+            options,
+            self.auth_token.clone().unwrap_or_default(),
+        )
     }
 }
 
@@ -959,7 +1054,7 @@ mod tests {
         assert_eq!(
             provisioner.handle_line("status"),
             Ok(Some(ProvisionEvent::Reply(
-                "status ssid=unset password=unset relay=unset cert=unset delivery_mode=unset audio_only=unset video_filter=unset".into()
+                "status ssid=unset password=unset relay=unset cert=unset delivery_mode=unset audio_only=unset video_filter=unset auth_token=unset".into()
             )))
         );
         assert!(matches!(
@@ -993,7 +1088,7 @@ mod tests {
         };
         assert_eq!(
             status,
-            "status ssid=set password=set relay=192.0.2.1:14434 cert=2 bytes delivery_mode=unset audio_only=unset video_filter=unset"
+            "status ssid=set password=set relay=192.0.2.1:14434 cert=2 bytes delivery_mode=unset audio_only=unset video_filter=unset auth_token=unset"
         );
         assert!(!status.contains("secret"));
         let config = match provisioner.handle_line("commit").unwrap().unwrap() {
@@ -1005,6 +1100,7 @@ mod tests {
         assert_eq!(config.relay_addr, "192.0.2.1:14434".parse().unwrap());
         assert_eq!(config.relay_cert_der, valid_der());
         assert_eq!(config.options, RuntimeOptions::default());
+        assert_eq!(config.auth_token, "");
 
         assert_eq!(
             provisioner.handle_line("clear").unwrap(),
@@ -1067,7 +1163,7 @@ mod tests {
         assert_eq!(
             provisioner.handle_line("status"),
             Ok(Some(ProvisionEvent::Reply(
-                "status ssid=set password=set relay=unset cert=2 bytes delivery_mode=unset audio_only=unset video_filter=unset".into()
+                "status ssid=set password=set relay=unset cert=2 bytes delivery_mode=unset audio_only=unset video_filter=unset auth_token=unset".into()
             )))
         );
     }
@@ -1156,15 +1252,31 @@ mod tests {
             .handle_line("set video_filter range 1 2 3 4")
             .unwrap();
         assert_eq!(
-            provisioner.handle_line("status"),
+            provisioner.handle_line("set auth_token has space"),
+            Err(ProvisionError::InvalidAuthToken)
+        );
+        assert_eq!(
+            provisioner.handle_line("set auth_token secret-token"),
             Ok(Some(ProvisionEvent::Reply(
-                "status ssid=set password=set relay=192.0.2.1:14434 cert=2 bytes delivery_mode=datagram audio_only=0 video_filter=range(1,2,3,4)".into()
+                "auth_token set (12 bytes)".into()
             )))
         );
+        assert_eq!(
+            provisioner.handle_line("status"),
+            Ok(Some(ProvisionEvent::Reply(
+                "status ssid=set password=set relay=192.0.2.1:14434 cert=2 bytes delivery_mode=datagram audio_only=0 video_filter=range(1,2,3,4) auth_token=set".into()
+            )))
+        );
+        let status = match provisioner.handle_line("status").unwrap().unwrap() {
+            ProvisionEvent::Reply(status) => status,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(!status.contains("secret-token"));
         let config = match provisioner.handle_line("commit").unwrap().unwrap() {
             ProvisionEvent::Committed(config) => config,
             other => panic!("unexpected {other:?}"),
         };
+        assert_eq!(config.auth_token, "secret-token");
         assert_eq!(config.options.delivery_mode, DeliveryMode::Datagram);
         assert!(!config.options.audio_only);
         assert_eq!(
@@ -1263,6 +1375,30 @@ mod tests {
             decode_hex(&"00".repeat(MAX_CERT_DER_BYTES + 1)),
             Err(ProvisionError::InvalidHex)
         );
+        assert!(validate_auth_token("").is_ok());
+        assert!(validate_auth_token(&"t".repeat(MAX_AUTH_TOKEN_BYTES)).is_ok());
+        assert_eq!(
+            validate_auth_token(&"t".repeat(MAX_AUTH_TOKEN_BYTES + 1)),
+            Err(ProvisionError::InvalidAuthToken)
+        );
+        assert_eq!(
+            validate_auth_token("bad token"),
+            Err(ProvisionError::InvalidAuthToken)
+        );
+        assert_eq!(
+            validate_auth_token("bad\ntoken"),
+            Err(ProvisionError::InvalidAuthToken)
+        );
+        assert_eq!(
+            validate_auth_token("tökén"),
+            Err(ProvisionError::InvalidAuthToken)
+        );
+        assert_eq!(
+            provisioner_handle_auth_token(""),
+            Ok(Some(ProvisionEvent::Reply(
+                "auth_token set (0 bytes)".into()
+            )))
+        );
         // A DER sequence using the maximum permitted byte count.
         let mut max_cert = vec![0x30, 0x82, 0x0f, 0xfc];
         max_cert.resize(MAX_CERT_DER_BYTES, 0);
@@ -1284,6 +1420,15 @@ mod tests {
         // Exact maximum provisioning line size fits the parser constant.
         let line = format!("set cert {}", "00".repeat(MAX_CERT_DER_BYTES));
         assert!(line.len() <= MAX_LINE_BYTES);
+    }
+
+    fn provisioner_handle_auth_token(value: &str) -> Result<Option<ProvisionEvent>, ProvisionError> {
+        let mut provisioner = Provisioner::new();
+        if value.is_empty() {
+            provisioner.handle_line("set auth_token")
+        } else {
+            provisioner.handle_line(&format!("set auth_token {value}"))
+        }
     }
 
     fn legacy_blobs<'a>(
@@ -1321,6 +1466,7 @@ mod tests {
             video_start_object: Some(encoded.video_start_object.as_slice()),
             video_end_group: Some(encoded.video_end_group.as_slice()),
             video_end_object: Some(encoded.video_end_object.as_slice()),
+            auth_token: Some(encoded.auth_token.as_slice()),
         }
     }
 
@@ -1444,7 +1590,52 @@ mod tests {
     }
 
     #[test]
-    fn schema_v2_encodes_and_roundtrips_runtime_options() {
+    fn schema_v2_config_migrates_without_auth_token() {
+        let relay = b"192.0.2.1:14434";
+        let cert = valid_der();
+        let ssid = encode_text_blob("home");
+        let password = encode_text_blob("");
+        let version = [2u8];
+        let delivery_mode = encode_text_blob("datagram");
+        let audio_only = encode_text_blob("1");
+        let video_filter = encode_text_blob("range");
+        let start_group = encode_text_blob("2");
+        let start_object = encode_text_blob("3");
+        let end_group = encode_text_blob("4");
+        let end_object = encode_text_blob("5");
+        let blobs = StoredConfigBlobs {
+            ready: Some(&[1]),
+            version: Some(&version),
+            ssid: Some(&ssid),
+            password: Some(&password),
+            relay: Some(relay),
+            cert: Some(&cert),
+            delivery_mode: Some(&delivery_mode),
+            audio_only: Some(&audio_only),
+            video_filter: Some(&video_filter),
+            video_start_group: Some(&start_group),
+            video_start_object: Some(&start_object),
+            video_end_group: Some(&end_group),
+            video_end_object: Some(&end_object),
+            auth_token: None,
+        };
+        let config = decode_stored_config(blobs).unwrap().unwrap();
+        assert_eq!(config.options.delivery_mode, DeliveryMode::Datagram);
+        assert!(config.options.audio_only);
+        assert_eq!(
+            config.options.video_filter,
+            VideoFilter::AbsoluteRange {
+                start_group: 2,
+                start_object: 3,
+                end_group: 4,
+                end_object: 5,
+            }
+        );
+        assert_eq!(config.auth_token, "");
+    }
+
+    #[test]
+    fn schema_v3_encodes_and_roundtrips_all_fields() {
         let relay: SocketAddr = "192.0.2.1:14434".parse().unwrap();
         let filters = [
             VideoFilter::NextObject,
@@ -1467,7 +1658,7 @@ mod tests {
             },
         ];
         for filter in filters {
-            let config = DeviceConfig::with_options(
+            let config = DeviceConfig::with_options_and_auth_token(
                 "home",
                 "password",
                 relay,
@@ -1477,19 +1668,21 @@ mod tests {
                     audio_only: true,
                     video_filter: filter,
                 },
+                "relay-token",
             )
             .unwrap();
             let encoded = encode_stored_config(&config).unwrap();
             assert_eq!(encoded.version, vec![CONFIG_SCHEMA_VERSION]);
-            assert_eq!(encoded.blobs().len(), 12);
+            assert_eq!(encoded.blobs().len(), 13);
             let blobs = v2_blobs(&encoded, Some(&[1]));
             let decoded = decode_stored_config(blobs).unwrap().unwrap();
             assert_eq!(decoded, config);
+            assert_eq!(decoded.auth_token, "relay-token");
         }
     }
 
     #[test]
-    fn schema_v2_rejects_missing_or_corrupt_options() {
+    fn schema_v3_rejects_missing_or_corrupt_options_and_token() {
         let relay: SocketAddr = "192.0.2.1:14434".parse().unwrap();
         let config = DeviceConfig::new("home", "password", relay, valid_der()).unwrap();
         let encoded = encode_stored_config(&config).unwrap();
@@ -1497,7 +1690,7 @@ mod tests {
 
         assert_eq!(
             decode_stored_config(StoredConfigBlobs {
-                version: Some(&[3]),
+                version: Some(&[4]),
                 ..blobs
             }),
             Err(ProvisionError::InvalidStoredConfig)
@@ -1536,6 +1729,27 @@ mod tests {
                 ..blobs
             }),
             Err(ProvisionError::InvalidVideoFilter)
+        );
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                auth_token: None,
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidStoredConfig)
+        );
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                auth_token: Some(b"has space"),
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidAuthToken)
+        );
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                auth_token: Some(b"\xff"),
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidAuthToken)
         );
         let bad_range = encode_stored_config(
             &DeviceConfig::with_options(
@@ -1583,6 +1797,7 @@ mod tests {
             NVS_KEY_VIDEO_START_OBJECT,
             NVS_KEY_VIDEO_END_GROUP,
             NVS_KEY_VIDEO_END_OBJECT,
+            NVS_KEY_AUTH_TOKEN,
             NVS_KEY_READY,
         ] {
             assert!(key.len() <= 15, "NVS key {key:?} exceeds 15 bytes");

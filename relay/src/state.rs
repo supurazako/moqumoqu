@@ -11,6 +11,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::cache::{CachedObject, ObjectCache};
 use crate::config::{CacheConfig, UpstreamConfig};
 use crate::filters::FilterSet;
+use crate::policy::AuthPolicy;
 
 pub type SessionId = u64;
 pub type Shared = Arc<RwLock<RelayState>>;
@@ -197,6 +198,7 @@ pub struct RelayState {
     pub upstream_namespaces: HashMap<(SessionId, u64), UpstreamNamespace>,
     pub upstream_publishes: HashMap<(SessionId, u64), UpstreamPublish>,
     cache_config: CacheConfig,
+    auth_policy: Option<Arc<AuthPolicy>>,
 }
 
 impl RelayState {
@@ -217,6 +219,7 @@ impl RelayState {
             upstream_namespaces: HashMap::new(),
             upstream_publishes: HashMap::new(),
             cache_config: CacheConfig::default(),
+            auth_policy: None,
         }
     }
 
@@ -230,6 +233,14 @@ impl RelayState {
 
     pub fn set_cache_config(&mut self, cache_config: CacheConfig) {
         self.cache_config = cache_config;
+    }
+
+    pub fn set_auth_policy(&mut self, auth_policy: Option<Arc<AuthPolicy>>) {
+        self.auth_policy = auth_policy;
+    }
+
+    pub fn auth_policy(&self) -> Option<Arc<AuthPolicy>> {
+        self.auth_policy.clone()
     }
 
     pub fn upstreams(&self) -> Vec<Arc<UpstreamConfig>> {

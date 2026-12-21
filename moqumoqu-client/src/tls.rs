@@ -172,6 +172,25 @@ pub fn tls_config(
                 .with_custom_certificate_verifier(Arc::new(PinnedCert::new(cert_der, provider)))
                 .with_no_client_auth()
         }
+        ClientProfile::Managed {
+            cert_der,
+            auth_token,
+        } => {
+            if cert_der.is_empty() {
+                return Err(rustls::Error::General(
+                    "pinned relay certificate must not be empty".into(),
+                ));
+            }
+            if auth_token.is_empty() {
+                return Err(rustls::Error::General(
+                    "managed auth token must not be empty".into(),
+                ));
+            }
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(PinnedCert::new(cert_der, provider)))
+                .with_no_client_auth()
+        }
         #[cfg(feature = "insecure-dev")]
         ClientProfile::InsecureDev => {
             log::warn!(

@@ -99,6 +99,25 @@ fn local_pinned_profile_rejects_empty_certificate() {
 }
 
 #[test]
+fn managed_profile_keeps_pinning_and_requires_token() {
+    let provider = ring_provider();
+    let profile = ClientProfile::managed(&[1, 2, 3, 4], b"secret");
+    assert_eq!(profile.auth_token(), Some(b"secret".as_slice()));
+    assert_eq!(
+        profile,
+        ClientProfile::Managed {
+            cert_der: &[1, 2, 3, 4],
+            auth_token: b"secret"
+        }
+    );
+    let config = tls_config(profile, provider.clone()).unwrap();
+    assert_eq!(config.alpn_protocols, vec![moqumoqu::ALPN.to_vec()]);
+    assert_eq!(ClientProfile::local_pinned(&[1, 2, 3, 4]).auth_token(), None);
+    assert!(tls_config(ClientProfile::managed(&[], b"secret"), provider.clone()).is_err());
+    assert!(tls_config(ClientProfile::managed(&[1, 2, 3, 4], b""), provider).is_err());
+}
+
+#[test]
 fn reset_key_is_redacted_authenticated_and_key_bound() {
     let key = ResetKey::from_bytes([7; 64]);
     let other = ResetKey::from_bytes([8; 64]);

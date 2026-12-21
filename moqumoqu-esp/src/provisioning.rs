@@ -24,12 +24,13 @@ use std::{
 use esp_idf_svc::nvs::{EspDefaultNvs, EspDefaultNvsPartition, EspNvs};
 pub use moqumoqu_provision::{DeliveryMode, DeviceConfig, RuntimeOptions, VideoFilter};
 use moqumoqu_provision::{
-    MAX_CERT_DER_BYTES, MAX_LINE_BYTES, MAX_PASSWORD_BYTES, MAX_SSID_BYTES, NVS_KEY_AUDIO_ONLY,
-    NVS_KEY_CERT, NVS_KEY_DELIVERY_MODE, NVS_KEY_PASSWORD, NVS_KEY_READY, NVS_KEY_RELAY,
-    NVS_KEY_SSID, NVS_KEY_VERSION, NVS_KEY_VIDEO_END_GROUP, NVS_KEY_VIDEO_END_OBJECT,
-    NVS_KEY_VIDEO_FILTER, NVS_KEY_VIDEO_START_GROUP, NVS_KEY_VIDEO_START_OBJECT, NVS_NAMESPACE,
-    ProvisionError, ProvisionEvent, Provisioner, READY_LINE, RESPONSE_COMMITTED, RESPONSE_ERR,
-    RESPONSE_OK, StoredConfigBlobs, decode_stored_config, encode_stored_config,
+    MAX_AUTH_TOKEN_BYTES, MAX_CERT_DER_BYTES, MAX_LINE_BYTES, MAX_PASSWORD_BYTES, MAX_SSID_BYTES,
+    NVS_KEY_AUDIO_ONLY, NVS_KEY_AUTH_TOKEN, NVS_KEY_CERT, NVS_KEY_DELIVERY_MODE, NVS_KEY_PASSWORD,
+    NVS_KEY_READY, NVS_KEY_RELAY, NVS_KEY_SSID, NVS_KEY_VERSION, NVS_KEY_VIDEO_END_GROUP,
+    NVS_KEY_VIDEO_END_OBJECT, NVS_KEY_VIDEO_FILTER, NVS_KEY_VIDEO_START_GROUP,
+    NVS_KEY_VIDEO_START_OBJECT, NVS_NAMESPACE, ProvisionError, ProvisionEvent, Provisioner,
+    READY_LINE, RESPONSE_COMMITTED, RESPONSE_ERR, RESPONSE_OK, StoredConfigBlobs,
+    decode_stored_config, encode_stored_config,
 };
 
 #[derive(Debug)]
@@ -163,6 +164,12 @@ pub fn load_device_config(
         20,
         ProvisionError::InvalidStoredConfig,
     )?;
+    let auth_token = read_blob(
+        &nvs,
+        NVS_KEY_AUTH_TOKEN,
+        MAX_AUTH_TOKEN_BYTES,
+        ProvisionError::InvalidAuthToken,
+    )?;
     decode_stored_config(StoredConfigBlobs {
         ready: ready.as_deref(),
         version: version.as_deref(),
@@ -177,11 +184,12 @@ pub fn load_device_config(
         video_start_object: video_start_object.as_deref(),
         video_end_group: video_end_group.as_deref(),
         video_end_object: video_end_object.as_deref(),
+        auth_token: auth_token.as_deref(),
     })
     .map_err(DeviceConfigError::Invalid)
 }
 
-/// Validates and writes all schema v2 configuration keys, with `ready`
+/// Validates and writes all schema v3 configuration keys, with `ready`
 /// written last.
 pub fn save_device_config(
     partition: &EspDefaultNvsPartition,
@@ -311,12 +319,13 @@ pub fn load_or_provision<G>(
     match load_device_config(partition) {
         Ok(Some(config)) => {
             log::info!(
-                "loaded device config from NVS: relay {} ({} DER bytes), delivery_mode {}, audio_only {}, video_filter {}",
+                "loaded device config from NVS: relay {} ({} DER bytes), delivery_mode {}, audio_only {}, video_filter {}, auth_token {}",
                 config.relay_addr,
                 config.relay_cert_der.len(),
                 config.options.delivery_mode,
                 config.options.audio_only,
-                config.options.video_filter.describe()
+                config.options.video_filter.describe(),
+                if config.auth_token.is_empty() { "unset" } else { "set" }
             );
             Ok(config)
         }

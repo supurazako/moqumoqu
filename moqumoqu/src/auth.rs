@@ -12,6 +12,39 @@ pub mod alias_type {
     pub const USE_VALUE: u64 = 0x3;
 }
 
+/// Token Type used for opaque bearer credentials. The token value is
+/// application-defined; policy and rotation live at the relay.
+pub const TOKEN_TYPE_BEARER: u64 = 0;
+
+/// Builds an AUTHORIZATION_TOKEN parameter carrying `token` as a bearer
+/// `USE_VALUE` token. Empty tokens are rejected so callers do not silently
+/// send an unauthenticated request.
+pub fn bearer_parameter(
+    token: &[u8],
+) -> Result<crate::params::Entry, crate::InvalidData> {
+    if token.is_empty() {
+        return Err(crate::InvalidData);
+    }
+    let encoded = Token::use_value(TOKEN_TYPE_BEARER, token).encode()?;
+    Ok(crate::params::Entry {
+        kind: crate::params::AUTHORIZATION_TOKEN,
+        value: crate::params::Value::Bytes(encoded),
+    })
+}
+
+/// Appends a bearer AUTHORIZATION_TOKEN parameter when `token` is non-empty.
+/// An empty token means the relay is being used without application auth.
+pub fn add_bearer_parameter(
+    parameters: &mut Vec<crate::params::Entry>,
+    token: &[u8],
+) -> Result<(), crate::InvalidData> {
+    if token.is_empty() {
+        return Ok(());
+    }
+    parameters.push(bearer_parameter(token)?);
+    Ok(())
+}
+
 /// One Authorization Token structure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
@@ -252,6 +285,26 @@ mod tests {
         let token = Token::use_value(7, b"secret");
         let bytes = token.encode().unwrap();
         assert_eq!(Token::parse(&bytes).unwrap().0, token);
+    }
+
+    #[test]
+    fn bearer_parameter_roundtrip_and_rejects_empty() {
+        assert_eq!(bearer_parameter(b""), Err(crate::InvalidData));
+        let entry = bearer_parameter(b"relay-secret").unwrap();
+        assert_eq!(entry.kind, crate::params::AUTHORIZATION_TOKEN);
+        let crate::params::Value::Bytes(body) = &entry.value else {
+            panic!("token parameter must be bytes");
+        };
+        let (token, _) = Token::parse(body).unwrap();
+        assert_eq!(token.alias_type, alias_type::USE_VALUE);
+        assert_eq!(token.token_type, Some(TOKEN_TYPE_BEARER));
+        assert_eq!(token.token_value, b"relay-secret");
+
+        let mut parameters = Vec::new();
+        add_bearer_parameter(&mut parameters, b"").unwrap();
+        assert!(parameters.is_empty());
+        add_bearer_parameter(&mut parameters, b"relay-secret").unwrap();
+        assert_eq!(parameters, vec![entry]);
     }
 
     #[test]

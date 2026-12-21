@@ -232,34 +232,41 @@ runner's TAP cases:
   messages, non-request-first/unknown request-stream messages and malformed
   request frames, GOAWAY close (0), and request-level INVALID_FILTER /
   MALFORMED_AUTH_TOKEN / UNAUTHORIZED errors while the session stays usable.
+  With `--auth-file` it also verifies default-deny, unknown/malformed token
+  handling, scoped operation/namespace/track ACLs, namespace-wide request
+  denial for track-scoped tokens, overlapping rotation tokens and the
+  session token-alias cache. Relay unit tests cover policy parsing, matching,
+  constant-time token comparison and rotation overlap.
 - `moqumoqu-provision` and `moqumoqu-esp/src/provisioning.rs`: host tests for
   provisioning value validation (SSID/password limits, control characters,
-  socket addresses, bounded hex/outer DER certificate check), boundary/max
-  sizes, line protocol state machine, runtime option commands/validation,
-  schema v2 encode/decode, NVS key length limits, v1-to-v2 default migration,
-  and corrupt/missing option rejection. NVS blob storage writes schema v2
-  fields with a final `ready` marker and uses bounded reads; the console line
-  reader bounds line length and handles invalid UTF-8/control input.
-  `tools/provision.py` + `tools/test_provision.py` cover env/CLI runtime
-  options, command construction, serial framing (pty), split/partial writes
-  and error/timeout capture; `tools/provision_hil_check.py` is the
+  socket addresses, bounded hex/outer DER certificate check), auth-token
+  validation, boundary/max sizes, line protocol state machine, runtime option
+  commands/validation, schema v3 encode/decode, NVS key length limits,
+  v1/v2-to-v3 default migration, and corrupt/missing option or token
+  rejection. NVS blob storage writes schema v3 fields with a final `ready`
+  marker and uses bounded reads; the console line reader bounds line length
+  and handles invalid UTF-8/control input. `tools/provision.py` +
+  `tools/test_provision.py` cover env/CLI runtime options and auth token,
+  command construction, serial framing (pty), split/partial writes and
+  error/timeout capture; `tools/provision_hil_check.py` is the
   hardware-in-the-loop negative test (malformed commands/lines, invalid
-  runtime options/ranges, invalid UTF-8, overlong line, serial close/reopen
-  with staged state, no password echo, runtime options staged, final commit).
-  Tab5 HIL verified fresh and `--reset` provisioning, partial/no-ready and
-  invalid-ready NVS images entering provisioning, v1 NVS config migration to
-  default runtime options, non-default v2 runtime options (datagram,
-  audio-only, range filter) saved/reloaded through NVS, and the provisioning
-  RX buffers were raised to 16 KiB after a 4 KiB USB-Serial-JTAG overflow was
-  found with overlong lines. NVS encryption is prepared as an opt-in Tab5
-  config (compile-verified) but disabled by default because enabling it on
-  borrowed hardware would burn an eFuse HMAC key.
+  runtime options/ranges, malformed auth token, invalid UTF-8, overlong line,
+  serial close/reopen with staged state, no password/token echo, runtime
+  options and token staged, final commit). Tab5 HIL verified fresh and
+  `--reset` provisioning, partial/no-ready and invalid-ready NVS images
+  entering provisioning, v1/v2 config migration, non-default runtime options
+  and auth tokens saved/reloaded/masked through NVS, verified host tools
+  against a managed relay, and the provisioning RX buffers were raised to
+  16 KiB after a 4 KiB USB-Serial-JTAG overflow was found with overlong lines.
+  NVS encryption is prepared as an opt-in Tab5 config (compile-verified) but
+  disabled by default because enabling it on borrowed hardware would burn an
+  eFuse HMAC key.
 - `moqumoqu-client/tests/security.rs`: exact pinned-leaf matching (including
-  rejection of empty pins and empty `LocalPinned` config), ALPN/provider
-  pinning, and reset-key authentication/redaction;
-  `tests/insecure_dev.rs` is compiled with `--features insecure-dev` and
-  checks the explicit dev verifier accepts arbitrary certs while keeping the
-  MOQT ALPN and provider.
+  rejection of empty pins and empty `LocalPinned` config), Managed profile
+  requiring a non-empty token while keeping pinning, ALPN/provider pinning,
+  and reset-key authentication/redaction; `tests/insecure_dev.rs` is compiled
+  with `--features insecure-dev` and checks the explicit dev verifier accepts
+  arbitrary certs while keeping the MOQT ALPN and provider.
 
 Parser hardening found by these checks: length conversion now rejects values
 that do not fit or overflow offset arithmetic (safe on 32-bit targets too),
@@ -271,10 +278,15 @@ overflow returns `Invalid`, and invalid manually-built Range Filters return
 
 After the fixes:
 
-- `cargo test -p moqumoqu`: 93 unit tests plus the separate draft-22
+- `cargo test -p moqumoqu`: 95 unit tests plus the separate draft-22
   conformance, protocol-security and deterministic parser-robustness suites;
-- `cargo test -p relay`: 24 unit tests plus 7 real-QUIC endpoint negative
-  tests;
+- `cargo test -p relay`: 29 unit tests plus 8 real-QUIC endpoint negative
+  tests (including managed `--auth-file` default-deny/ACL/alias coverage);
+- managed-token demo: a relay with `--auth-file` rejected no-token and
+  wrong-token requests, accepted a scoped token through host `video-tool`,
+  and the Tab5 firmware provisioned with an NVS schema v3 token connected,
+  subscribed and received frames using `ClientProfile::Managed`; the token
+  was masked in status/logs and removed again after the test;
 - interop client: 9/9 cases against the MOQtail relay and 9/9 against the
   local relay;
 - local pull federation: a subscriber on a downstream relay received datagram

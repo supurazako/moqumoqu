@@ -59,10 +59,15 @@ async fn subscribe(config: &DeviceConfig) -> Result<(), Box<dyn Error>> {
         .send_window(8_192);
 
     log::info!("Connecting to MOQT relay at {server_addr}");
+    let profile = if config.auth_token.is_empty() {
+        ClientProfile::local_pinned(server_cert)
+    } else {
+        ClientProfile::managed(server_cert, config.auth_token.as_bytes())
+    };
     let (_endpoint, connection) = connect(ConnectOptions {
         server_addr,
         server_name: "localhost",
-        profile: ClientProfile::local_pinned(server_cert),
+        profile,
         provider,
         transport,
         handshake_timeout: Duration::from_secs(10),
@@ -92,13 +97,23 @@ async fn subscribe(config: &DeviceConfig) -> Result<(), Box<dyn Error>> {
     // Publish the text track first, so the relay has a publisher for it and
     // our own SUBSCRIBE below can be accepted.
     let (mut publish_send, mut publish_recv) = connection.open_bi().await?;
+    let mut publish_parameters = vec![moqumoqu::params::Entry {
+        kind: moqumoqu::params::FORWARD,
+        value: moqumoqu::params::Value::Uint8(1),
+    }];
+    moqumoqu::auth::add_bearer_parameter(
+        &mut publish_parameters,
+        config.auth_token.as_bytes(),
+    )?;
     publish_send
-        .write_all(&moqumoqu::control::encode_publish(
+        .write_all(&moqumoqu::control::encode_publish_with_parameters(
             1,
             &[NAMESPACE],
             TRACK,
             1,
-        ))
+            &publish_parameters,
+            &[],
+        )?)
         .await?;
     let publish_response = read_message(&mut publish_recv).await?;
     if publish_response.kind != moqumoqu::control::REQUEST_OK {
@@ -146,10 +161,24 @@ async fn subscribe(config: &DeviceConfig) -> Result<(), Box<dyn Error>> {
     }
 
     let (mut request_send, mut request_recv) = connection.open_bi().await?;
+    let mut request_parameters = moqumoqu::control::subscribe_parameters(
+        moqumoqu::control::LocationFilter::NextObject,
+        &[],
+        0,
+        0,
+        None,
+    )?;
+    moqumoqu::auth::add_bearer_parameter(
+        &mut request_parameters,
+        config.auth_token.as_bytes(),
+    )?;
     request_send
-        .write_all(&moqumoqu::control::encode_subscribe(
-            REQUEST_ID, &[NAMESPACE], TRACK,
-        ))
+        .write_all(&moqumoqu::control::encode_subscribe_with_parameters(
+            REQUEST_ID,
+            &[NAMESPACE],
+            TRACK,
+            &request_parameters,
+        )?)
         .await?;
     let response = read_message(&mut request_recv).await?;
     match response.kind {

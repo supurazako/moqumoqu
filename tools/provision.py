@@ -39,6 +39,7 @@ ERR_PREFIX = "MOQUMOQU_ERR"
 NVS_OFFSET = "0x9000"
 NVS_SIZE = "0x6000"
 MAX_CERT_DER = 4096
+MAX_AUTH_TOKEN = 256
 MAX_U64 = (1 << 64) - 1
 VIDEO_FILTER_KINDS = ("next", "none", "relative", "absolute", "group-end", "range")
 RUNTIME_ENV_KEYS = (
@@ -49,6 +50,7 @@ RUNTIME_ENV_KEYS = (
     "QUIC_VIDEO_START_OBJECT",
     "QUIC_VIDEO_END_GROUP",
     "QUIC_VIDEO_END_OBJECT",
+    "QUIC_AUTH_TOKEN",
 )
 
 
@@ -129,6 +131,16 @@ class ProvisionValues:
     relay: str
     cert_der: bytes
     runtime: RuntimeOptions
+    auth_token: str
+
+
+def validate_auth_token(token: str) -> None:
+    if len(token) > MAX_AUTH_TOKEN:
+        raise ProvisionError(f"auth_token exceeds {MAX_AUTH_TOKEN} characters")
+    if any(not (0x21 <= ord(character) <= 0x7E) for character in token):
+        raise ProvisionError(
+            "auth_token must contain only visible non-whitespace ASCII"
+        )
 
 
 def parse_u64(label: str, value: str) -> int:
@@ -225,6 +237,7 @@ def build_commands(
     relay: str,
     cert_der: bytes,
     runtime: RuntimeOptions | None = None,
+    auth_token: str = "",
 ) -> list[tuple[str, str]]:
     runtime = runtime or RuntimeOptions()
     validate_text("ssid", ssid, 32, allow_empty=False)
@@ -234,7 +247,9 @@ def build_commands(
         raise ProvisionError("relay must not contain whitespace")
     validate_cert_der(cert_der)
     runtime.validate()
+    validate_auth_token(auth_token)
     cert_hex = cert_der.hex()
+    auth_command = f"set auth_token {auth_token}" if auth_token else "set auth_token"
     return [
         (f"set ssid {ssid}", f"{OK_PREFIX} ssid set"),
         (f"set password {password}", f"{OK_PREFIX} password set"),
@@ -252,6 +267,7 @@ def build_commands(
             f"set video_filter {runtime.filter_command_value()}",
             f"{OK_PREFIX} video_filter set",
         ),
+        (auth_command, f"{OK_PREFIX} auth_token set"),
         ("commit", COMMITTED_PREFIX),
     ]
 
@@ -276,6 +292,7 @@ def resolve_values(args) -> ProvisionValues:
         "QUIC_SERVER_CERT_PATH": args.cert,
         "QUIC_DELIVERY_MODE": getattr(args, "delivery_mode", None),
         "QUIC_VIDEO_FILTER": getattr(args, "video_filter", None),
+        "QUIC_AUTH_TOKEN": getattr(args, "auth_token", None),
     }
     for key, value in overrides.items():
         if value is not None:
@@ -313,12 +330,15 @@ def resolve_values(args) -> ProvisionValues:
         cert_der = cert_path.read_bytes()
     except OSError as error:
         raise ProvisionError(f"cannot read certificate {cert_path}: {error}") from error
+    auth_token = values.get("QUIC_AUTH_TOKEN", "")
+    validate_auth_token(auth_token)
     return ProvisionValues(
         ssid=values["WIFI_SSID"],
         password=values["WIFI_PASSWORD"],
         relay=values["QUIC_SERVER_ADDR"],
         cert_der=cert_der,
         runtime=parse_runtime_options(values),
+        auth_token=auth_token,
     )
 
 
@@ -520,6 +540,7 @@ def main(argv=None) -> int:
     parser.add_argument("--video-start-object", default=None)
     parser.add_argument("--video-end-group", default=None)
     parser.add_argument("--video-end-object", default=None)
+    parser.add_argument("--auth-token", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument(
@@ -538,6 +559,7 @@ def main(argv=None) -> int:
             values.relay,
             values.cert_der,
             values.runtime,
+            values.auth_token,
         )
         if args.reset:
             erase_nvs(args.port, args.baud)
@@ -555,7 +577,8 @@ def main(argv=None) -> int:
         f"cert={len(values.cert_der)} DER bytes, "
         f"delivery_mode={values.runtime.delivery_mode}, "
         f"audio_only={int(values.runtime.audio_only)}, "
-        f"video_filter={values.runtime.filter_display()} (password not shown)"
+        f"video_filter={values.runtime.filter_display()}, "
+        f"auth_token={'set' if values.auth_token else 'unset'} (secrets not shown)"
     )
     return 0
 

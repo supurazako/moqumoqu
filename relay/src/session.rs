@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 
 use crate::cache::CachedObject;
 use crate::filters::FilterSet;
+use crate::policy::{AuthPolicy, Operation};
 use crate::state::{
     NamespaceSubscription, Publisher, SessionHandle, SessionId, Shared, Subscription, TrackName,
     TrackSubscription,
@@ -251,42 +252,90 @@ fn classify_request(kind: u64) -> RequestAction {
     }
 }
 
-async fn authorize(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestAuthError {
+    MalformedToken,
+    Unauthorized,
+}
+
+impl RequestAuthError {
+    fn code(self) -> u64 {
+        match self {
+            Self::MalformedToken => control::request_error_code::MALFORMED_AUTH_TOKEN,
+            Self::Unauthorized => control::request_error_code::UNAUTHORIZED,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::MalformedToken => "malformed authorization token",
+            Self::Unauthorized => "missing, unknown or out-of-scope token",
+        }
+    }
+}
+
+/// Resolves any AUTHORIZATION_TOKEN parameter through the session's alias
+/// cache and returns the request's token value together with the relay policy.
+async fn resolve_authorization_token(
     state: &Shared,
     session_id: SessionId,
     parameters: &[params::Entry],
-) -> Result<(), moqumoqu::auth::AuthError> {
-    let cache = {
-        state
-            .read()
-            .await
-            .sessions
-            .get(&session_id)
-            .map(|handle| handle.token_cache.clone())
-    };
-    let Some(cache) = cache else {
-        return Err(moqumoqu::auth::AuthError::InvalidToken);
+) -> Result<(Option<(u64, Vec<u8>)>, Option<Arc<AuthPolicy>>), RequestAuthError> {
+    let (cache, policy) = {
+        let state = state.read().await;
+        let Some(handle) = state.sessions.get(&session_id) else {
+            return Err(RequestAuthError::Unauthorized);
+        };
+        (handle.token_cache.clone(), state.auth_policy())
     };
     let mut cache = cache.lock().await;
+    let mut resolved = None;
+    let mut seen = false;
     for entry in parameters {
-        if entry.kind == params::AUTHORIZATION_TOKEN
-            && let params::Value::Bytes(body) = &entry.value
-        {
-            let (token, _) = moqumoqu::auth::Token::parse(body)
-                .map_err(|_| moqumoqu::auth::AuthError::InvalidToken)?;
-            cache.resolve(&token)?;
+        if entry.kind != params::AUTHORIZATION_TOKEN {
+            continue;
+        }
+        if seen {
+            return Err(RequestAuthError::MalformedToken);
+        }
+        seen = true;
+        let params::Value::Bytes(body) = &entry.value else {
+            return Err(RequestAuthError::MalformedToken);
+        };
+        let (token, _) =
+            moqumoqu::auth::Token::parse(body).map_err(|_| RequestAuthError::MalformedToken)?;
+        match cache.resolve(&token) {
+            Ok(Some(value)) => resolved = Some(value),
+            Ok(None) => {}
+            Err(moqumoqu::auth::AuthError::InvalidToken) => {
+                return Err(RequestAuthError::MalformedToken);
+            }
+            Err(_) => return Err(RequestAuthError::Unauthorized),
         }
     }
-    Ok(())
+    Ok((resolved, policy))
 }
 
-fn auth_error_code(error: moqumoqu::auth::AuthError) -> u64 {
-    match error {
-        moqumoqu::auth::AuthError::InvalidToken => {
-            control::request_error_code::MALFORMED_AUTH_TOKEN
-        }
-        _ => control::request_error_code::UNAUTHORIZED,
-    }
+async fn authorize_request(
+    state: &Shared,
+    session_id: SessionId,
+    parameters: &[params::Entry],
+    operation: Operation,
+    namespace: &[Vec<u8>],
+    track: Option<&[u8]>,
+) -> Result<Option<String>, RequestAuthError> {
+    let (resolved, policy) =
+        resolve_authorization_token(state, session_id, parameters).await?;
+    let Some(policy) = policy else {
+        return Ok(None);
+    };
+    let Some((_token_type, token_value)) = resolved else {
+        return Err(RequestAuthError::Unauthorized);
+    };
+    policy
+        .authorize(&token_value, operation, namespace, track)
+        .map(|label| Some(label.to_owned()))
+        .ok_or(RequestAuthError::Unauthorized)
 }
 
 fn uint8_parameter(parameters: &[params::Entry], kind: u64) -> Option<u8> {
@@ -322,18 +371,34 @@ fn min_timeout(first: Option<Duration>, second: Option<Duration>) -> Option<Dura
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn reject_unauthorized(
     send: &mut SendStream,
     state: &Shared,
     session_id: SessionId,
     parameters: &[params::Entry],
+    operation: Operation,
+    namespace: &[Vec<u8>],
+    track: Option<&[u8]>,
 ) -> Result<bool, Box<dyn Error + Send + Sync>> {
-    match authorize(state, session_id, parameters).await {
-        Ok(()) => Ok(false),
+    match authorize_request(
+        state, session_id, parameters, operation, namespace, track,
+    )
+    .await
+    {
+        Ok(label) => {
+            if let Some(label) = label {
+                log::debug!("session {session_id}: authorized as {label}");
+            }
+            Ok(false)
+        }
         Err(error) => {
-            log::warn!("session {session_id}: authorization failed: {error}");
+            log::warn!(
+                "session {session_id}: authorization failed: {}",
+                error.label()
+            );
             send.write_all(&control::encode_request_error(
-                auth_error_code(error),
+                error.code(),
                 0,
                 b"authorization failed",
             ))
@@ -376,7 +441,17 @@ async fn handle_request(
     match classify_request(kind) {
         RequestAction::PublishNamespace => {
             let request = control::parse_publish_namespace(&payload)?;
-            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+            if reject_unauthorized(
+                &mut send,
+                &state,
+                session_id,
+                &request.parameters,
+                Operation::Publish,
+                &request.namespace,
+                None,
+            )
+            .await?
+            {
                 return Ok(());
             }
             let namespace = request.namespace.clone();
@@ -437,7 +512,17 @@ async fn handle_request(
         }
         RequestAction::Publish => {
             let request = control::parse_publish(&payload)?;
-            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+            if reject_unauthorized(
+                &mut send,
+                &state,
+                session_id,
+                &request.parameters,
+                Operation::Publish,
+                &request.namespace,
+                Some(&request.track),
+            )
+            .await?
+            {
                 return Ok(());
             }
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
@@ -590,7 +675,17 @@ async fn handle_request(
         }
         RequestAction::Subscribe => {
             let request = control::parse_track_status(&payload)?;
-            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+            if reject_unauthorized(
+                &mut send,
+                &state,
+                session_id,
+                &request.parameters,
+                Operation::Subscribe,
+                &request.namespace,
+                Some(&request.track),
+            )
+            .await?
+            {
                 return Ok(());
             }
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
@@ -876,7 +971,17 @@ async fn handle_request(
         }
         RequestAction::TrackStatus => {
             let request = control::parse_track_status(&payload)?;
-            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+            if reject_unauthorized(
+                &mut send,
+                &state,
+                session_id,
+                &request.parameters,
+                Operation::Subscribe,
+                &request.namespace,
+                Some(&request.track),
+            )
+            .await?
+            {
                 return Ok(());
             }
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
@@ -916,7 +1021,17 @@ async fn handle_request(
         }
         RequestAction::Fetch => {
             let request = control::parse_fetch(&payload)?;
-            if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+            if reject_unauthorized(
+                &mut send,
+                &state,
+                session_id,
+                &request.parameters,
+                Operation::Subscribe,
+                &request.namespace,
+                Some(&request.track),
+            )
+            .await?
+            {
                 return Ok(());
             }
             let track = TrackName::new(request.namespace.clone(), request.track.clone());
@@ -1072,7 +1187,7 @@ async fn notify_namespaces(state: &Shared, namespace: &[Vec<u8>], done: bool) {
 }
 
 async fn handle_subscribe_namespace(
-    send: SendStream,
+    mut send: SendStream,
     mut reader: MessageReader,
     payload: Vec<u8>,
     session_id: SessionId,
@@ -1080,6 +1195,19 @@ async fn handle_subscribe_namespace(
     state: Shared,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let request = control::parse_namespace_request(&payload)?;
+    if reject_unauthorized(
+        &mut send,
+        &state,
+        session_id,
+        &request.parameters,
+        Operation::Subscribe,
+        &request.namespace,
+        None,
+    )
+    .await?
+    {
+        return Ok(());
+    }
     let prefix = request.namespace.clone();
     let control = Arc::new(Mutex::new(send));
     let existing = state.read().await.namespace_subscriptions();
@@ -1424,7 +1552,17 @@ async fn handle_subscribe_tracks(
     state: Shared,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let request = control::parse_namespace_request(&payload)?;
-    if reject_unauthorized(&mut send, &state, session_id, &request.parameters).await? {
+    if reject_unauthorized(
+        &mut send,
+        &state,
+        session_id,
+        &request.parameters,
+        Operation::Subscribe,
+        &request.namespace,
+        None,
+    )
+    .await?
+    {
         return Ok(());
     }
     let prefix = request.namespace.clone();

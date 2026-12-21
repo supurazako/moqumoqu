@@ -744,14 +744,26 @@ pub fn encode_subscribe_with_rendezvous_timeout(
 
 /// PUBLISH_NAMESPACE: the publisher asks the relay to advertise a namespace.
 pub fn encode_publish_namespace(request_id: u64, namespace: &[&[u8]]) -> Vec<u8> {
+    encode_publish_namespace_with_parameters(request_id, namespace, &[])
+        .expect("an empty parameter list is valid")
+}
+
+/// PUBLISH_NAMESPACE with an explicit parameter list, sorted by type.
+pub fn encode_publish_namespace_with_parameters(
+    request_id: u64,
+    namespace: &[&[u8]],
+    parameters: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
-    varint::put(&mut payload, 0); // no parameters
+    put_parameters(&mut payload, &sorted)?;
 
     let mut out = Vec::new();
     put_message(&mut out, PUBLISH_NAMESPACE, &payload);
-    out
+    Ok(out)
 }
 
 /// SUBSCRIBE_OK with a track alias, no parameters, and no properties.
@@ -862,13 +874,34 @@ pub fn encode_publish_with_properties(
         kind: crate::params::FORWARD,
         value: crate::params::Value::Uint8(1),
     }];
+    encode_publish_with_parameters(
+        request_id,
+        namespace,
+        track,
+        track_alias,
+        &parameters,
+        properties,
+    )
+}
 
+/// PUBLISH with explicit message parameters (for example FORWARD and an
+/// AUTHORIZATION_TOKEN), sorted by type, plus track properties.
+pub fn encode_publish_with_parameters(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    track_alias: u64,
+    parameters: &[crate::params::Entry],
+    properties: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
     put_tuple_field(&mut payload, track);
     varint::put(&mut payload, track_alias);
-    put_parameters(&mut payload, &parameters)?;
+    put_parameters(&mut payload, &sorted)?;
     put_properties(&mut payload, properties)?;
 
     let mut out = Vec::new();
@@ -1243,15 +1276,28 @@ pub struct TrackStatus {
 }
 
 pub fn encode_track_status(request_id: u64, namespace: &[&[u8]], track: &[u8]) -> Vec<u8> {
+    encode_track_status_with_parameters(request_id, namespace, track, &[])
+        .expect("an empty parameter list is valid")
+}
+
+/// TRACK_STATUS with an explicit parameter list, sorted by type.
+pub fn encode_track_status_with_parameters(
+    request_id: u64,
+    namespace: &[&[u8]],
+    track: &[u8],
+    parameters: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, namespace);
     put_tuple_field(&mut payload, track);
-    varint::put(&mut payload, 0); // no parameters
+    put_parameters(&mut payload, &sorted)?;
 
     let mut out = Vec::new();
     put_message(&mut out, TRACK_STATUS, &payload);
-    out
+    Ok(out)
 }
 
 pub fn parse_track_status(payload: &[u8]) -> DecodeResult<TrackStatus> {
@@ -1482,14 +1528,26 @@ pub fn parse_fetch_ok(payload: &[u8]) -> DecodeResult<FetchOk> {
 /// SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS share a body: request ID, a
 /// namespace prefix, and parameters.
 pub fn encode_subscribe_namespace(request_id: u64, prefix: &[&[u8]]) -> Vec<u8> {
+    encode_subscribe_namespace_with_parameters(request_id, prefix, &[])
+        .expect("an empty parameter list is valid")
+}
+
+/// SUBSCRIBE_NAMESPACE with an explicit parameter list, sorted by type.
+pub fn encode_subscribe_namespace_with_parameters(
+    request_id: u64,
+    prefix: &[&[u8]],
+    parameters: &[crate::params::Entry],
+) -> Result<Vec<u8>, crate::InvalidData> {
+    let mut sorted = parameters.to_vec();
+    sorted.sort_by_key(|entry| entry.kind);
     let mut payload = Vec::new();
     varint::put(&mut payload, request_id);
     put_namespace(&mut payload, prefix);
-    varint::put(&mut payload, 0); // no parameters
+    put_parameters(&mut payload, &sorted)?;
 
     let mut out = Vec::new();
     put_message(&mut out, SUBSCRIBE_NAMESPACE, &payload);
-    out
+    Ok(out)
 }
 
 pub fn encode_subscribe_tracks(request_id: u64, prefix: &[&[u8]]) -> Vec<u8> {
@@ -1682,6 +1740,62 @@ mod tests {
         let ok = parse_request_ok(&[0x00]).unwrap();
         assert!(ok.parameters.is_empty());
         assert!(ok.properties.is_empty());
+    }
+
+    #[test]
+    fn authorization_token_parameters_roundtrip_in_requests() {
+        let token = crate::auth::bearer_parameter(b"secret").unwrap();
+        let bytes =
+            encode_publish_namespace_with_parameters(1, &[b"ns"], &[token.clone()]).unwrap();
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, PUBLISH_NAMESPACE);
+        assert_eq!(
+            parse_publish_namespace(message.payload)
+                .unwrap()
+                .parameters,
+            vec![token.clone()]
+        );
+
+        let bytes =
+            encode_subscribe_namespace_with_parameters(2, &[b"ns"], &[token.clone()]).unwrap();
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, SUBSCRIBE_NAMESPACE);
+        assert_eq!(
+            parse_namespace_request(message.payload)
+                .unwrap()
+                .parameters,
+            vec![token.clone()]
+        );
+
+        let bytes =
+            encode_track_status_with_parameters(3, &[b"ns"], b"video", &[token.clone()])
+                .unwrap();
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, TRACK_STATUS);
+        assert_eq!(
+            parse_track_status(message.payload).unwrap().parameters,
+            vec![token.clone()]
+        );
+
+        let forward = crate::params::Entry {
+            kind: crate::params::FORWARD,
+            value: crate::params::Value::Uint8(1),
+        };
+        let bytes = encode_publish_with_parameters(
+            4,
+            &[b"ns"],
+            b"video",
+            7,
+            &[forward.clone(), token.clone()],
+            &[],
+        )
+        .unwrap();
+        let message = parse_message(&bytes).unwrap();
+        assert_eq!(message.kind, PUBLISH);
+        assert_eq!(
+            parse_publish(message.payload).unwrap().parameters,
+            vec![token, forward]
+        );
     }
 
     #[test]
