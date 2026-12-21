@@ -48,6 +48,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut cache_objects = 600usize;
     let mut cache_bytes = 4 * 1024 * 1024usize;
     let mut cache_ttl_ms = 30_000u64;
+    let mut max_sessions = 32usize;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -92,6 +93,13 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     .parse()
                     .map_err(|_| "--cache-ttl-ms needs an integer")?;
             }
+            "--max-sessions" => {
+                max_sessions = args
+                    .next()
+                    .ok_or("--max-sessions needs a value")?
+                    .parse()
+                    .map_err(|_| "--max-sessions needs a positive integer")?;
+            }
             "--help" | "-h" => {
                 print_usage();
                 return Ok(());
@@ -108,11 +116,20 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         )),
         None => None,
     };
+    if enable_0rtt && auth_file.is_some() {
+        return Err(
+            "--enable-0rtt cannot be combined with --auth-file (managed 0-RTT replay gating is not implemented)"
+                .into(),
+        );
+    }
     if publish_upstream && upstream_addrs.is_empty() {
         return Err("--publish-upstream requires --upstream".into());
     }
     if cache_objects == 0 || cache_bytes == 0 {
         return Err("--cache-objects and --cache-bytes must be greater than zero".into());
+    }
+    if max_sessions == 0 {
+        return Err("--max-sessions must be greater than zero".into());
     }
     let cache_config = config::CacheConfig {
         max_objects: cache_objects,
@@ -155,9 +172,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let bind_addr: SocketAddr = bind.parse()?;
     let endpoint = noq::Endpoint::server(server_config, bind_addr)?;
     log::info!(
-        "relay listening on {} (ALPN {})",
+        "relay listening on {} (ALPN {}, max sessions {})",
         endpoint.local_addr()?,
-        String::from_utf8_lossy(moqumoqu::ALPN)
+        String::from_utf8_lossy(moqumoqu::ALPN),
+        max_sessions
     );
 
     let state = Arc::new(tokio::sync::RwLock::new(state::RelayState::new()));
@@ -165,6 +183,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         let mut state = state.write().await;
         state.set_upstreams(upstreams);
         state.set_cache_config(cache_config);
+        state.set_max_sessions(max_sessions);
         if let Some(policy) = auth_policy {
             log::info!(
                 "scoped token authorization enabled: {} rules, default deny",
@@ -339,6 +358,6 @@ fn print_usage() {
          [--auth-file <path>] [--upstream <addr:port>]... --upstream-cert-file <der> \
          [--upstream-authority <name>] [--publish-upstream] \
          [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>] \
-         [--enable-0rtt]"
+         [--max-sessions <n>] [--enable-0rtt]"
     );
 }

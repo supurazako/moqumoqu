@@ -62,6 +62,14 @@ pub async fn handle_connection(
     state: Shared,
     zero_rtt: bool,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    {
+        let state = state.read().await;
+        if !state.has_session_capacity() {
+            log::warn!("rejecting connection: session limit reached");
+            connection.close(0u32.into(), b"TOO_MANY_SESSIONS");
+            return Ok(());
+        }
+    }
     let session_id = state.read().await.next_session();
     log::info!("session {session_id}: connected");
 
@@ -105,18 +113,26 @@ pub async fn handle_connection(
     // mapped back to their full track name. The same map is shared with the
     // state so a relay-initiated SUBSCRIBE can register its alias.
     let aliases: Arc<Mutex<HashMap<u64, TrackName>>> = Arc::new(Mutex::new(HashMap::new()));
-    state.write().await.add_session(
-        session_id,
-        SessionHandle {
-            connection: connection.clone(),
-            aliases: aliases.clone(),
-            control_send: control_send.clone(),
-            next_request: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            token_cache: Arc::new(Mutex::new(moqumoqu::auth::TokenCache::new(4096))),
-            seen_requests: Arc::new(Mutex::new(std::collections::HashSet::new())),
-            authorized_tokens: Arc::new(Mutex::new(HashSet::new())),
-        },
-    );
+    let session_handle = SessionHandle {
+        connection: connection.clone(),
+        aliases: aliases.clone(),
+        control_send: control_send.clone(),
+        next_request: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+        token_cache: Arc::new(Mutex::new(moqumoqu::auth::TokenCache::new(4096))),
+        seen_requests: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        authorized_tokens: Arc::new(Mutex::new(HashSet::new())),
+        auth_failures: Arc::new(Mutex::new(crate::policy::AuthFailureWindow::default())),
+    };
+    {
+        let mut state = state.write().await;
+        if !state.has_session_capacity() {
+            drop(state);
+            log::warn!("session {session_id}: rejected: session limit reached");
+            connection.close(0u32.into(), b"TOO_MANY_SESSIONS");
+            return Ok(());
+        }
+        state.add_session(session_id, session_handle);
+    }
 
     // Only GOAWAY is valid on the control stream after SETUP.
     let control_connection = connection.clone();
@@ -406,7 +422,19 @@ async fn reject_unauthorized(
             Ok(false)
         }
         Err(error) => {
-            let failure_log = state.read().await.auth_failure_log();
+            let (failure_log, session) = {
+                let state = state.read().await;
+                (
+                    state.auth_failure_log(),
+                    state.sessions.get(&session_id).map(|handle| {
+                        (handle.connection.clone(), handle.auth_failures.clone())
+                    }),
+                )
+            };
+            let exceeded = match &session {
+                Some((_, window)) => window.lock().await.record(),
+                None => false,
+            };
             let suppressed = failure_log.lock().await.record();
             if let Some(suppressed) = suppressed {
                 if suppressed == 0 {
@@ -424,6 +452,14 @@ async fn reject_unauthorized(
                 b"authorization failed",
             ))
             .await?;
+            if exceeded {
+                if let Some((connection, _)) = session {
+                    log::warn!(
+                        "session {session_id}: closing after repeated authorization failures"
+                    );
+                    connection.close(0u32.into(), b"TOO_MANY_AUTH_FAILURES");
+                }
+            }
             Ok(true)
         }
     }

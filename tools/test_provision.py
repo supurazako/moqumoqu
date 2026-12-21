@@ -100,13 +100,23 @@ class ProvisionScriptTests(unittest.TestCase):
             "192.0.2.1:14434",
             minimal_der(),
             runtime,
-            "relay-token",
+            "relay-token-01234567",
         )
         self.assertEqual(
-            with_token[7], ("set auth_token relay-token", "MOQUMOQU_OK auth_token set")
+            with_token[7],
+            (
+                "set auth_token relay-token-01234567",
+                "MOQUMOQU_OK auth_token set",
+            ),
         )
         self.assertEqual(with_token[8], ("commit", "MOQUMOQU_COMMITTED"))
-        for bad_token in ("bad token", "bad\ntoken", "tökén", "x" * 257):
+        for bad_token in (
+            "short-token",
+            "bad token",
+            "bad\ntoken",
+            "tökén",
+            "x" * 257,
+        ):
             with self.subTest(bad_token=bad_token):
                 with self.assertRaises(prov.ProvisionError):
                     prov.build_commands(
@@ -192,7 +202,7 @@ class ProvisionScriptTests(unittest.TestCase):
                 f"QUIC_SERVER_ADDR=192.0.2.1:1\nQUIC_SERVER_CERT_PATH={cert_path}\n"
                 f"QUIC_DELIVERY_MODE=datagram\nQUIC_AUDIO_ONLY=1\n"
                 f"QUIC_VIDEO_FILTER=range\nQUIC_VIDEO_START_GROUP=2\n"
-                f"QUIC_VIDEO_END_GROUP=3\nQUIC_AUTH_TOKEN=token-from-file\n",
+                f"QUIC_VIDEO_END_GROUP=3\nQUIC_AUTH_TOKEN=token-from-file-0123\n",
                 encoding="utf-8",
             )
             # Token in the file is overridden by the CLI below.
@@ -213,7 +223,7 @@ class ProvisionScriptTests(unittest.TestCase):
             args.video_start_object = "4"
             args.video_end_group = None
             args.video_end_object = None
-            args.auth_token = "token-from-cli"
+            args.auth_token = "token-from-cli-01234"
             values = prov.resolve_values(args)
             self.assertEqual(
                 (values.ssid, values.password, values.relay),
@@ -225,7 +235,7 @@ class ProvisionScriptTests(unittest.TestCase):
             self.assertEqual(
                 values.runtime.filter_display(), "range(2,4,3,0)"
             )
-            self.assertEqual(values.auth_token, "token-from-cli")
+            self.assertEqual(values.auth_token, "token-from-cli-01234")
 
             args.env_file = None
             args.ssid = None

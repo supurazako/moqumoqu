@@ -37,6 +37,7 @@ pub const CONFIG_SCHEMA_VERSION: u8 = 3;
 pub const MAX_SSID_BYTES: usize = 32;
 pub const MAX_PASSWORD_BYTES: usize = 64;
 pub const MAX_CERT_DER_BYTES: usize = 4096;
+pub const MIN_AUTH_TOKEN_BYTES: usize = 16;
 pub const MAX_AUTH_TOKEN_BYTES: usize = 256;
 /// Maximum accepted provisioning input line, including `set cert <hex>`.
 pub const MAX_LINE_BYTES: usize = MAX_CERT_DER_BYTES * 2 + 32;
@@ -394,7 +395,7 @@ impl fmt::Display for ProvisionError {
             Self::InvalidAuthToken => {
                 write!(
                     formatter,
-                    "auth_token exceeds {MAX_AUTH_TOKEN_BYTES} bytes or contains non-graphic characters"
+                    "auth_token must be empty or {MIN_AUTH_TOKEN_BYTES}-{MAX_AUTH_TOKEN_BYTES} visible non-whitespace ASCII characters"
                 )
             }
             Self::MissingField(field) => write!(formatter, "missing required field: {field}"),
@@ -436,10 +437,12 @@ pub fn validate_password(password: &str) -> Result<(), ProvisionError> {
 }
 
 /// An empty token disables application-layer relay authorization. Non-empty
-/// tokens are visible, non-whitespace ASCII so they fit the provisioning line
-/// protocol and relay policy files without quoting.
+/// tokens are 16-256 visible, non-whitespace ASCII so they fit the
+/// provisioning line protocol and relay policy files without quoting.
 pub fn validate_auth_token(token: &str) -> Result<(), ProvisionError> {
-    if token.len() > MAX_AUTH_TOKEN_BYTES {
+    if !token.is_empty()
+        && (token.len() < MIN_AUTH_TOKEN_BYTES || token.len() > MAX_AUTH_TOKEN_BYTES)
+    {
         return Err(ProvisionError::InvalidAuthToken);
     }
     if !token
@@ -1256,10 +1259,14 @@ mod tests {
             Err(ProvisionError::InvalidAuthToken)
         );
         assert_eq!(
-            provisioner.handle_line("set auth_token secret-token"),
+            provisioner.handle_line("set auth_token secret-token-1234"),
             Ok(Some(ProvisionEvent::Reply(
-                "auth_token set (12 bytes)".into()
+                "auth_token set (17 bytes)".into()
             )))
+        );
+        assert_eq!(
+            provisioner.handle_line("set auth_token short-token"),
+            Err(ProvisionError::InvalidAuthToken)
         );
         assert_eq!(
             provisioner.handle_line("status"),
@@ -1271,12 +1278,12 @@ mod tests {
             ProvisionEvent::Reply(status) => status,
             other => panic!("unexpected {other:?}"),
         };
-        assert!(!status.contains("secret-token"));
+        assert!(!status.contains("secret-token-1234"));
         let config = match provisioner.handle_line("commit").unwrap().unwrap() {
             ProvisionEvent::Committed(config) => config,
             other => panic!("unexpected {other:?}"),
         };
-        assert_eq!(config.auth_token, "secret-token");
+        assert_eq!(config.auth_token, "secret-token-1234");
         assert_eq!(config.options.delivery_mode, DeliveryMode::Datagram);
         assert!(!config.options.audio_only);
         assert_eq!(
@@ -1294,14 +1301,16 @@ mod tests {
     fn provisioner_state_sequence_preserves_valid_values_and_clears_token() {
         let mut provisioner = Provisioner::new();
         provisioner.handle_line("set ssid home").unwrap();
-        provisioner.handle_line("set auth_token token-one").unwrap();
+        provisioner
+            .handle_line("set auth_token token-one-0123456789")
+            .unwrap();
         let status = match provisioner.handle_line("status").unwrap().unwrap() {
             ProvisionEvent::Reply(status) => status,
             other => panic!("unexpected {other:?}"),
         };
         assert!(status.contains("ssid=set"));
         assert!(status.contains("auth_token=set"));
-        assert!(!status.contains("token-one"));
+        assert!(!status.contains("token-one-0123456789"));
 
         assert_eq!(
             provisioner.handle_line("set ssid"),
@@ -1323,7 +1332,7 @@ mod tests {
         };
         assert!(status.contains("ssid=set"));
         assert!(status.contains("auth_token=unset"));
-        assert!(!status.contains("token-one"));
+        assert!(!status.contains("token-one-0123456789"));
 
         assert_eq!(
             provisioner.handle_line("clear").unwrap(),
@@ -1436,6 +1445,11 @@ mod tests {
             Err(ProvisionError::InvalidHex)
         );
         assert!(validate_auth_token("").is_ok());
+        assert_eq!(
+            validate_auth_token(&"t".repeat(MIN_AUTH_TOKEN_BYTES - 1)),
+            Err(ProvisionError::InvalidAuthToken)
+        );
+        assert!(validate_auth_token(&"t".repeat(MIN_AUTH_TOKEN_BYTES)).is_ok());
         assert!(validate_auth_token(&"t".repeat(MAX_AUTH_TOKEN_BYTES)).is_ok());
         assert_eq!(
             validate_auth_token(&"t".repeat(MAX_AUTH_TOKEN_BYTES + 1)),
@@ -1728,7 +1742,7 @@ mod tests {
                     audio_only: true,
                     video_filter: filter,
                 },
-                "relay-token",
+                "relay-token-0123456789",
             )
             .unwrap();
             let encoded = encode_stored_config(&config).unwrap();
@@ -1737,7 +1751,7 @@ mod tests {
             let blobs = v2_blobs(&encoded, Some(&[1]));
             let decoded = decode_stored_config(blobs).unwrap().unwrap();
             assert_eq!(decoded, config);
-            assert_eq!(decoded.auth_token, "relay-token");
+            assert_eq!(decoded.auth_token, "relay-token-0123456789");
         }
     }
 

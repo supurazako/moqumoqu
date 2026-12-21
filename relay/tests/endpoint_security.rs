@@ -64,10 +64,18 @@ static NEXT_AUTH_FILE: AtomicU64 = AtomicU64::new(0);
 
 impl TestRelay {
     fn start() -> Self {
-        Self::start_inner(None)
+        Self::start_inner(None, &[])
     }
 
     fn start_with_auth(policy: &str) -> Self {
+        Self::start_with_auth_and_args(policy, &[])
+    }
+
+    fn start_with_args(extra_args: &[&str]) -> Self {
+        Self::start_inner(None, extra_args)
+    }
+
+    fn start_with_auth_and_args(policy: &str, extra_args: &[&str]) -> Self {
         let path = std::env::temp_dir().join(format!(
             "moqumoqu-auth-test-{}-{}.txt",
             std::process::id(),
@@ -80,10 +88,10 @@ impl TestRelay {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
                 .expect("set auth policy permissions");
         }
-        Self::start_inner(Some(path))
+        Self::start_inner(Some(path), extra_args)
     }
 
-    fn start_inner(auth_file: Option<PathBuf>) -> Self {
+    fn start_inner(auth_file: Option<PathBuf>, extra_args: &[&str]) -> Self {
         let fixture = fixture();
         let socket = UdpSocket::bind("127.0.0.1:0").expect("reserve a local UDP port");
         let addr = socket.local_addr().expect("read local UDP address");
@@ -100,6 +108,7 @@ impl TestRelay {
         if let Some(path) = &auth_file {
             command.arg("--auth-file").arg(path);
         }
+        command.args(extra_args);
         let mut child = command
             .env("RUST_LOG", "info")
             .stdout(Stdio::null())
@@ -152,6 +161,14 @@ impl TestRelay {
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))
                 .expect("set auth policy permissions");
         }
+    }
+
+    #[cfg(unix)]
+    fn set_auth_file_mode(&self, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.auth_file.as_ref().expect("relay started without auth");
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .expect("set auth policy permissions");
     }
 
     #[cfg(unix)]
@@ -682,10 +699,10 @@ async fn invalid_filters_and_auth_tokens_return_request_errors() {
 async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
     let relay = TestRelay::start_with_auth(
         "# rotation-style overlapping tokens are allowed\n\
-         pub-video video-pub publish moqumoqu video\n\
-         sub-video video-sub subscribe moqumoqu video\n\
-         sub-audio audio-sub subscribe moqumoqu *\n\
-         overlap overlap-secret publish moqumoqu video\n",
+         pub-video video-pub-token-0123 publish moqumoqu video\n\
+         sub-video video-sub-token-0123 subscribe moqumoqu video\n\
+         sub-audio audio-sub-token-0123 subscribe moqumoqu *\n\
+         overlap overlap-secret-012345 publish moqumoqu video\n",
     );
 
     // Default-deny, malformed and unknown tokens.
@@ -715,7 +732,7 @@ async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
 
     let response = request_response(
         &client,
-        &track_status_request(4, &[b"moqumoqu"], b"video", Some(b"unknown-token")),
+        &track_status_request(4, &[b"moqumoqu"], b"video", Some(b"unknown-token-012345")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
@@ -725,25 +742,25 @@ async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
     let publisher = TestClient::connect(&relay).await;
     let response = request_response(
         &publisher,
-        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"video-sub")),
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"video-sub-token-0123")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
     let response = request_response(
         &publisher,
-        &track_status_request(2, &[b"other"], b"video", Some(b"video-sub")),
+        &track_status_request(2, &[b"other"], b"video", Some(b"video-sub-token-0123")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
     let response = request_response(
         &publisher,
-        &track_status_request(4, &[b"moqumoqu"], b"audio", Some(b"video-sub")),
+        &track_status_request(4, &[b"moqumoqu"], b"audio", Some(b"video-sub-token-0123")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
     let response = request_response(
         &publisher,
-        &track_status_request(6, &[b"moqumoqu"], b"audio", Some(b"audio-sub")),
+        &track_status_request(6, &[b"moqumoqu"], b"audio", Some(b"audio-sub-token-0123")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
@@ -751,33 +768,33 @@ async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
     // A track-scoped token cannot publish namespace-wide requests.
     let response = request_response(
         &publisher,
-        &publish_namespace_request(8, &[b"moqumoqu"], Some(b"video-pub")),
+        &publish_namespace_request(8, &[b"moqumoqu"], Some(b"video-pub-token-0123")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
     let (publish_send, mut publish_recv) = open_request(
         &publisher.connection,
-        &publish_request(10, &[b"moqumoqu"], b"video", 1, Some(b"video-pub")),
+        &publish_request(10, &[b"moqumoqu"], b"video", 1, Some(b"video-pub-token-0123")),
     )
     .await;
     assert_eq!(read_response(&mut publish_recv).await.kind, control::REQUEST_OK);
     // A second, independently scoped token overlaps during rotation.
     let (overlap_send, mut overlap_recv) = open_request(
         &publisher.connection,
-        &publish_request(12, &[b"moqumoqu"], b"video", 2, Some(b"overlap-secret")),
+        &publish_request(12, &[b"moqumoqu"], b"video", 2, Some(b"overlap-secret-012345")),
     )
     .await;
     assert_eq!(read_response(&mut overlap_recv).await.kind, control::REQUEST_OK);
 
     let response = request_response(
         &publisher,
-        &publish_request(14, &[b"moqumoqu"], b"video", 3, Some(b"video-sub")),
+        &publish_request(14, &[b"moqumoqu"], b"video", 3, Some(b"video-sub-token-0123")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
     let response = request_response(
         &publisher,
-        &publish_namespace_request(16, &[b"moqumoqu"], Some(b"video-sub")),
+        &publish_namespace_request(16, &[b"moqumoqu"], Some(b"video-sub-token-0123")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
@@ -785,14 +802,14 @@ async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
     // Track-scoped subscriber cannot widen to a namespace subscription.
     let response = request_response(
         &publisher,
-        &subscribe_namespace_request(18, &[b"moqumoqu"], Some(b"video-sub")),
+        &subscribe_namespace_request(18, &[b"moqumoqu"], Some(b"video-sub-token-0123")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
     // Wildcard operations namespaces work for the wildcard-track token.
     let (namespace_sub_send, mut namespace_sub_recv) = open_request(
         &publisher.connection,
-        &subscribe_namespace_request(20, &[b"moqumoqu"], Some(b"audio-sub")),
+        &subscribe_namespace_request(20, &[b"moqumoqu"], Some(b"audio-sub-token-0123")),
     )
     .await;
     assert_eq!(
@@ -802,13 +819,13 @@ async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
 
     let (subscribe_send, mut subscribe_recv) = open_request(
         &publisher.connection,
-        &subscribe_request(22, &[b"moqumoqu"], b"video", Some(b"video-sub")),
+        &subscribe_request(22, &[b"moqumoqu"], b"video", Some(b"video-sub-token-0123")),
     )
     .await;
     assert_eq!(read_response(&mut subscribe_recv).await.kind, control::SUBSCRIBE_OK);
     let response = request_response(
         &publisher,
-        &subscribe_request(24, &[b"moqumoqu"], b"audio", Some(b"video-sub")),
+        &subscribe_request(24, &[b"moqumoqu"], b"audio", Some(b"video-sub-token-0123")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
@@ -827,7 +844,7 @@ async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
     register_parameters.push(Entry {
         kind: params::AUTHORIZATION_TOKEN,
         value: Value::Bytes(
-            auth::Token::register(9, auth::TOKEN_TYPE_BEARER, b"video-sub")
+            auth::Token::register(9, auth::TOKEN_TYPE_BEARER, b"video-sub-token-0123")
                 .encode()
                 .unwrap(),
         ),
@@ -873,25 +890,25 @@ async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
 #[tokio::test]
 async fn sighup_reloads_policy_and_closes_only_changed_token_sessions() {
     let relay =
-        TestRelay::start_with_auth("old old-token publish,subscribe moqumoqu *\n");
+        TestRelay::start_with_auth("old old-token-0123456789 publish,subscribe moqumoqu *\n");
     let old_client = TestClient::connect(&relay).await;
     let response = request_response(
         &old_client,
-        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"old-token")),
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"old-token-0123456789")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
 
     // Adding an independent rotation token leaves the existing session alone.
     relay.rewrite_auth_file(
-        "old old-token publish,subscribe moqumoqu *\n\
-         new new-token publish,subscribe moqumoqu *\n",
+        "old old-token-0123456789 publish,subscribe moqumoqu *\n\
+         new new-token-0123456789 publish,subscribe moqumoqu *\n",
     );
     relay.send_sighup();
     relay.wait_for_log_count("reloaded auth policy", 1, Duration::from_secs(2));
     let response = request_response(
         &old_client,
-        &track_status_request(2, &[b"moqumoqu"], b"video", Some(b"old-token")),
+        &track_status_request(2, &[b"moqumoqu"], b"video", Some(b"old-token-0123456789")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
@@ -899,19 +916,19 @@ async fn sighup_reloads_policy_and_closes_only_changed_token_sessions() {
     let new_client = TestClient::connect(&relay).await;
     let response = request_response(
         &new_client,
-        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"new-token")),
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"new-token-0123456789")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
 
     // Removing the old rule closes its existing session but keeps the new one.
-    relay.rewrite_auth_file("new new-token publish,subscribe moqumoqu *\n");
+    relay.rewrite_auth_file("new new-token-0123456789 publish,subscribe moqumoqu *\n");
     relay.send_sighup();
     relay.wait_for_log_count("reloaded auth policy", 2, Duration::from_secs(2));
     assert_closed(&old_client.connection, 0, b"AUTHORIZATION_RELOAD").await;
     let response = request_response(
         &new_client,
-        &track_status_request(2, &[b"moqumoqu"], b"video", Some(b"new-token")),
+        &track_status_request(2, &[b"moqumoqu"], b"video", Some(b"new-token-0123456789")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
@@ -919,7 +936,7 @@ async fn sighup_reloads_policy_and_closes_only_changed_token_sessions() {
     let stale_client = TestClient::connect(&relay).await;
     let response = request_response(
         &stale_client,
-        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"old-token")),
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"old-token-0123456789")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
@@ -933,14 +950,14 @@ async fn sighup_reloads_policy_and_closes_only_changed_token_sessions() {
     let fresh_client = TestClient::connect(&relay).await;
     let response = request_response(
         &fresh_client,
-        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"new-token")),
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"new-token-0123456789")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
     let stale_after_failure = TestClient::connect(&relay).await;
     let response = request_response(
         &stale_after_failure,
-        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"old-token")),
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"old-token-0123456789")),
     )
     .await;
     assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
@@ -948,4 +965,114 @@ async fn sighup_reloads_policy_and_closes_only_changed_token_sessions() {
     fresh_client.close().await;
     stale_after_failure.close().await;
     new_client.close().await;
+
+    // A policy file readable by other users is rejected on reload too, while
+    // the previous valid policy stays active.
+    relay.rewrite_auth_file("new new-token-0123456789 publish,subscribe moqumoqu *\n");
+    relay.set_auth_file_mode(0o644);
+    relay.send_sighup();
+    relay.wait_for_log_count("auth policy reload failed", 2, Duration::from_secs(2));
+    let after_mode_failure = TestClient::connect(&relay).await;
+    let response = request_response(
+        &after_mode_failure,
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"new-token-0123456789")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+    after_mode_failure.close().await;
+}
+
+#[tokio::test]
+async fn auth_failure_window_closes_session_after_limit() {
+    let relay = TestRelay::start_with_auth(
+        "demo demo-token-0123456789 subscribe moqumoqu *\n",
+    );
+    let client = TestClient::connect(&relay).await;
+    let wrong_token = b"wrong-token-0123456789";
+    for index in 0..7u64 {
+        let response = request_response(
+            &client,
+            &track_status_request(index * 2, &[b"moqumoqu"], b"video", Some(wrong_token)),
+        )
+        .await;
+        assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    }
+    // The eighth failure within the window triggers session close. The
+    // offline close can race the final REQUEST_ERROR, so accept either.
+    let (_last_send, mut last_recv) = open_request(
+        &client.connection,
+        &track_status_request(14, &[b"moqumoqu"], b"video", Some(wrong_token)),
+    )
+    .await;
+    if let Ok(response) =
+        read_message_timeout(&mut last_recv, Some(Duration::from_secs(2))).await
+    {
+        assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    }
+    assert_closed(&client.connection, 0, b"TOO_MANY_AUTH_FAILURES").await;
+}
+
+#[tokio::test]
+async fn max_sessions_rejects_extra_connections_and_frees_slots() {
+    let relay = TestRelay::start_with_args(&["--max-sessions", "1"]);
+    let first = TestClient::connect(&relay).await;
+    let response = request_response(
+        &first,
+        &track_status_request(0, &[b"moqumoqu"], b"video", None),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+
+    let extra = raw_connect(&relay).await;
+    assert_closed(&extra.connection, 0, b"TOO_MANY_SESSIONS").await;
+
+    first.close().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let third = TestClient::connect(&relay).await;
+    let response = request_response(
+        &third,
+        &track_status_request(0, &[b"moqumoqu"], b"video", None),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+    third.close().await;
+}
+
+#[test]
+fn managed_auth_rejects_experimental_0rtt() {
+    let fixture = fixture();
+    let path = std::env::temp_dir().join(format!(
+        "moqumoqu-auth-0rtt-{}-{}.txt",
+        std::process::id(),
+        NEXT_AUTH_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(
+        &path,
+        "demo demo-token-0123456789 publish,subscribe moqumoqu *\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_relay"))
+        .arg("--bind")
+        .arg("127.0.0.1:0")
+        .arg("--cert-file")
+        .arg(&fixture.cert_pem)
+        .arg("--key-file")
+        .arg(&fixture.key_pem)
+        .arg("--auth-file")
+        .arg(&path)
+        .arg("--enable-0rtt")
+        .output()
+        .expect("run relay with conflicting flags");
+    let _ = fs::remove_file(&path);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cannot be combined"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

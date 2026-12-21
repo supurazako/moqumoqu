@@ -39,6 +39,7 @@ ERR_PREFIX = "MOQUMOQU_ERR"
 NVS_OFFSET = "0x9000"
 NVS_SIZE = "0x6000"
 MAX_CERT_DER = 4096
+MIN_AUTH_TOKEN = 16
 MAX_AUTH_TOKEN = 256
 MAX_U64 = (1 << 64) - 1
 VIDEO_FILTER_KINDS = ("next", "none", "relative", "absolute", "group-end", "range")
@@ -135,8 +136,10 @@ class ProvisionValues:
 
 
 def validate_auth_token(token: str) -> None:
-    if len(token) > MAX_AUTH_TOKEN:
-        raise ProvisionError(f"auth_token exceeds {MAX_AUTH_TOKEN} characters")
+    if token and not (MIN_AUTH_TOKEN <= len(token) <= MAX_AUTH_TOKEN):
+        raise ProvisionError(
+            f"auth_token must be empty or {MIN_AUTH_TOKEN}-{MAX_AUTH_TOKEN} characters"
+        )
     if any(not (0x21 <= ord(character) <= 0x7E) for character in token):
         raise ProvisionError(
             "auth_token must contain only visible non-whitespace ASCII"

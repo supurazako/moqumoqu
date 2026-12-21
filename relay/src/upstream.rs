@@ -416,6 +416,7 @@ async fn ensure_track_on(
                 token_cache: Arc::new(Mutex::new(moqumoqu::auth::TokenCache::new(0))),
                 seen_requests: Arc::new(Mutex::new(HashSet::new())),
                 authorized_tokens: Arc::new(Mutex::new(HashSet::new())),
+                auth_failures: Arc::new(Mutex::new(crate::policy::AuthFailureWindow::default())),
             },
         );
         state.set_track_properties(&track, ok.properties.clone());
@@ -902,6 +903,7 @@ pub fn forward_subscribe_tracks(
                 token_cache: Arc::new(Mutex::new(moqumoqu::auth::TokenCache::new(0))),
                 seen_requests: Arc::new(Mutex::new(HashSet::new())),
                 authorized_tokens: Arc::new(Mutex::new(HashSet::new())),
+                auth_failures: Arc::new(Mutex::new(crate::policy::AuthFailureWindow::default())),
             },
         );
 

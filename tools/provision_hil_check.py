@@ -95,6 +95,7 @@ def main(argv=None) -> int:
         expect_error("set video_filter range 5 0 4 0", "before start")
         expect_error("set video_filter group-end 5 0 4", "before start")
         expect_error("set auth_token has space", "auth_token")
+        expect_error("set auth_token short", "auth_token")
         expect_error("set ssid bad\tname", "control characters")
         expect_error("commit", "missing required field: ssid")
 

@@ -25,10 +25,44 @@ use std::{
 const MAX_POLICY_BYTES: u64 = 64 * 1024;
 const MAX_RULES: usize = 128;
 const MAX_LABEL_BYTES: usize = 64;
+const MIN_TOKEN_BYTES: usize = 16;
 const MAX_TOKEN_BYTES: usize = 256;
 const MAX_TRACK_PREFIX_BYTES: usize = 128;
 const MAX_NAMESPACE_FIELD_BYTES: usize = 128;
 const AUTH_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(1);
+/// Failed authorization requests allowed per session within the window
+/// before the relay closes that session.
+pub const MAX_AUTH_FAILURES: u32 = 8;
+pub const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(5);
+
+/// Per-session failed-authorization counter. Reaching the threshold asks the
+/// caller to close the session; the window resets after `AUTH_FAILURE_WINDOW`.
+#[derive(Debug, Default)]
+pub struct AuthFailureWindow {
+    started: Option<Instant>,
+    failures: u32,
+}
+
+impl AuthFailureWindow {
+    pub fn record(&mut self) -> bool {
+        self.record_at(Instant::now())
+    }
+
+    pub fn record_at(&mut self, now: Instant) -> bool {
+        match self.started {
+            Some(started)
+                if now.saturating_duration_since(started) < AUTH_FAILURE_WINDOW =>
+            {
+                self.failures = self.failures.saturating_add(1);
+            }
+            _ => {
+                self.started = Some(now);
+                self.failures = 1;
+            }
+        }
+        self.failures >= MAX_AUTH_FAILURES
+    }
+}
 
 /// Limits authorization-failure warnings to one per interval while counting
 /// suppressed failures for the next emitted warning.
@@ -114,10 +148,17 @@ pub struct AuthPolicy {
 }
 
 impl AuthPolicy {
-    /// Reads and parses a policy file (bounded to 64 KiB).
+    /// Reads and parses a policy file (bounded to 64 KiB). On Unix the file
+    /// must be private to its owner (no group/other permission bits).
     pub fn load(path: &Path) -> Result<Self, String> {
         let metadata = std::fs::metadata(path)
             .map_err(|error| format!("cannot read auth file {}: {error}", path.display()))?;
+        if !metadata.is_file() {
+            return Err(format!(
+                "auth file {} is not a regular file",
+                path.display()
+            ));
+        }
         if metadata.len() > MAX_POLICY_BYTES {
             return Err(format!(
                 "auth file {} exceeds {MAX_POLICY_BYTES} bytes",
@@ -128,10 +169,10 @@ impl AuthPolicy {
         {
             use std::os::unix::fs::PermissionsExt;
             if metadata.permissions().mode() & 0o077 != 0 {
-                log::warn!(
-                    "auth file {} is readable by other users; chmod 600 is recommended",
+                return Err(format!(
+                    "auth file {} must not be accessible by other users (chmod 600)",
                     path.display()
-                );
+                ));
             }
         }
         let text = std::fs::read_to_string(path)
@@ -236,8 +277,10 @@ fn parse_rule(
     {
         return Err("label must be 1-64 characters of [A-Za-z0-9_.-]".into());
     }
-    if token.is_empty() || token.len() > MAX_TOKEN_BYTES {
-        return Err(format!("token must be 1-{MAX_TOKEN_BYTES} bytes"));
+    if token.len() < MIN_TOKEN_BYTES || token.len() > MAX_TOKEN_BYTES {
+        return Err(format!(
+            "token must be {MIN_TOKEN_BYTES}-{MAX_TOKEN_BYTES} bytes"
+        ));
     }
     if !token
         .bytes()
@@ -328,37 +371,37 @@ mod tests {
     fn parses_scopes_and_denies_by_default() {
         let policy = AuthPolicy::parse(
             "# comment\n\
-             radar radar-secret publish,subscribe moqumoqu video\n\
-             audio audio-secret subscribe * audio\n",
+             radar radar-secret-0123456789 publish,subscribe moqumoqu video\n\
+             audio audio-secret-0123456789 subscribe * audio\n",
         )
         .unwrap();
         assert_eq!(policy.rule_count(), 2);
         assert_eq!(
-            policy.authorize(b"radar-secret", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
+            policy.authorize(b"radar-secret-0123456789", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
             Some("radar")
         );
         assert_eq!(
-            policy.authorize(b"radar-secret", Operation::Subscribe, &namespace(&["moqumoqu", "sub"]), Some(b"video-telemetry")),
+            policy.authorize(b"radar-secret-0123456789", Operation::Subscribe, &namespace(&["moqumoqu", "sub"]), Some(b"video-telemetry")),
             Some("radar")
         );
         assert_eq!(
-            policy.authorize(b"radar-secret", Operation::Subscribe, &namespace(&["moqumoqu"]), Some(b"audio")),
+            policy.authorize(b"radar-secret-0123456789", Operation::Subscribe, &namespace(&["moqumoqu"]), Some(b"audio")),
             None
         );
         assert_eq!(
-            policy.authorize(b"radar-secret", Operation::Publish, &namespace(&["other"]), Some(b"video")),
+            policy.authorize(b"radar-secret-0123456789", Operation::Publish, &namespace(&["other"]), Some(b"video")),
             None
         );
         assert_eq!(
-            policy.authorize(b"radar-secret", Operation::Publish, &namespace(&["moqumoqu"]), None),
+            policy.authorize(b"radar-secret-0123456789", Operation::Publish, &namespace(&["moqumoqu"]), None),
             None
         );
         assert_eq!(
-            policy.authorize(b"audio-secret", Operation::Subscribe, &namespace(&["anything"]), Some(b"audio-track")),
+            policy.authorize(b"audio-secret-0123456789", Operation::Subscribe, &namespace(&["anything"]), Some(b"audio-track")),
             Some("audio")
         );
         assert_eq!(
-            policy.authorize(b"audio-secret", Operation::Publish, &namespace(&["anything"]), Some(b"audio")),
+            policy.authorize(b"audio-secret-0123456789", Operation::Publish, &namespace(&["anything"]), Some(b"audio")),
             None
         );
         assert_eq!(
@@ -373,43 +416,43 @@ mod tests {
 
     #[test]
     fn wildcard_rule_allows_namespace_and_subscriptions() {
-        let policy = AuthPolicy::parse("all token123 publish,subscribe * *\n").unwrap();
+        let policy = AuthPolicy::parse("all token123-0123456789 publish,subscribe * *\n").unwrap();
         assert_eq!(
-            policy.authorize(b"token123", Operation::Publish, &namespace(&["moqumoqu"]), None),
+            policy.authorize(b"token123-0123456789", Operation::Publish, &namespace(&["moqumoqu"]), None),
             Some("all")
         );
         assert_eq!(
-            policy.authorize(b"token123", Operation::Subscribe, &namespace(&[]), None),
+            policy.authorize(b"token123-0123456789", Operation::Subscribe, &namespace(&[]), None),
             Some("all")
         );
     }
 
     #[test]
     fn overlapping_rotation_tokens_both_work() {
-        let old = AuthPolicy::parse("old old-token publish moqumoqu *\n").unwrap();
+        let old = AuthPolicy::parse("old old-token-0123456789 publish moqumoqu *\n").unwrap();
         let overlapping = AuthPolicy::parse(
-            "old old-token publish moqumoqu *\nnew new-token publish moqumoqu *\n",
+            "old old-token-0123456789 publish moqumoqu *\nnew new-token-0123456789 publish moqumoqu *\n",
         )
         .unwrap();
         assert_eq!(
-            overlapping.authorize(b"old-token", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
+            overlapping.authorize(b"old-token-0123456789", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
             Some("old")
         );
         assert_eq!(
-            overlapping.authorize(b"new-token", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
+            overlapping.authorize(b"new-token-0123456789", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
             Some("new")
         );
-        let rotated = AuthPolicy::parse("new new-token publish moqumoqu *\n").unwrap();
+        let rotated = AuthPolicy::parse("new new-token-0123456789 publish moqumoqu *\n").unwrap();
         assert_eq!(
-            rotated.authorize(b"old-token", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
+            rotated.authorize(b"old-token-0123456789", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
             None
         );
         assert_eq!(
-            rotated.authorize(b"new-token", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
+            rotated.authorize(b"new-token-0123456789", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
             Some("new")
         );
         assert_eq!(
-            old.authorize(b"new-token", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
+            old.authorize(b"new-token-0123456789", Operation::Publish, &namespace(&["moqumoqu"]), Some(b"video")),
             None
         );
     }
@@ -425,8 +468,8 @@ mod tests {
             "label token publish moqumoqu//sub *",
             "label token publish moqumoqu/ video",
             "bad label with spaces",
-            "same-label token1 publish moqumoqu *\nsame-label token2 publish moqumoqu *",
-            "one shared-token publish moqumoqu *\ntwo shared-token subscribe moqumoqu *",
+            "same-label token1-0123456789 publish moqumoqu *\nsame-label token2-0123456789 publish moqumoqu *",
+            "one shared-token-0123456789 publish moqumoqu *\ntwo shared-token-0123456789 subscribe moqumoqu *",
         ] {
             let result = AuthPolicy::parse(bad);
             if bad.starts_with("bad label") {
@@ -436,7 +479,8 @@ mod tests {
             }
             assert!(result.is_err(), "should reject {bad:?}");
         }
-        assert!(AuthPolicy::parse("label token publish moqumoqu *").is_ok());
+        assert!(AuthPolicy::parse("label token-0123456789ab publish moqumoqu *").is_ok());
+        assert!(AuthPolicy::parse("label short-token publish * *").is_err());
         let long_token = format!("label {} publish * *", "x".repeat(MAX_TOKEN_BYTES + 1));
         assert!(AuthPolicy::parse(&long_token).is_err());
     }
@@ -453,32 +497,32 @@ mod tests {
     #[test]
     fn token_rule_comparison_detects_removal_and_acl_changes() {
         let original =
-            AuthPolicy::parse("old old-token publish,subscribe moqumoqu *\n").unwrap();
+            AuthPolicy::parse("old old-token-0123456789 publish,subscribe moqumoqu *\n").unwrap();
         let identical =
-            AuthPolicy::parse("old old-token publish,subscribe moqumoqu *\n").unwrap();
+            AuthPolicy::parse("old old-token-0123456789 publish,subscribe moqumoqu *\n").unwrap();
         let extended = AuthPolicy::parse(
-            "old old-token publish,subscribe moqumoqu *\nnew new-token publish * *\n",
+            "old old-token-0123456789 publish,subscribe moqumoqu *\nnew new-token-0123456789 publish * *\n",
         )
         .unwrap();
         let narrowed =
-            AuthPolicy::parse("old old-token publish moqumoqu video\n").unwrap();
-        let removed = AuthPolicy::parse("new new-token publish * *\n").unwrap();
-        assert!(original.same_token_rule(&identical, b"old-token"));
-        assert!(original.same_token_rule(&extended, b"old-token"));
-        assert!(!original.same_token_rule(&narrowed, b"old-token"));
-        assert!(!original.same_token_rule(&removed, b"old-token"));
-        assert!(original.same_token_rule(&removed, b"unknown-token"));
+            AuthPolicy::parse("old old-token-0123456789 publish moqumoqu video\n").unwrap();
+        let removed = AuthPolicy::parse("new new-token-0123456789 publish * *\n").unwrap();
+        assert!(original.same_token_rule(&identical, b"old-token-0123456789"));
+        assert!(original.same_token_rule(&extended, b"old-token-0123456789"));
+        assert!(!original.same_token_rule(&narrowed, b"old-token-0123456789"));
+        assert!(!original.same_token_rule(&removed, b"old-token-0123456789"));
+        assert!(original.same_token_rule(&removed, b"unknown-token-0123456789"));
     }
 
     #[test]
     fn policy_limits_rule_count_and_size() {
         let valid: Vec<String> = (0..MAX_RULES)
-            .map(|index| format!("rule{index} token{index} subscribe * *"))
+            .map(|index| format!("rule{index} token-{index:012} subscribe * *"))
             .collect();
         assert!(AuthPolicy::parse(&valid.join("\n")).is_ok());
 
         let too_many: Vec<String> = (0..=MAX_RULES)
-            .map(|index| format!("rule{index} token{index} subscribe * *"))
+            .map(|index| format!("rule{index} token-{index:012} subscribe * *"))
             .collect();
         assert!(
             AuthPolicy::parse(&too_many.join("\n"))
@@ -493,6 +537,55 @@ mod tests {
                 .unwrap()
                 .contains("exceeds")
         );
+    }
+
+    #[test]
+    fn authorization_failure_window_limits_and_resets() {
+        let start = Instant::now();
+        let mut window = AuthFailureWindow::default();
+        for index in 1..MAX_AUTH_FAILURES {
+            assert!(!window.record_at(start + Duration::from_millis(u64::from(index))));
+        }
+        assert!(window.record_at(start + Duration::from_millis(100)));
+        assert!(window.record_at(start + Duration::from_millis(200)));
+        assert!(!window.record_at(start + AUTH_FAILURE_WINDOW + Duration::from_millis(1)));
+        assert!(!window.record_at(
+            start + AUTH_FAILURE_WINDOW + Duration::from_millis(2)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_requires_private_regular_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "moqumoqu-policy-load-{}-{}.txt",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(
+            &path,
+            "label token-0123456789ab publish,subscribe moqumoqu *\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            AuthPolicy::load(&path)
+                .err()
+                .unwrap()
+                .contains("chmod 600")
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(AuthPolicy::load(&path).unwrap().rule_count(), 1);
+        assert!(
+            AuthPolicy::load(&path.parent().unwrap())
+                .err()
+                .unwrap()
+                .contains("regular file")
+        );
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

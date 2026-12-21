@@ -27,31 +27,45 @@ that flag the relay keeps the anonymous local-demo behavior. With it, every
 request must carry a matching MOQT `AUTHORIZATION_TOKEN` and the policy is
 default-deny.
 
-Policy file lines are whitespace-separated (lines starting with `#` are
-comments):
+The file must be a regular file readable only by its owner (`chmod 600`);
+group/other permission bits are rejected on startup and reload. Policy lines
+are whitespace-separated (lines starting with `#` are comments):
 
 ```text
 # label token operations namespace-prefix track-prefix
-pub-video video-pub-secret publish moqumoqu video
-sub-video video-sub-secret subscribe moqumoqu video
-demo demo-secret publish,subscribe moqumoqu *
+pub-video video-pub-token-0123 publish moqumoqu video
+sub-video video-sub-token-0123 subscribe moqumoqu video
+demo demo-token-0123456789 publish,subscribe moqumoqu *
 ```
 
+- `token`: 16-256 visible non-whitespace ASCII bytes; use a random value such
+  as `openssl rand -hex 32`. Shorter tokens are rejected by relay policy,
+  provisioning and host tools.
+- The policy file must be regular and `chmod 600`; group/other permission bits
+  are rejected on startup and SIGHUP reload (the previous policy is kept).
 - `operations`: comma-separated `publish` and/or `subscribe`.
 - `namespace-prefix`: `*` or `/`-separated namespace fields (field-wise prefix).
 - `track-prefix`: `*` or a byte prefix. Namespace-wide requests
   (`PUBLISH_NAMESPACE`, `SUBSCRIBE_NAMESPACE`, `SUBSCRIBE_TRACKS`) require
   `*`.
-- Keep the file mode `0600`; the relay logs a warning if other users can read
-  it and never logs token values.
+
+The relay never logs token values.
 
 Multiple rules/tokens can be active at once. Rotate without restarting the
 relay: add a new token line, send `SIGHUP` to reload the policy, reprovision
 devices with the new token, remove the old line, then send `SIGHUP` again.
-Reload is atomic; a malformed file logs an error and keeps the previous
-policy. Sessions whose token rule was removed or changed are closed with code
-0 / `AUTHORIZATION_RELOAD`; unaffected sessions stay connected. Authorization
-failure warnings are rate-limited to one per second (with suppressed counts).
+Reload is atomic; a malformed, unreadable or group/world-readable file logs
+an error and keeps the previous policy. Sessions whose token rule was removed
+or changed are closed with code 0 / `AUTHORIZATION_RELOAD`; unaffected
+sessions stay connected.
+
+Abuse limits: a session is closed with code 0 / `TOO_MANY_AUTH_FAILURES` after
+8 failed authorizations within 5 seconds. Authorization failure warnings are
+rate-limited to one per second (with suppressed counts). `--max-sessions`
+defaults to 32; extra connections are closed with code 0 / `TOO_MANY_SESSIONS`
+until a session disconnects. `--enable-0rtt` cannot be combined with
+`--auth-file` until managed 0-RTT replay gating exists.
+
 Tokens use MOQT token type 0 and `USE_VALUE`; the per-session alias cache
 (`REGISTER` / `USE_ALIAS`) is also resolved through the same policy.
 
@@ -70,10 +84,12 @@ RUST_LOG=info cargo run -p relay -- \
 
 `--publish-upstream` enables the M6 push direction. Repeat `--upstream` to
 configure ordered failover; all upstreams share the certificate and authority.
-Cache limits can be adjusted with `--cache-objects`, `--cache-bytes` and
-`--cache-ttl-ms` (`0` disables expiry). The certificate must contain the name
-the client validates. `--enable-0rtt` is experimental and off by default; see
-[`docs/relay-m14.md`](../docs/relay-m14.md). The host tools
+Cache limits can be adjusted with `--cache-objects`, `--cache-bytes`,
+`--cache-ttl-ms` (`0` disables expiry) and `--max-sessions` (default 32). The
+certificate must contain the name the client validates. `--enable-0rtt` is
+experimental and off by default (see
+[`docs/relay-m14.md`](../docs/relay-m14.md)); it cannot be combined with
+`--auth-file`. The host tools
 connect with TLS name `localhost`, and the demo certificate includes
 `DNS:localhost`.
 
@@ -236,7 +252,7 @@ cd ~/workspace/moqumoqu-demos/bad-apple
 
 ./video-tool/target/debug/video-tool subscribe \
   --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \
-  --filter next --auth-token secret --out /tmp/relay-m4-auth
+  --filter next --auth-token video-sub-token-0123 --out /tmp/relay-m4-auth
 
 ./video-tool/target/debug/video-tool padding \
   --cert ~/moqumoqu-relay-cert.der --server 127.0.0.1:14440 \

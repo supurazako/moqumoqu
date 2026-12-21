@@ -99,9 +99,18 @@ its provisioning and hardware protections explicitly.
   requests; aliases can still be used through the draft-22 token cache.
 - The relay `--auth-file <path>` loads scoped rules at startup:
   `label token publish,subscribe namespace-prefix track-prefix` (one per
-  line, `*` wildcards, comments with `#`). When `--auth-file` is present,
-  requests without a matching token and scope are denied with `UNAUTHORIZED`;
-  malformed token structures return `MALFORMED_AUTH_TOKEN`.
+  line, `*` wildcards, comments with `#`). Tokens must be 16-256 visible
+  non-whitespace ASCII bytes. On Unix the file must be regular and have no
+  group/other permission bits (`chmod 600`); insecure files are rejected at
+  startup and reload. When `--auth-file` is present, requests without a
+  matching token and scope are denied with `UNAUTHORIZED`; malformed token
+  structures return `MALFORMED_AUTH_TOKEN`.
+- Abuse limits: 8 failed authorizations in 5 seconds close the session with
+  code 0 / `TOO_MANY_AUTH_FAILURES`; authorization failure warnings are
+  rate-limited (one per second plus suppressed count). `--max-sessions`
+  (default 32) closes extra connections with code 0 / `TOO_MANY_SESSIONS`.
+  `--enable-0rtt` is rejected together with `--auth-file` until managed 0-RTT
+  replay gating exists.
 - ACLs cover both operation (`publish` vs `subscribe`) and namespace/track
   prefix. Track-scoped tokens cannot make namespace-wide requests
   (`PUBLISH_NAMESPACE`, `SUBSCRIBE_NAMESPACE`, `SUBSCRIBE_TRACKS`).
@@ -113,20 +122,18 @@ its provisioning and hardware protections explicitly.
   are closed with application code 0 / `AUTHORIZATION_RELOAD` so revoked
   tokens cannot keep existing subscriptions alive. Sessions using unchanged
   rules stay connected.
-- Authorization failure warnings are rate-limited (one per second, with a
-  suppressed-count summary) to avoid log flooding from bad requests.
 - Tokens are provisioned into NVS schema v3 through `QUIC_AUTH_TOKEN` /
   `set auth_token`; status, logs and serial transcripts mask the value.
-  Tokens are visible non-whitespace ASCII up to 256 bytes and are stored in
+  Tokens are 16-256 visible non-whitespace ASCII bytes and are stored in
   unencrypted NVS on devices without NVS encryption (borrowed Tab5), so treat
   physical flash access as in scope for credentials until encrypted hardware
   is used.
 - Still future for a full managed deployment: CA trust anchors and
   certificate rotation/revocation instead of a single embedded leaf,
-  mutual TLS, token expiry/rate-limit policy, E2EE for payload
-  confidentiality against an untrusted relay, and signed OTA / Secure Boot
-  v2 / Flash Encryption / NVS Encryption / debug-port lockdown as documented
-  deployment steps.
+  mutual TLS, token expiry metadata and per-token traffic rate limits, E2EE
+  for payload confidentiality against an untrusted relay, and signed OTA /
+  Secure Boot v2 / Flash Encryption / NVS Encryption / debug-port lockdown as
+  documented deployment steps.
 
 ## Library guarantees and boundaries
 
@@ -216,10 +223,13 @@ Implemented or partially implemented:
   operation/namespace/track ACLs, overlapping rotation tokens and token-alias
   cache resolution while a session stays usable. SIGHUP reload tests verify
   atomic policy swap, closing only sessions whose token rule changed/removed,
-  unchanged sessions remaining connected and malformed reloads keeping the
-  previous policy. Relay unit tests cover policy parsing, scope matching,
-  constant-time comparison, rotation overlap, rule-count/size limits,
-  token-rule change comparison and failure-log suppression.
+  unchanged sessions remaining connected, malformed/insecure reloads keeping
+  the previous policy, weak-token/private-file rejection, auth-failure
+  session close (`TOO_MANY_AUTH_FAILURES`), `--max-sessions` rejection and
+  the `--auth-file`/`--enable-0rtt` conflict. Relay unit tests cover policy
+  parsing, scope matching, constant-time comparison, rotation overlap,
+  rule-count/size limits, token-rule change comparison, failure-log
+  suppression and the failure window.
 - `moqumoqu-esp` provides the ESP32 hardware-AES QUIC crypto provider plus
   NVS-backed device configuration and serial provisioning (via
   `moqumoqu-provision` and `tools/provision.py`). Firmware no longer embeds
@@ -235,7 +245,7 @@ Implemented or partially implemented:
   boundary/overlong inputs, command/state flow including clear/retry state
   sequences, runtime option parsing, schema v3 encode/decode, NVS key-length
   limits, v1/v2-to-v3 migration defaults and corrupt/missing options or
-  tokens. `tools/test_provision.py`
+  tokens. Non-empty auth tokens are 16-256 visible non-whitespace ASCII bytes. `tools/test_provision.py`
   covers env parsing, runtime option/auth-token commands and validation,
   command building, pty framing and error/timeout capture.
   `tools/provision_hil_check.py` runs malformed-input HIL tests
@@ -275,7 +285,8 @@ Known gaps / next hardening work:
   local demos. Managed relays use default-deny token ACLs, but tokens are
   static (no expiry), SIGHUP reload is Unix-only, and tokens are stored in
   unencrypted NVS on devices without NVS encryption; use a VPN rather than
-  exposing the relay directly to the internet.
+  exposing the relay directly to the internet. Weak tokens under 16 bytes are
+  rejected, but token entropy still depends on how operators generate them.
 - No E2EE, signed OTA, Secure Boot or Flash Encryption is enabled in the
   development builds. Production hardening steps must be documented separately.
 - The factory ESP32-C6 firmware may be older than the host ESP-Hosted

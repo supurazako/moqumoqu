@@ -11,7 +11,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::cache::{CachedObject, ObjectCache};
 use crate::config::{CacheConfig, UpstreamConfig};
 use crate::filters::FilterSet;
-use crate::policy::{AuthFailureLog, AuthPolicy};
+use crate::policy::{AuthFailureLog, AuthFailureWindow, AuthPolicy};
 
 pub type SessionId = u64;
 pub type Shared = Arc<RwLock<RelayState>>;
@@ -119,6 +119,7 @@ pub struct SessionHandle {
     pub seen_requests: Arc<Mutex<HashSet<u64>>>,
     /// Token values used by authorized requests in this managed session.
     pub authorized_tokens: Arc<Mutex<HashSet<Vec<u8>>>>,
+    pub auth_failures: Arc<Mutex<AuthFailureWindow>>,
 }
 
 impl SessionHandle {
@@ -202,6 +203,7 @@ pub struct RelayState {
     cache_config: CacheConfig,
     auth_policy: Option<Arc<AuthPolicy>>,
     auth_failure_log: Arc<Mutex<AuthFailureLog>>,
+    max_sessions: usize,
 }
 
 impl RelayState {
@@ -224,6 +226,7 @@ impl RelayState {
             cache_config: CacheConfig::default(),
             auth_policy: None,
             auth_failure_log: Arc::new(Mutex::new(AuthFailureLog::default())),
+            max_sessions: 32,
         }
     }
 
@@ -241,6 +244,14 @@ impl RelayState {
 
     pub fn set_auth_policy(&mut self, auth_policy: Option<Arc<AuthPolicy>>) {
         self.auth_policy = auth_policy;
+    }
+
+    pub fn set_max_sessions(&mut self, max_sessions: usize) {
+        self.max_sessions = max_sessions;
+    }
+
+    pub fn has_session_capacity(&self) -> bool {
+        self.sessions.len() < self.max_sessions
     }
 
     pub fn auth_policy(&self) -> Option<Arc<AuthPolicy>> {
