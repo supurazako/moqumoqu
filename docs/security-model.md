@@ -303,4 +303,6 @@ filesystem APIs:
 - No access to keys, tokens, raw sockets or `InsecureDev` modes.
 - Runtime-enforced limits on object size, rate, memory and execution time.
 - If community-shared programs are supported later, validate signed program
-  bundles and keep the same capability policy on the device.
+  bundles and keep the same capability policy on the device. See
+  [vpl-and-m5stack-dx.md](vpl-and-m5stack-dx.md) for the current VPL/
+  M5Stack-library research and proposed layering.

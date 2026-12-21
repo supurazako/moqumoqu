@@ -43,7 +43,8 @@ control, benchmark tracks, and a cache-join FETCH.
 See [COMPATIBILITY.md](COMPATIBILITY.md) for the feature matrix against the
 MOQtail reference client and the parity plan, and
 [docs/security-model.md](docs/security-model.md) for the threat model and
-security profiles.
+security profiles. The [VPL and M5Stack library DX research](docs/vpl-and-m5stack-dx.md)
+records the proposed high-level API direction and visual-programming survey.
 
 ## Tests
 
