@@ -105,8 +105,10 @@ probe). This was a single run with logging and network variation.
 | After receiving a message | 47,076 | 46,268 |
 
 Minimum remaining main task stack was 15,080 bytes. The handle was closed
-after the test, and the physical Button A press path still needs a manual
-check on the board. Reconnect and repeated publish/teardown remain pending.
+after the test. A physical Button A press was also verified: the serial log
+reported `PROBE publish status=0 text=button A from Basic`, and a PC
+subscriber on `demo/button` received `button A from Basic`. Reconnect and
+repeated publish/teardown remain pending.
 
 ## Two separate milestones
 
