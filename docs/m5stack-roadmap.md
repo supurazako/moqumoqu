@@ -7,6 +7,7 @@
 - [x] Publish from a C++ app on Basic and receive it on a PC.
 - [x] Reconnect the C++ client and close it cleanly on Basic.
 - [x] Run Tokio alongside the C++ loop with a bounded receive queue on Basic.
+- [x] Prototype `Moqumoqu.h` (`begin`, `subscribe`, `publish`, `update`) on Basic.
 - [ ] Package an Arduino library that works without a Rust toolchain.
 - [ ] Extend visual programming support to Basic.
 

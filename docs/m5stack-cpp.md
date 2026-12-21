@@ -166,6 +166,49 @@ during the reconnect/burst run. The 12 KB UI thread had 8,564 bytes of
 stack left during the loop; after close, free heap was 190,372 bytes and
 the main task stack high-water was 9,512 bytes free.
 
+## Moqumoqu.h C++ API prototype on Basic (2026-12-22)
+
+A small header-only wrapper, `Moqumoqu.h`, hides the C ABI and the task
+split. The application keeps a global `Moqumoqu` object and writes setup
+and loop callbacks:
+
+```cpp
+Moqumoqu moq;
+
+static void setup() {
+    M5.begin();
+    moq.subscribe("demo", "message", on_message);
+    moq.publish_track("demo", "button");
+}
+
+static void loop() {
+    M5.update();
+    if (M5.BtnA.wasPressed()) moq.publish("button A from Basic");
+    moq.update();
+}
+
+extern "C" void app_main() {
+    moq.begin();
+    moq.run(setup, loop);
+    moq.close();
+}
+```
+
+`begin()` opens the session on the main task. `run()` starts the 12 KB UI
+pthread for `setup`/`loop` and drives Tokio on the main task; `update()`
+drains the four-object queue and calls the subscription callback on the UI
+thread. `reconnect()`, `stop()`, `publish()`, `subscribe()` and
+`publish_track()` complete the prototype. The header is copied alongside
+`client.h` by `build-mixed.sh`.
+
+On Basic the wrapper passed boot publish, incoming message, relay
+reconnect/re-publish, post-reconnect message, 40-line overflow reporting,
+and clean shutdown. The application image remained 2,650,304 bytes. Free
+internal heap was 57,320 bytes after open, 39,232 after `M5.begin`, 31,820
+after tracks, and 31,264 after publishing; minimum free heap was 26,240
+bytes. The UI stack high-water left 8,588 bytes free, and after close the
+main task stack had 9,520 bytes free with 190,400 bytes heap free.
+
 ## Two separate milestones
 
 1. **C++ application on ESP-IDF.** Use one ESP-IDF 5.5.3 CMake project,
