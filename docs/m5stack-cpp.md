@@ -1,0 +1,169 @@
+# Using moqumoqu from M5Unified C++
+
+Status: Basic mixed firmware tested on 2026-12-21. The goal is a C++ application that receives a MOQT text object,
+prints it with M5.Display and plays a short tone with M5.Speaker.
+
+## Basic hardware result
+
+The companion demo's `bad-apple/firmware/build-mixed.sh` builds a Rust-led
+ESP-IDF 5.5.3 application with M5Unified and M5GFX 0.3.1. The application
+image was 2,579,728 bytes. C++ called the Rust MOQT varint helper and Rust
+passed borrowed payloads to M5.Display synchronously. The legacy IDF I2C
+constructor conflicted with the new driver at startup. The probe excludes
+the old driver source and leaves I2C to M5Unified.
+
+On ESP32 rev 3.1, 16 MB flash, the local publisher sent 100 identical
+12-byte messages about 70 ms apart on demo/message. Concurrent serial
+capture recorded 100 display calls returning. This counts callbacks, not
+unique payloads or verified pixels. An earlier capture paused serial reads
+during transmission and contained truncated records.
+
+| Stage | Free internal heap (bytes) | Largest block (bytes) |
+|---|---:|---:|
+| Before M5.begin | 208316 | 110592 |
+| After M5.begin | 203448 | 110592 |
+| Wi-Fi up | 152964 | 110592 |
+| Session open | 55992 | 51200 |
+| Subscribed | 54872 | 51200 |
+| Last message | 52064 | 47104 |
+
+Minimum free heap was 48,296 bytes and minimum remaining main task stack
+was 13,480 bytes. The session delta includes runtime initialization and
+network buffers. It cannot be attributed to Rust alone.
+
+Keep Rust for Wi-Fi, TLS, QUIC and MOQT in the baseline. Next compare a
+C++-owned application using the same session with one runtime and a bounded
+handoff. Move the existing stack budget with the runtime before adding
+another task. Arduino, audio, large objects and recovery remain untested.
+
+## C++ foreground loop on Basic (2026-12-21)
+
+The next probe keeps a Rust startup shim and Cargo linking. The C++ loop
+opens demo/message, polls a Rust handle and writes the returned bytes to
+M5.Display. A poll drives the single-threaded runtime for up to roughly
+20 ms when idle. C++ owns a static 2 KiB output buffer. Blocking display work
+also pauses networking. This is a single-use prototype.
+
+With the same 100 messages and approximately 70 ms spacing, 100 display
+calls returned. The image was 2,580,640 bytes (+912). Minimum free internal
+heap was 45,848 bytes (2,448 below the previous run). Minimum unused main
+stack was 14,712 bytes. These are single runs and include network variation.
+
+A forced relay stop produced no close log within 10 seconds. In a separate
+three-message test, SIGINT to the relay eventually led to a poll error
+and successful close. Free heap after close was 192,144 bytes, with a
+low-water mark of 29,432 bytes across that run. The timing of the low
+point is unknown. Measure teardown and repeated reconnects before budgeting
+a worker stack. Publishing and reconnect were still pending at this point.
+
+## Standalone Rust archive on Basic (2026-12-21)
+
+The C++ ESP-IDF project now owns `app_main`. Cargo builds
+`libmoqumoqu_basic.a` with the esp-idf-svc binstart feature disabled.
+The archive exports the C API in `client.h` without an application entry point. The CMake project declares the IDF
+dependencies of the archive so the linker can resolve networking and TLS.
+The regular Rust player still enables binstart by default.
+
+With the prebuilt archive and the installed IDF 5.5.3 tools, the C++ build
+ran without Cargo. The 2,578,816-byte application recorded 100 returns from
+M5.Display for 100 identical 12-byte messages at roughly 70 ms intervals.
+Free internal heap was 52,524 bytes after subscribe. Minimum free heap was
+37,720 bytes and minimum remaining main stack was 14,984 bytes. The heap
+minimum was 8,128 bytes below the previous run. A single pair of runs
+cannot attribute this difference to static linking. In a separate run with
+three messages, stopping the relay eventually returned a poll error.
+The close call completed with 192,180 bytes free.
+
+See `bad-apple/firmware/mixed/README.md` in the demo repository for build
+steps. The archive is specific to the tested ESP32 target and IDF settings.
+
+## C++ publish on Basic (2026-12-21)
+
+The C ABI in `client.h` now separates session setup from tracks:
+`moq_open`, `moq_subscribe`, `moq_publish_track`, `moq_publish`, `moq_poll`
+and `moq_close`. One handle owns one session, one subscription and one
+publisher on the foreground task. Names are borrowed only for the call;
+published and received bytes stay in caller-owned buffers.
+
+The C++ probe subscribes to `demo/message` and publishes to `demo/button`.
+Button A calls `moq_publish` with `"button A from Basic"`; the same helper
+publishes `"boot from Basic"` once after opening both tracks so the host
+test does not need a physical button press.
+
+With the prebuilt archive and the ESP-IDF 5.5.3 C++ build, the Basic probe
+delivered `boot from Basic` to a PC subscriber on `demo/button`, while a PC
+publisher on `demo/message` delivered `Hello Basic!` back to the board. The
+application image was 2,619,424 bytes (+40,608 from the subscribe-only
+probe). This was a single run with logging and network variation.
+
+| Stage | Free internal heap (bytes) | Minimum (bytes) |
+|---|---:|---:|
+| After `M5.begin` | 201,584 | 201,544 |
+| Session opened | 53,620 | 52,056 |
+| Subscription and publisher ready | 48,236 | 47,024 |
+| After publishing | 47,696 | 47,024 |
+| After receiving a message | 47,076 | 46,268 |
+
+Minimum remaining main task stack was 15,080 bytes. The handle was closed
+after the test, and the physical Button A press path still needs a manual
+check on the board. Reconnect and repeated publish/teardown remain pending.
+
+## Two separate milestones
+
+1. **C++ application on ESP-IDF.** Use one ESP-IDF 5.5.3 CMake project,
+   M5Unified and a Rust component built from source. The
+   [esp-rs mixed project template](https://github.com/esp-rs/esp-idf-template/blob/master/README-cmake.md)
+   is a starting point. Enable the ESP-IDF components needed by the Rust
+   bindings. Check that there is one SDK configuration, one app_main and
+   no duplicate startup or allocator symbols. Developers still need Rust.
+2. **Arduino sketch without a Rust installation.** Build and test archives
+   for specific board package versions. The [Arduino library specification](https://docs.arduino.cc/arduino-cli/library-specification/)
+   supports C++ sources alongside precompiled archives. Architecture alone
+   does not guarantee compatible IDF configuration, compiler flags or link
+   dependencies. Test a clean sketch build without Cargo before advertising
+   Arduino IDE support.
+
+[M5Unified](https://github.com/m5stack/M5Unified) lists both boards and
+supports native ESP-IDF. Arduino can also be [built as an IDF component](https://docs.espressif.com/projects/arduino-esp32/en/latest/esp-idf_component.html).
+That route requires a 1000 Hz FreeRTOS tick. Verify the chosen core against
+the exact IDF patch and board package before changing the firmware.
+
+## Board constraints found in the demo checkout
+
+- Basic uses Xtensa ESP32, a 100 Hz tick in the generated configuration and
+  a 55,296-byte main task stack. Measure free internal heap, largest free
+  block and stack high-water mark before and after connecting. Do not
+  assume the Arduino loop task can host the existing Rust runtime.
+- Tab5 uses RISC-V ESP32-P4, a 1000 Hz tick, a 65,536-byte main task stack
+  and esp_hosted 2.12.12 for the C6. Follow the [Tab5 Wi-Fi example](https://docs.m5stack.com/en/arduino/m5tab5/wifi)
+  for SDIO and board package requirements. Avoid initializing the existing
+  display/audio BSP alongside M5Unified.
+- Both firmware projects select IDF 5.5.3. Stack settings are allocations,
+  not measurements. Arduino CLI, PlatformIO and M5Unified were not found
+  in the inspected environment.
+
+## Original experiment plan on Basic
+
+Keep M5Unified in charge of display, buttons and audio. Let C++ bring up
+Wi-Fi once. Separate pinned session construction from Device::start, which
+currently takes the default event loop and NVS and initializes Wi-Fi.
+Keep the existing certificate pin and optional managed token. Never pass
+secrets through the message callback.
+
+Run the Rust Tokio runtime continuously on one worker with eventfd mounted
+once. Session spawns background tasks even when the application is idle.
+Use a small bounded queue and let C++ poll it from the foreground. Do not
+call display code on the Rust worker. Start with a single subscription,
+one namespace component and the current 2 KiB object limit.
+
+The C ABI should copy input strings, use explicit byte lengths and return
+status codes. Copy received bytes into caller-owned storage. Specify empty,
+buffer-too-small, overflow, invalid UTF-8 and disconnected outcomes. Stop
+and join the worker before freeing its state. No unwinding across the ABI.
+
+First link a Rust version query from C++, then test one real subscription
+to demo/message with the existing relay and text-publisher. Confirm display
+and tone, rejection of a wrong pin, recovery after relay restart and stable
+heap under repeated messages. Record flash fit against the selected partition
+and compare memory against the Rust notify example on the same board.
+Repeat on Tab5 before packaging either Arduino archive.

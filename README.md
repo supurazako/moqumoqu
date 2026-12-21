@@ -7,14 +7,14 @@ Run a publisher and a subscriber on M5Stack Basic (ESP32).
 A relay may be implemented as part of this project, but using an existing relay
 implementation is also an option if time or effort is limited.
 
-The detailed requirements and implementation approach are still to be discussed.
+See the [M5Stack roadmap](docs/m5stack-roadmap.md) for working prototypes and planned features.
 
 ## Layout
 
 - `moqumoqu/`: the MOQT draft-22 implementation
 - `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC with explicit `LocalPinned` (default), `Managed` (pinned + bearer token) and feature-gated `InsecureDev` security profiles, endpoint bootstrap, control-message framing, subgroup/object stream decoding, and a high-level `session` API (`Session`, `TrackPublisher`, `Subscription`) with request routing, bounded queues and QUIC keep-alive
 - `moqumoqu-provision/`: dependency-free runtime device config validation and serial provisioning protocol
-- `moqumoqu-esp/`: ESP-IDF hardware AES QUIC crypto provider and NVS/console provisioning bridge for firmware targets (built outside the workspace)
+- [moqumoqu-esp](moqumoqu-esp/README.md): M5Stack device startup, Wi-Fi and pinned MOQT sessions (built with the firmware outside the host workspace)
 - `tools/provision.py`: host provisioning tool for writing Wi-Fi/relay/pinned certificate, runtime options and optional auth token into device NVS over serial
 - `firmware/`: ESP32 application for M5Stack Basic (built outside the workspace)
 - `text-publisher/`: PC tool for publishing and subscribing to text tracks

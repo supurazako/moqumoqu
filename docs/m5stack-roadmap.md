@@ -1,0 +1,12 @@
+# M5Stack roadmap
+
+- [x] Publish and subscribe to MOQT text tracks on M5Stack Basic.
+- [x] Prototype Rust and M5Unified integration on Basic.
+- [x] Send Blockly commands to Tab5 through a PC bridge.
+- [x] Subscribe from a C++ app on Basic using a Rust static library.
+- [x] Publish from a C++ app on Basic and receive it on a PC.
+- [ ] Add reconnection to the C++ client.
+- [ ] Package an Arduino library that works without a Rust toolchain.
+- [ ] Extend visual programming support to Basic.
+
+Plans may change. What would you build with MOQT on M5Stack?
