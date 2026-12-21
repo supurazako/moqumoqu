@@ -226,8 +226,11 @@ runner's TAP cases:
   prefixes of valid encodings and pseudo-random buffers against every parser,
   checking that calls never panic or report over-consumption.
 - `moqumoqu-client/tests/security.rs`: exact pinned-leaf matching (including
-  rejection of empty pins and appended bytes), ALPN/provider pinning, and
-  reset-key authentication/redaction.
+  rejection of empty pins and empty `LocalPinned` config), ALPN/provider
+  pinning, and reset-key authentication/redaction;
+  `tests/insecure_dev.rs` is compiled with `--features insecure-dev` and
+  checks the explicit dev verifier accepts arbitrary certs while keeping the
+  MOQT ALPN and provider.
 
 Parser hardening found by these checks: length conversion now rejects values
 that do not fit or overflow offset arithmetic (safe on 32-bit targets too),

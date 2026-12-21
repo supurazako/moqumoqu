@@ -3,6 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use moqumoqu_client::{
+    ClientProfile,
     reset::ResetKey,
     tls::{PinnedCert, tls_config},
 };
@@ -78,10 +79,23 @@ fn pinned_cert_accepts_only_the_exact_relay_leaf() {
 #[test]
 fn tls_config_pins_certificate_alpn_and_provider() {
     let provider = ring_provider();
-    let config = tls_config(&[1, 2, 3, 4], provider.clone()).unwrap();
+    let profile = ClientProfile::local_pinned(&[1, 2, 3, 4]);
+    assert_eq!(
+        profile,
+        ClientProfile::LocalPinned {
+            cert_der: &[1, 2, 3, 4]
+        }
+    );
+    let config = tls_config(profile, provider.clone()).unwrap();
     assert_eq!(config.alpn_protocols, vec![moqumoqu::ALPN.to_vec()]);
     assert_eq!(config.alpn_protocols, vec![b"moqt-22".to_vec()]);
     assert!(Arc::ptr_eq(config.crypto_provider(), &provider));
+}
+
+#[test]
+fn local_pinned_profile_rejects_empty_certificate() {
+    let provider = ring_provider();
+    assert!(tls_config(ClientProfile::local_pinned(&[]), provider).is_err());
 }
 
 #[test]

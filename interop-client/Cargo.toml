@@ -3,8 +3,13 @@ name = "interop-client"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+insecure-dev = ["dep:moqumoqu-client", "moqumoqu-client/insecure-dev"]
+
 [dependencies]
 moqumoqu = { path = "../moqumoqu" }
+moqumoqu-client = { path = "../moqumoqu-client", optional = true }
 noq = "1.5.0"
 rustls = { version = "0.23", features = ["ring"] }
 tokio = { version = "1", features = ["macros", "rt", "net", "time", "sync"] }

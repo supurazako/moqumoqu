@@ -23,8 +23,12 @@ one TAP result per case with YAML diagnostic metadata (`implementation_version`,
 
 `--list` prints the case names, `--test <name>` (or `TESTCASE=<name>`) runs one
 case, and `-r <moqt://host:port>` (or `RELAY_URL`) selects the relay.
-`--tls-disable-verify` / `TLS_DISABLE_VERIFY=1` is only for local self-signed
-test relays.
+`--tls-disable-verify` / `TLS_DISABLE_VERIFY=1` selects the feature-gated
+`InsecureDev` profile and is only for local self-signed test relays; build
+with `cargo run -p interop-client --features insecure-dev -- ...`. Without the
+feature the flag fails with a rebuild hint, and with it the client prints a
+prominent warning. `run-local.sh` builds and runs with that feature because
+its ephemeral relay certificate is self-signed.
 
 ## Run against the local relay
 
@@ -42,7 +46,7 @@ the relay on `127.0.0.1:${PORT:-14434}` with `RUST_LOG=info`, and stops it on
 exit. Set `RELAY_URL=moqt://host:port` to run the client against an external
 relay instead; for a relay with a publicly trusted certificate, invoke
 `cargo run -q -p interop-client -- -r moqt://host:port` directly without
-verification disabled.
+verification disabled or the `insecure-dev` feature.
 
 The local relay enforces draft-22 client request ID parity and increments
 (even IDs starting at 0), so the namespace cases use request IDs 0 and 2.

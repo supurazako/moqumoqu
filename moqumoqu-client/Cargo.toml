@@ -8,9 +8,14 @@ moqumoqu = { path = "../moqumoqu" }
 noq = { version = "1.5.0", default-features = false, features = ["runtime-tokio", "rustls"] }
 tokio = { version = "1", features = ["net", "rt", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
+log = { version = "0.4", optional = true }
 getrandom = "0.4"
 hmac = "0.13"
 sha2 = { version = "0.11", default-features = false }
+
+[features]
+default = []
+insecure-dev = ["dep:log"]
 
 [dev-dependencies]
 rustls = { version = "0.23", features = ["ring"] }

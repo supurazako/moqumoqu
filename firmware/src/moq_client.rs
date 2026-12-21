@@ -11,6 +11,7 @@ use std::{
 
 use esp_idf_svc::io::vfs::MountedEventfs;
 use moqumoqu_client::{
+    ClientProfile,
     connect::{ConnectOptions, connect},
     control::read_message,
     session::exchange_setup,
@@ -58,7 +59,7 @@ async fn subscribe() -> Result<(), Box<dyn Error>> {
     let (_endpoint, connection) = connect(ConnectOptions {
         server_addr,
         server_name: "localhost",
-        server_cert_der: server_cert,
+        profile: ClientProfile::local_pinned(server_cert),
         provider,
         transport,
         handshake_timeout: Duration::from_secs(10),

@@ -7,7 +7,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 if [[ -n "${RELAY_URL:-}" ]]; then
-    exec cargo run -q -p interop-client -- "$@"
+    exec cargo run -q -p interop-client --features insecure-dev -- "$@"
 fi
 
 port="${PORT:-14434}"
@@ -31,7 +31,8 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
-    cargo build -q -p relay -p interop-client
+    cargo build -q -p relay
+    cargo build -q -p interop-client --features insecure-dev
 fi
 relay_bin="${RELAY_BIN:-$root/target/debug/relay}"
 client_bin="$root/target/debug/interop-client"

@@ -12,7 +12,7 @@ The detailed requirements and implementation approach are still to be discussed.
 ## Layout
 
 - `moqumoqu/`: the MOQT draft-22 implementation
-- `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC (pinned-cert TLS, endpoint bootstrap, control-message framing, subgroup/object stream decoding)
+- `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC with explicit `LocalPinned` (default) and feature-gated `InsecureDev` security profiles, endpoint bootstrap, control-message framing, subgroup/object stream decoding
 - `moqumoqu-esp/`: ESP-IDF hardware AES QUIC crypto provider for firmware targets (built outside the workspace)
 - `firmware/`: ESP32 application for M5Stack Basic (built outside the workspace)
 - `text-publisher/`: PC tool for publishing and subscribing to text tracks
@@ -45,6 +45,7 @@ security profiles.
 
 ```sh
 cargo test --workspace                 # codec, conformance, security, parser robustness, relay
+cargo test -p moqumoqu-client --features insecure-dev  # feature-gated InsecureDev profile test
 ./interop-client/run-local.sh          # 9 TAP interop cases against the local relay
 ```
 

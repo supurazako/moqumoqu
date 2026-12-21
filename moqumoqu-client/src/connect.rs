@@ -1,4 +1,4 @@
-//! Pinned-certificate QUIC connection bootstrap for MOQT clients.
+//! QUIC connection bootstrap for MOQT clients using an explicit security profile.
 
 use std::{
     fmt,
@@ -9,13 +9,13 @@ use std::{
 
 use rustls::crypto::CryptoProvider;
 
-use crate::{reset::ResetKey, tls};
+use crate::{ClientProfile, reset::ResetKey, tls};
 
 /// Parameters for establishing a raw-QUIC connection to a MOQT server.
 pub struct ConnectOptions<'a> {
     pub server_addr: SocketAddr,
     pub server_name: &'a str,
-    pub server_cert_der: &'a [u8],
+    pub profile: ClientProfile<'a>,
     pub provider: Arc<CryptoProvider>,
     pub transport: noq::TransportConfig,
     pub handshake_timeout: Duration,
@@ -65,14 +65,15 @@ impl std::error::Error for ConnectError {
     }
 }
 
-/// Connects to a MOQT relay using a pinned certificate and the `moqumoqu` ALPN.
+/// Connects to a MOQT relay using the selected security profile and the
+/// `moqumoqu` ALPN.
 ///
 /// The returned endpoint must be kept alive for the connection's lifetime.
 pub async fn connect(
     options: ConnectOptions<'_>,
 ) -> Result<(noq::Endpoint, noq::Connection), ConnectError> {
     let tls_config =
-        tls::tls_config(options.server_cert_der, options.provider).map_err(ConnectError::Tls)?;
+        tls::tls_config(options.profile, options.provider).map_err(ConnectError::Tls)?;
     let quic_config = noq::crypto::rustls::QuicClientConfig::try_from(tls_config)
         .map_err(ConnectError::NoCipherSuite)?;
     let mut client_config = noq::ClientConfig::new(Arc::new(quic_config));

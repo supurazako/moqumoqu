@@ -9,11 +9,6 @@ use std::{
 };
 
 use noq::{Connection, Endpoint, RecvStream, SendStream};
-use rustls::{
-    DigitallySignedStruct, SignatureScheme,
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    pki_types::{CertificateDer, ServerName, UnixTime},
-};
 use tokio::time::timeout;
 
 const TESTS: [&str; 9] = [
@@ -149,24 +144,34 @@ async fn connect(relay: &Relay, insecure: bool) -> Result<Session, String> {
     // ring is enough for the interop relays; post-quantum key exchange is not required.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut tls = if insecure {
-        rustls::ClientConfig::builder_with_provider(provider.clone())
-            .with_protocol_versions(&[&rustls::version::TLS13])
+    let tls = if insecure {
+        #[cfg(feature = "insecure-dev")]
+        {
+            moqumoqu_client::tls::tls_config(
+                moqumoqu_client::ClientProfile::insecure_dev(),
+                provider,
+            )
             .map_err(|error| error.to_string())?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoVerification(provider)))
-            .with_no_client_auth()
+        }
+        #[cfg(not(feature = "insecure-dev"))]
+        {
+            return Err(
+                "insecure TLS was requested but this interop-client was built without the insecure-dev feature"
+                    .to_string(),
+            );
+        }
     } else {
         let roots = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
-        rustls::ClientConfig::builder_with_provider(provider)
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|error| error.to_string())?
             .with_root_certificates(roots)
-            .with_no_client_auth()
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![moqumoqu::ALPN.to_vec()];
+        tls
     };
-    tls.alpn_protocols = vec![moqumoqu::ALPN.to_vec()];
 
     let quic = noq::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| e.to_string())?;
     let client_config = noq::ClientConfig::new(Arc::new(quic));
@@ -382,6 +387,18 @@ async fn execute(name: &str, relay: &Relay, insecure: bool) -> Result<(), String
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args = parse_args();
+    if args.tls_disable_verify {
+        eprintln!(
+            "warning: --tls-disable-verify selects the InsecureDev profile (no certificate verification); use only for local test relays"
+        );
+        #[cfg(not(feature = "insecure-dev"))]
+        {
+            eprintln!(
+                "error: this interop-client was built without the insecure-dev feature; rebuild with `cargo run -p interop-client --features insecure-dev -- ...`"
+            );
+            std::process::exit(127);
+        }
+    }
 
     if args.list {
         for name in TESTS {
@@ -896,53 +913,4 @@ fn yaml_escape(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace(['\n', '\r'], " ")
-}
-
-// Accepts any certificate. Only used with --tls-disable-verify for test relays.
-#[derive(Debug)]
-struct NoVerification(Arc<rustls::crypto::CryptoProvider>);
-
-impl ServerCertVerifier for NoVerification {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
 }

@@ -763,6 +763,7 @@ name = "interop-client"
 version = "0.1.0"
 dependencies = [
  "moqumoqu",
+ "moqumoqu-client",
  "noq",
  "rustls",
  "tokio",
@@ -981,6 +982,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "hmac",
+ "log",
  "moqumoqu",
  "noq",
  "rustls",
