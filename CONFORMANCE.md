@@ -235,21 +235,25 @@ runner's TAP cases:
 - `moqumoqu-provision` and `moqumoqu-esp/src/provisioning.rs`: host tests for
   provisioning value validation (SSID/password limits, control characters,
   socket addresses, bounded hex/outer DER certificate check), boundary/max
-  sizes, line protocol state machine, blob encoding and `decode_stored_config`
-  for missing `ready`, partial fields and corrupt marker/UTF-8/config. NVS blob
-  storage writes a final `ready` marker and uses bounded reads; the console
-  line reader bounds line length and handles invalid UTF-8/control input.
-  `tools/provision.py` + `tools/test_provision.py` cover env parsing, command
-  construction, serial framing (pty), split/partial writes and error/timeout
-  capture; `tools/provision_hil_check.py` is the hardware-in-the-loop negative
-  test (malformed commands/lines, invalid UTF-8, overlong line, serial
-  close/reopen with staged state, no password echo, final commit).
+  sizes, line protocol state machine, runtime option commands/validation,
+  schema v2 encode/decode, NVS key length limits, v1-to-v2 default migration,
+  and corrupt/missing option rejection. NVS blob storage writes schema v2
+  fields with a final `ready` marker and uses bounded reads; the console line
+  reader bounds line length and handles invalid UTF-8/control input.
+  `tools/provision.py` + `tools/test_provision.py` cover env/CLI runtime
+  options, command construction, serial framing (pty), split/partial writes
+  and error/timeout capture; `tools/provision_hil_check.py` is the
+  hardware-in-the-loop negative test (malformed commands/lines, invalid
+  runtime options/ranges, invalid UTF-8, overlong line, serial close/reopen
+  with staged state, no password echo, runtime options staged, final commit).
   Tab5 HIL verified fresh and `--reset` provisioning, partial/no-ready and
-  invalid-ready NVS images entering provisioning, Bad Apple playback from NVS
-  config, and the provisioning RX buffers were raised to 16 KiB after a
-  4 KiB USB-Serial-JTAG overflow was found with overlong lines. NVS encryption
-  is prepared as an opt-in Tab5 config (compile-verified) but disabled by
-  default because enabling it on borrowed hardware would burn an eFuse HMAC key.
+  invalid-ready NVS images entering provisioning, v1 NVS config migration to
+  default runtime options, non-default v2 runtime options (datagram,
+  audio-only, range filter) saved/reloaded through NVS, and the provisioning
+  RX buffers were raised to 16 KiB after a 4 KiB USB-Serial-JTAG overflow was
+  found with overlong lines. NVS encryption is prepared as an opt-in Tab5
+  config (compile-verified) but disabled by default because enabling it on
+  borrowed hardware would burn an eFuse HMAC key.
 - `moqumoqu-client/tests/security.rs`: exact pinned-leaf matching (including
   rejection of empty pins and empty `LocalPinned` config), ALPN/provider
   pinning, and reset-key authentication/redaction;

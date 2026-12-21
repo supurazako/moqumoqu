@@ -17,9 +17,20 @@ pub const NVS_KEY_SSID: &str = "ssid";
 pub const NVS_KEY_PASSWORD: &str = "password";
 pub const NVS_KEY_RELAY: &str = "relay";
 pub const NVS_KEY_CERT: &str = "cert";
+/// NVS keys are limited to 15 bytes by ESP-IDF; schema v2 uses short names.
+pub const NVS_KEY_VERSION: &str = "cfg_version";
+pub const NVS_KEY_DELIVERY_MODE: &str = "delivery";
+pub const NVS_KEY_AUDIO_ONLY: &str = "audio_only";
+pub const NVS_KEY_VIDEO_FILTER: &str = "vid_filter";
+pub const NVS_KEY_VIDEO_START_GROUP: &str = "vid_start_grp";
+pub const NVS_KEY_VIDEO_START_OBJECT: &str = "vid_start_obj";
+pub const NVS_KEY_VIDEO_END_GROUP: &str = "vid_end_grp";
+pub const NVS_KEY_VIDEO_END_OBJECT: &str = "vid_end_obj";
 /// Written last so a partial NVS write is never loaded as a valid config.
 pub const NVS_KEY_READY: &str = "ready";
 
+/// Stored schema version. Schema v1 had no version key and no runtime options.
+pub const CONFIG_SCHEMA_VERSION: u8 = 2;
 pub const MAX_SSID_BYTES: usize = 32;
 pub const MAX_PASSWORD_BYTES: usize = 64;
 pub const MAX_CERT_DER_BYTES: usize = 4096;
@@ -31,6 +42,209 @@ pub const RESPONSE_OK: &str = "MOQUMOQU_OK";
 pub const RESPONSE_ERR: &str = "MOQUMOQU_ERR";
 pub const RESPONSE_COMMITTED: &str = "MOQUMOQU_COMMITTED";
 
+/// How the video client receives video and bench objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeliveryMode {
+    #[default]
+    Subgroup,
+    Datagram,
+}
+
+impl DeliveryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Subgroup => "subgroup",
+            Self::Datagram => "datagram",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, ProvisionError> {
+        match value {
+            "subgroup" => Ok(Self::Subgroup),
+            "datagram" => Ok(Self::Datagram),
+            _ => Err(ProvisionError::InvalidDeliveryMode),
+        }
+    }
+}
+
+impl fmt::Display for DeliveryMode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Video subscription location filter, stored as runtime configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoFilter {
+    #[default]
+    NextObject,
+    None,
+    RelativeStart {
+        start_group: u64,
+    },
+    AbsoluteStart {
+        group: u64,
+        object: u64,
+    },
+    AbsoluteStartGroupEnd {
+        start_group: u64,
+        start_object: u64,
+        end_group: u64,
+    },
+    AbsoluteRange {
+        start_group: u64,
+        start_object: u64,
+        end_group: u64,
+        end_object: u64,
+    },
+}
+
+impl VideoFilter {
+    pub fn validate(self) -> Result<(), ProvisionError> {
+        match self {
+            Self::AbsoluteStartGroupEnd {
+                start_group,
+                end_group,
+                ..
+            } if end_group < start_group => Err(ProvisionError::InvalidFilterRange),
+            Self::AbsoluteRange {
+                start_group,
+                start_object,
+                end_group,
+                end_object,
+            } => {
+                if end_group < start_group
+                    || (end_group == start_group && end_object < start_object)
+                {
+                    return Err(ProvisionError::InvalidFilterRange);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn describe(self) -> String {
+        match self {
+            Self::NextObject => "next".to_string(),
+            Self::None => "none".to_string(),
+            Self::RelativeStart { start_group } => format!("relative({start_group})"),
+            Self::AbsoluteStart { group, object } => format!("absolute({group},{object})"),
+            Self::AbsoluteStartGroupEnd {
+                start_group,
+                start_object,
+                end_group,
+            } => format!("group-end({start_group},{start_object},{end_group})"),
+            Self::AbsoluteRange {
+                start_group,
+                start_object,
+                end_group,
+                end_object,
+            } => format!("range({start_group},{start_object},{end_group},{end_object})"),
+        }
+    }
+
+    fn describe_kind(self) -> &'static str {
+        match self {
+            Self::NextObject => "next",
+            Self::None => "none",
+            Self::RelativeStart { .. } => "relative",
+            Self::AbsoluteStart { .. } => "absolute",
+            Self::AbsoluteStartGroupEnd { .. } => "group-end",
+            Self::AbsoluteRange { .. } => "range",
+        }
+    }
+
+    fn stored_fields(self) -> (u64, u64, u64, u64) {
+        match self {
+            Self::NextObject | Self::None => (0, 0, 0, 0),
+            Self::RelativeStart { start_group } => (start_group, 0, 0, 0),
+            Self::AbsoluteStart { group, object } => (group, object, 0, 0),
+            Self::AbsoluteStartGroupEnd {
+                start_group,
+                start_object,
+                end_group,
+            } => (start_group, start_object, end_group, 0),
+            Self::AbsoluteRange {
+                start_group,
+                start_object,
+                end_group,
+                end_object,
+            } => (start_group, start_object, end_group, end_object),
+        }
+    }
+
+    fn from_stored_fields(
+        kind: &str,
+        start_group: u64,
+        start_object: u64,
+        end_group: u64,
+        end_object: u64,
+    ) -> Result<Self, ProvisionError> {
+        let filter = match kind {
+            "next" => Self::NextObject,
+            "none" => Self::None,
+            "relative" => Self::RelativeStart { start_group },
+            "absolute" => Self::AbsoluteStart {
+                group: start_group,
+                object: start_object,
+            },
+            "group-end" => Self::AbsoluteStartGroupEnd {
+                start_group,
+                start_object,
+                end_group,
+            },
+            "range" => Self::AbsoluteRange {
+                start_group,
+                start_object,
+                end_group,
+                end_object,
+            },
+            _ => return Err(ProvisionError::InvalidVideoFilter),
+        };
+        filter.validate()?;
+        Ok(filter)
+    }
+
+    fn parse_parts(kind: &str, args: &[&str]) -> Result<Self, ProvisionError> {
+        let mut values = [0u64; 4];
+        let expected = match kind {
+            "next" | "none" => 0,
+            "relative" => 1,
+            "absolute" => 2,
+            "group-end" => 3,
+            "range" => 4,
+            _ => return Err(ProvisionError::InvalidVideoFilter),
+        };
+        if args.len() != expected {
+            return Err(ProvisionError::InvalidVideoFilter);
+        }
+        for (slot, text) in values.iter_mut().zip(args) {
+            if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(ProvisionError::InvalidVideoFilter);
+            }
+            *slot = text
+                .parse()
+                .map_err(|_| ProvisionError::InvalidVideoFilter)?;
+        }
+        Self::from_stored_fields(kind, values[0], values[1], values[2], values[3])
+    }
+}
+
+/// Runtime behavior stored with the device configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RuntimeOptions {
+    pub delivery_mode: DeliveryMode,
+    pub audio_only: bool,
+    pub video_filter: VideoFilter,
+}
+
+impl RuntimeOptions {
+    pub fn validate(&self) -> Result<(), ProvisionError> {
+        self.video_filter.validate()
+    }
+}
+
 /// Device configuration loaded from NVS or staged through provisioning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceConfig {
@@ -38,6 +252,7 @@ pub struct DeviceConfig {
     pub wifi_password: String,
     pub relay_addr: SocketAddr,
     pub relay_cert_der: Vec<u8>,
+    pub options: RuntimeOptions,
 }
 
 impl DeviceConfig {
@@ -47,11 +262,28 @@ impl DeviceConfig {
         relay_addr: SocketAddr,
         relay_cert_der: impl Into<Vec<u8>>,
     ) -> Result<Self, ProvisionError> {
+        Self::with_options(
+            wifi_ssid,
+            wifi_password,
+            relay_addr,
+            relay_cert_der,
+            RuntimeOptions::default(),
+        )
+    }
+
+    pub fn with_options(
+        wifi_ssid: impl Into<String>,
+        wifi_password: impl Into<String>,
+        relay_addr: SocketAddr,
+        relay_cert_der: impl Into<Vec<u8>>,
+        options: RuntimeOptions,
+    ) -> Result<Self, ProvisionError> {
         let config = Self {
             wifi_ssid: wifi_ssid.into(),
             wifi_password: wifi_password.into(),
             relay_addr,
             relay_cert_der: relay_cert_der.into(),
+            options,
         };
         config.validate()?;
         Ok(config)
@@ -63,7 +295,8 @@ impl DeviceConfig {
         if self.relay_addr.port() == 0 {
             return Err(ProvisionError::InvalidRelayAddress);
         }
-        validate_certificate_der(&self.relay_cert_der)
+        validate_certificate_der(&self.relay_cert_der)?;
+        self.options.validate()
     }
 }
 
@@ -79,6 +312,10 @@ pub enum ProvisionError {
     InvalidCertificateDer,
     InvalidText,
     InvalidHex,
+    InvalidDeliveryMode,
+    InvalidAudioOnly,
+    InvalidVideoFilter,
+    InvalidFilterRange,
     MissingField(&'static str),
     UnknownCommand,
     InvalidStoredConfig,
@@ -118,6 +355,16 @@ impl fmt::Display for ProvisionError {
             }
             Self::InvalidText => formatter.write_str("value is not valid UTF-8 text"),
             Self::InvalidHex => formatter.write_str("certificate hex is malformed"),
+            Self::InvalidDeliveryMode => {
+                formatter.write_str("delivery_mode must be subgroup or datagram")
+            }
+            Self::InvalidAudioOnly => formatter.write_str("audio_only must be 0 or 1"),
+            Self::InvalidVideoFilter => formatter.write_str(
+                "video_filter must be next, none, relative SG, absolute SG SO, group-end SG SO EG or range SG SO EG EO",
+            ),
+            Self::InvalidFilterRange => {
+                formatter.write_str("video filter end range is before start")
+            }
             Self::MissingField(field) => write!(formatter, "missing required field: {field}"),
             Self::UnknownCommand => formatter.write_str("unknown command (try: help)"),
             Self::InvalidStoredConfig => {
@@ -246,25 +493,164 @@ pub fn decode_text_blob(bytes: &[u8], max_bytes: usize) -> Result<String, Provis
     String::from_utf8(bytes.to_vec()).map_err(|_| ProvisionError::InvalidText)
 }
 
+/// NVS blobs read for one stored configuration. Schema v1 devices have
+/// `version`/option fields as `None`; schema v2 devices have all of them.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StoredConfigBlobs<'a> {
+    pub ready: Option<&'a [u8]>,
+    pub version: Option<&'a [u8]>,
+    pub ssid: Option<&'a [u8]>,
+    pub password: Option<&'a [u8]>,
+    pub relay: Option<&'a [u8]>,
+    pub cert: Option<&'a [u8]>,
+    pub delivery_mode: Option<&'a [u8]>,
+    pub audio_only: Option<&'a [u8]>,
+    pub video_filter: Option<&'a [u8]>,
+    pub video_start_group: Option<&'a [u8]>,
+    pub video_start_object: Option<&'a [u8]>,
+    pub video_end_group: Option<&'a [u8]>,
+    pub video_end_object: Option<&'a [u8]>,
+}
+
+/// Encoded NVS blobs for a schema v2 configuration. The caller writes
+/// [`blobs`](Self::blobs) in order and writes `ready` last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedStoredConfig {
+    pub version: Vec<u8>,
+    pub ssid: Vec<u8>,
+    pub password: Vec<u8>,
+    pub relay: Vec<u8>,
+    pub cert: Vec<u8>,
+    pub delivery_mode: Vec<u8>,
+    pub audio_only: Vec<u8>,
+    pub video_filter: Vec<u8>,
+    pub video_start_group: Vec<u8>,
+    pub video_start_object: Vec<u8>,
+    pub video_end_group: Vec<u8>,
+    pub video_end_object: Vec<u8>,
+}
+
+impl EncodedStoredConfig {
+    pub fn blobs(&self) -> [(&'static str, &[u8]); 12] {
+        [
+            (NVS_KEY_VERSION, &self.version),
+            (NVS_KEY_SSID, &self.ssid),
+            (NVS_KEY_PASSWORD, &self.password),
+            (NVS_KEY_RELAY, &self.relay),
+            (NVS_KEY_CERT, &self.cert),
+            (NVS_KEY_DELIVERY_MODE, &self.delivery_mode),
+            (NVS_KEY_AUDIO_ONLY, &self.audio_only),
+            (NVS_KEY_VIDEO_FILTER, &self.video_filter),
+            (NVS_KEY_VIDEO_START_GROUP, &self.video_start_group),
+            (NVS_KEY_VIDEO_START_OBJECT, &self.video_start_object),
+            (NVS_KEY_VIDEO_END_GROUP, &self.video_end_group),
+            (NVS_KEY_VIDEO_END_OBJECT, &self.video_end_object),
+        ]
+    }
+}
+
+/// Validates and encodes a configuration for schema v2 NVS storage.
+pub fn encode_stored_config(config: &DeviceConfig) -> Result<EncodedStoredConfig, ProvisionError> {
+    config.validate()?;
+    let (start_group, start_object, end_group, end_object) =
+        config.options.video_filter.stored_fields();
+    Ok(EncodedStoredConfig {
+        version: vec![CONFIG_SCHEMA_VERSION],
+        ssid: encode_text_blob(&config.wifi_ssid),
+        password: encode_text_blob(&config.wifi_password),
+        relay: config.relay_addr.to_string().into_bytes(),
+        cert: config.relay_cert_der.clone(),
+        delivery_mode: encode_text_blob(config.options.delivery_mode.as_str()),
+        audio_only: encode_text_blob(if config.options.audio_only { "1" } else { "0" }),
+        video_filter: encode_text_blob(config.options.video_filter.describe_kind()),
+        video_start_group: encode_text_blob(&start_group.to_string()),
+        video_start_object: encode_text_blob(&start_object.to_string()),
+        video_end_group: encode_text_blob(&end_group.to_string()),
+        video_end_object: encode_text_blob(&end_object.to_string()),
+    })
+}
+
+fn parse_stored_u64(blob: &[u8]) -> Result<u64, ProvisionError> {
+    let text = decode_text_blob(blob, 20).map_err(|_| ProvisionError::InvalidVideoFilter)?;
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ProvisionError::InvalidVideoFilter);
+    }
+    text.parse().map_err(|_| ProvisionError::InvalidVideoFilter)
+}
+
+fn decode_runtime_options(blobs: &StoredConfigBlobs<'_>) -> Result<RuntimeOptions, ProvisionError> {
+    let (
+        Some(delivery),
+        Some(audio),
+        Some(filter),
+        Some(start_group),
+        Some(start_object),
+        Some(end_group),
+        Some(end_object),
+    ) = (
+        blobs.delivery_mode,
+        blobs.audio_only,
+        blobs.video_filter,
+        blobs.video_start_group,
+        blobs.video_start_object,
+        blobs.video_end_group,
+        blobs.video_end_object,
+    )
+    else {
+        return Err(ProvisionError::InvalidStoredConfig);
+    };
+    let delivery_mode = DeliveryMode::parse(&decode_text_blob(delivery, 8)?)?;
+    let audio_only = match decode_text_blob(audio, 1)?.as_str() {
+        "0" => false,
+        "1" => true,
+        _ => return Err(ProvisionError::InvalidAudioOnly),
+    };
+    let filter_kind = decode_text_blob(filter, 9)?;
+    let video_filter = VideoFilter::from_stored_fields(
+        &filter_kind,
+        parse_stored_u64(start_group)?,
+        parse_stored_u64(start_object)?,
+        parse_stored_u64(end_group)?,
+        parse_stored_u64(end_object)?,
+    )?;
+    Ok(RuntimeOptions {
+        delivery_mode,
+        audio_only,
+        video_filter,
+    })
+}
+
 /// Rebuilds and validates a configuration from NVS blob fields.
 ///
 /// `ready` is the commit marker written last. Missing marker or any missing
 /// field returns `Ok(None)` (incomplete provisioning); an invalid marker or
-/// field returns an error. This mirrors the NVS layer without depending on
-/// ESP-IDF, so partial/corrupt storage handling can be tested on the host.
+/// field returns an error. Schema v1 configurations (no `version` or option
+/// blobs) migrate to default runtime options. Schema v2 requires all option
+/// blobs once `ready` is present. This mirrors the NVS layer without
+/// depending on ESP-IDF, so partial/corrupt storage handling is host-testable.
 pub fn decode_stored_config(
-    ready: Option<&[u8]>,
-    ssid: Option<&[u8]>,
-    password: Option<&[u8]>,
-    relay: Option<&[u8]>,
-    cert: Option<&[u8]>,
+    blobs: StoredConfigBlobs<'_>,
 ) -> Result<Option<DeviceConfig>, ProvisionError> {
+    let StoredConfigBlobs {
+        ready,
+        version,
+        ssid,
+        password,
+        relay,
+        cert,
+        ..
+    } = blobs;
     let Some(ready) = ready else {
         return Ok(None);
     };
     if ready != [1] {
         return Err(ProvisionError::InvalidStoredConfig);
     }
+    let schema = match version {
+        None | Some([1]) => 1,
+        Some([2]) => CONFIG_SCHEMA_VERSION,
+        Some(_) => return Err(ProvisionError::InvalidStoredConfig),
+    };
     let (Some(ssid), Some(password), Some(relay), Some(cert)) = (ssid, password, relay, cert)
     else {
         return Ok(None);
@@ -287,7 +673,12 @@ pub fn decode_stored_config(
     let relay_addr: SocketAddr = relay_text
         .parse()
         .map_err(|_| ProvisionError::InvalidRelayAddress)?;
-    let config = DeviceConfig::new(ssid, password, relay_addr, cert.to_vec())?;
+    let options = if schema == 1 {
+        RuntimeOptions::default()
+    } else {
+        decode_runtime_options(&blobs)?
+    };
+    let config = DeviceConfig::with_options(ssid, password, relay_addr, cert.to_vec(), options)?;
     Ok(Some(config))
 }
 
@@ -305,6 +696,9 @@ pub struct Provisioner {
     password: Option<String>,
     relay: Option<SocketAddr>,
     cert_der: Option<Vec<u8>>,
+    delivery_mode: Option<DeliveryMode>,
+    audio_only: Option<bool>,
+    video_filter: Option<VideoFilter>,
 }
 
 impl Provisioner {
@@ -322,7 +716,7 @@ impl Provisioner {
         }
         if line == "help" {
             return Ok(Some(ProvisionEvent::Reply(
-                "commands: status, set ssid <ssid>, set password <password>, set relay <ip:port>, set cert <hex DER>, commit, clear"
+                "commands: status, set ssid <ssid>, set password <password>, set relay <ip:port>, set cert <hex DER>, set delivery_mode <subgroup|datagram>, set audio_only <0|1>, set video_filter <next|none|relative SG|absolute SG SO|group-end SG SO EG|range SG SO EG EO>, commit, clear"
                     .to_string(),
             )));
         }
@@ -372,6 +766,36 @@ impl Provisioner {
                 "cert set ({len} DER bytes)"
             ))));
         }
+        if let Some(value) = command_value(line, "set delivery_mode") {
+            let mode = DeliveryMode::parse(value.trim())?;
+            self.delivery_mode = Some(mode);
+            return Ok(Some(ProvisionEvent::Reply(format!(
+                "delivery_mode set to {mode}"
+            ))));
+        }
+        if let Some(value) = command_value(line, "set audio_only") {
+            let audio_only = match value.trim() {
+                "0" => false,
+                "1" => true,
+                _ => return Err(ProvisionError::InvalidAudioOnly),
+            };
+            self.audio_only = Some(audio_only);
+            return Ok(Some(ProvisionEvent::Reply(format!(
+                "audio_only set to {}",
+                u8::from(audio_only)
+            ))));
+        }
+        if let Some(value) = command_value(line, "set video_filter") {
+            let mut parts = value.split_ascii_whitespace();
+            let kind = parts.next().ok_or(ProvisionError::InvalidVideoFilter)?;
+            let args: Vec<&str> = parts.collect();
+            let filter = VideoFilter::parse_parts(kind, &args)?;
+            self.video_filter = Some(filter);
+            return Ok(Some(ProvisionEvent::Reply(format!(
+                "video_filter set to {}",
+                filter.describe()
+            ))));
+        }
         Err(ProvisionError::UnknownCommand)
     }
 
@@ -389,7 +813,19 @@ impl Provisioner {
             .cert_der
             .as_ref()
             .map_or_else(|| "unset".to_string(), |der| format!("{} bytes", der.len()));
-        format!("status ssid={ssid} password={password} relay={relay} cert={cert}")
+        let delivery_mode = self
+            .delivery_mode
+            .map_or_else(|| "unset".to_string(), |mode| mode.to_string());
+        let audio_only = match self.audio_only {
+            Some(value) => u8::from(value).to_string(),
+            None => "unset".to_string(),
+        };
+        let video_filter = self
+            .video_filter
+            .map_or_else(|| "unset".to_string(), |filter| filter.describe());
+        format!(
+            "status ssid={ssid} password={password} relay={relay} cert={cert} delivery_mode={delivery_mode} audio_only={audio_only} video_filter={video_filter}"
+        )
     }
 
     fn commit(&self) -> Result<DeviceConfig, ProvisionError> {
@@ -406,7 +842,12 @@ impl Provisioner {
             .cert_der
             .clone()
             .ok_or_else(|| ProvisionError::missing("cert"))?;
-        DeviceConfig::new(ssid, password, relay, cert_der)
+        let options = RuntimeOptions {
+            delivery_mode: self.delivery_mode.unwrap_or_default(),
+            audio_only: self.audio_only.unwrap_or_default(),
+            video_filter: self.video_filter.unwrap_or_default(),
+        };
+        DeviceConfig::with_options(ssid, password, relay, cert_der, options)
     }
 }
 
@@ -518,7 +959,7 @@ mod tests {
         assert_eq!(
             provisioner.handle_line("status"),
             Ok(Some(ProvisionEvent::Reply(
-                "status ssid=unset password=unset relay=unset cert=unset".into()
+                "status ssid=unset password=unset relay=unset cert=unset delivery_mode=unset audio_only=unset video_filter=unset".into()
             )))
         );
         assert!(matches!(
@@ -552,7 +993,7 @@ mod tests {
         };
         assert_eq!(
             status,
-            "status ssid=set password=set relay=192.0.2.1:14434 cert=2 bytes"
+            "status ssid=set password=set relay=192.0.2.1:14434 cert=2 bytes delivery_mode=unset audio_only=unset video_filter=unset"
         );
         assert!(!status.contains("secret"));
         let config = match provisioner.handle_line("commit").unwrap().unwrap() {
@@ -563,6 +1004,7 @@ mod tests {
         assert_eq!(config.wifi_password, "secret pass");
         assert_eq!(config.relay_addr, "192.0.2.1:14434".parse().unwrap());
         assert_eq!(config.relay_cert_der, valid_der());
+        assert_eq!(config.options, RuntimeOptions::default());
 
         assert_eq!(
             provisioner.handle_line("clear").unwrap(),
@@ -625,8 +1067,175 @@ mod tests {
         assert_eq!(
             provisioner.handle_line("status"),
             Ok(Some(ProvisionEvent::Reply(
-                "status ssid=set password=set relay=unset cert=2 bytes".into()
+                "status ssid=set password=set relay=unset cert=2 bytes delivery_mode=unset audio_only=unset video_filter=unset".into()
             )))
+        );
+    }
+
+    #[test]
+    fn runtime_option_commands_validate_and_commit() {
+        let mut provisioner = Provisioner::new();
+        assert_eq!(
+            provisioner.handle_line("set delivery_mode carrier"),
+            Err(ProvisionError::InvalidDeliveryMode)
+        );
+        assert_eq!(
+            provisioner.handle_line("set delivery_mode datagram"),
+            Ok(Some(ProvisionEvent::Reply(
+                "delivery_mode set to datagram".into()
+            )))
+        );
+        assert_eq!(
+            provisioner.handle_line("set audio_only yes"),
+            Err(ProvisionError::InvalidAudioOnly)
+        );
+        assert_eq!(
+            provisioner.handle_line("set audio_only 1"),
+            Ok(Some(ProvisionEvent::Reply("audio_only set to 1".into())))
+        );
+        assert_eq!(
+            provisioner.handle_line("set audio_only 0"),
+            Ok(Some(ProvisionEvent::Reply("audio_only set to 0".into())))
+        );
+        assert_eq!(
+            provisioner.handle_line("set video_filter sideways"),
+            Err(ProvisionError::InvalidVideoFilter)
+        );
+        assert_eq!(
+            provisioner.handle_line("set video_filter range 0 0 1"),
+            Err(ProvisionError::InvalidVideoFilter)
+        );
+        assert_eq!(
+            provisioner.handle_line("set video_filter range 0 x 1 0"),
+            Err(ProvisionError::InvalidVideoFilter)
+        );
+        assert_eq!(
+            provisioner.handle_line("set video_filter range 5 0 4 0"),
+            Err(ProvisionError::InvalidFilterRange)
+        );
+        assert_eq!(
+            provisioner.handle_line("set video_filter range 5 5 5 4"),
+            Err(ProvisionError::InvalidFilterRange)
+        );
+        assert_eq!(
+            provisioner.handle_line("set video_filter group-end 5 0 4"),
+            Err(ProvisionError::InvalidFilterRange)
+        );
+        assert_eq!(
+            provisioner.handle_line("set video_filter range 1 2 3 4"),
+            Ok(Some(ProvisionEvent::Reply(
+                "video_filter set to range(1,2,3,4)".into()
+            )))
+        );
+        assert_eq!(
+            provisioner.handle_line("set video_filter relative 7"),
+            Ok(Some(ProvisionEvent::Reply(
+                "video_filter set to relative(7)".into()
+            )))
+        );
+        assert_eq!(
+            provisioner.handle_line("set video_filter next"),
+            Ok(Some(ProvisionEvent::Reply(
+                "video_filter set to next".into()
+            )))
+        );
+
+        provisioner.handle_line("set ssid x").unwrap();
+        provisioner.handle_line("set password p").unwrap();
+        provisioner
+            .handle_line("set relay 192.0.2.1:14434")
+            .unwrap();
+        let cert_hex = encode_hex(&valid_der());
+        provisioner
+            .handle_line(&format!("set cert {cert_hex}"))
+            .unwrap();
+        provisioner
+            .handle_line("set delivery_mode datagram")
+            .unwrap();
+        provisioner
+            .handle_line("set video_filter range 1 2 3 4")
+            .unwrap();
+        assert_eq!(
+            provisioner.handle_line("status"),
+            Ok(Some(ProvisionEvent::Reply(
+                "status ssid=set password=set relay=192.0.2.1:14434 cert=2 bytes delivery_mode=datagram audio_only=0 video_filter=range(1,2,3,4)".into()
+            )))
+        );
+        let config = match provisioner.handle_line("commit").unwrap().unwrap() {
+            ProvisionEvent::Committed(config) => config,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(config.options.delivery_mode, DeliveryMode::Datagram);
+        assert!(!config.options.audio_only);
+        assert_eq!(
+            config.options.video_filter,
+            VideoFilter::AbsoluteRange {
+                start_group: 1,
+                start_object: 2,
+                end_group: 3,
+                end_object: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn video_filter_parse_describe_and_validate_all_forms() {
+        let cases = [
+            ("next", vec![], VideoFilter::NextObject),
+            ("none", vec![], VideoFilter::None),
+            (
+                "relative",
+                vec!["7"],
+                VideoFilter::RelativeStart { start_group: 7 },
+            ),
+            (
+                "absolute",
+                vec!["2", "3"],
+                VideoFilter::AbsoluteStart {
+                    group: 2,
+                    object: 3,
+                },
+            ),
+            (
+                "group-end",
+                vec!["2", "3", "2"],
+                VideoFilter::AbsoluteStartGroupEnd {
+                    start_group: 2,
+                    start_object: 3,
+                    end_group: 2,
+                },
+            ),
+            (
+                "range",
+                vec!["2", "3", "2", "3"],
+                VideoFilter::AbsoluteRange {
+                    start_group: 2,
+                    start_object: 3,
+                    end_group: 2,
+                    end_object: 3,
+                },
+            ),
+        ];
+        for (kind, args, expected) in cases {
+            assert_eq!(VideoFilter::parse_parts(kind, &args), Ok(expected));
+            assert!(expected.validate().is_ok());
+        }
+        let max = u64::MAX.to_string();
+        assert_eq!(
+            VideoFilter::parse_parts("relative", &[&max]),
+            Ok(VideoFilter::RelativeStart {
+                start_group: u64::MAX
+            })
+        );
+        assert_eq!(
+            VideoFilter::parse_parts("relative", &["+1"]),
+            Err(ProvisionError::InvalidVideoFilter)
+        );
+        assert_eq!(
+            VideoFilter::parse_parts("range", &["1", "2", "3", "4"])
+                .unwrap()
+                .describe(),
+            "range(1,2,3,4)"
         );
     }
 
@@ -677,6 +1286,44 @@ mod tests {
         assert!(line.len() <= MAX_LINE_BYTES);
     }
 
+    fn legacy_blobs<'a>(
+        ready: Option<&'a [u8]>,
+        ssid: Option<&'a [u8]>,
+        password: Option<&'a [u8]>,
+        relay: Option<&'a [u8]>,
+        cert: Option<&'a [u8]>,
+    ) -> StoredConfigBlobs<'a> {
+        StoredConfigBlobs {
+            ready,
+            ssid,
+            password,
+            relay,
+            cert,
+            ..Default::default()
+        }
+    }
+
+    fn v2_blobs<'a>(
+        encoded: &'a EncodedStoredConfig,
+        ready: Option<&'a [u8]>,
+    ) -> StoredConfigBlobs<'a> {
+        StoredConfigBlobs {
+            ready,
+            version: Some(encoded.version.as_slice()),
+            ssid: Some(encoded.ssid.as_slice()),
+            password: Some(encoded.password.as_slice()),
+            relay: Some(encoded.relay.as_slice()),
+            cert: Some(encoded.cert.as_slice()),
+            delivery_mode: Some(encoded.delivery_mode.as_slice()),
+            audio_only: Some(encoded.audio_only.as_slice()),
+            video_filter: Some(encoded.video_filter.as_slice()),
+            video_start_group: Some(encoded.video_start_group.as_slice()),
+            video_start_object: Some(encoded.video_start_object.as_slice()),
+            video_end_group: Some(encoded.video_end_group.as_slice()),
+            video_end_object: Some(encoded.video_end_object.as_slice()),
+        }
+    }
+
     #[test]
     fn stored_blob_decoding_handles_partial_and_corrupt_nvs() {
         let relay = b"192.0.2.1:14434";
@@ -684,87 +1331,262 @@ mod tests {
         let ssid = encode_text_blob("home");
         let password = encode_text_blob("");
         assert_eq!(
-            decode_stored_config(None, Some(&ssid), Some(&password), Some(relay), Some(&cert)),
+            decode_stored_config(legacy_blobs(
+                None,
+                Some(&ssid),
+                Some(&password),
+                Some(relay),
+                Some(&cert)
+            )),
             Ok(None)
         );
         assert_eq!(
-            decode_stored_config(
+            decode_stored_config(legacy_blobs(
                 Some(&[2]),
                 Some(&ssid),
                 Some(&password),
                 Some(relay),
                 Some(&cert)
-            ),
+            )),
             Err(ProvisionError::InvalidStoredConfig)
         );
         // Partial writes without a ready marker/field are incomplete, not valid.
         assert_eq!(
-            decode_stored_config(Some(&[1]), Some(&ssid), None, Some(relay), Some(&cert)),
+            decode_stored_config(legacy_blobs(
+                Some(&[1]),
+                Some(&ssid),
+                None,
+                Some(relay),
+                Some(&cert)
+            )),
             Ok(None)
         );
-        let config = decode_stored_config(
+        // Schema v1 configs have no version/option blobs and migrate to defaults.
+        let config = decode_stored_config(legacy_blobs(
             Some(&[1]),
             Some(&ssid),
             Some(&password),
             Some(relay),
             Some(&cert),
-        )
+        ))
         .unwrap()
         .unwrap();
         assert_eq!(config.wifi_ssid, "home");
         assert_eq!(config.wifi_password, "");
         assert_eq!(config.relay_addr, "192.0.2.1:14434".parse().unwrap());
         assert_eq!(config.relay_cert_der, cert);
+        assert_eq!(config.options, RuntimeOptions::default());
+        let explicit_v1 = StoredConfigBlobs {
+            version: Some(&[1]),
+            ..legacy_blobs(
+                Some(&[1]),
+                Some(&ssid),
+                Some(&password),
+                Some(relay),
+                Some(&cert),
+            )
+        };
+        assert_eq!(
+            decode_stored_config(explicit_v1).unwrap().unwrap().options,
+            RuntimeOptions::default()
+        );
 
         assert_eq!(
-            decode_stored_config(
+            decode_stored_config(legacy_blobs(
                 Some(&[1]),
                 Some(&ssid),
                 Some(b"\xff"),
                 Some(relay),
                 Some(&cert)
-            ),
+            )),
             Err(ProvisionError::InvalidText)
         );
         assert_eq!(
-            decode_stored_config(
+            decode_stored_config(legacy_blobs(
                 Some(&[1]),
                 Some(&ssid),
                 Some(b"bad\0pass"),
                 Some(relay),
                 Some(&cert)
-            ),
+            )),
             Err(ProvisionError::ControlCharacter)
         );
         assert_eq!(
-            decode_stored_config(
+            decode_stored_config(legacy_blobs(
                 Some(&[1]),
                 Some(&ssid),
                 Some(&password),
                 Some(b"bad"),
                 Some(&cert)
-            ),
+            )),
             Err(ProvisionError::InvalidRelayAddress)
         );
         assert_eq!(
-            decode_stored_config(
+            decode_stored_config(legacy_blobs(
                 Some(&[1]),
                 Some(&ssid),
                 Some(&password),
                 Some(relay),
                 Some(&[0x31])
-            ),
+            )),
             Err(ProvisionError::InvalidCertificateDer)
         );
         assert_eq!(
-            decode_stored_config(
+            decode_stored_config(legacy_blobs(
                 Some(&[1]),
                 Some(&vec![b'x'; MAX_SSID_BYTES + 1]),
                 Some(&password),
                 Some(relay),
                 Some(&cert)
-            ),
+            )),
             Err(ProvisionError::SsidTooLong)
         );
+    }
+
+    #[test]
+    fn schema_v2_encodes_and_roundtrips_runtime_options() {
+        let relay: SocketAddr = "192.0.2.1:14434".parse().unwrap();
+        let filters = [
+            VideoFilter::NextObject,
+            VideoFilter::None,
+            VideoFilter::RelativeStart { start_group: 7 },
+            VideoFilter::AbsoluteStart {
+                group: 2,
+                object: 3,
+            },
+            VideoFilter::AbsoluteStartGroupEnd {
+                start_group: 2,
+                start_object: 3,
+                end_group: 4,
+            },
+            VideoFilter::AbsoluteRange {
+                start_group: 2,
+                start_object: 3,
+                end_group: 4,
+                end_object: 5,
+            },
+        ];
+        for filter in filters {
+            let config = DeviceConfig::with_options(
+                "home",
+                "password",
+                relay,
+                valid_der(),
+                RuntimeOptions {
+                    delivery_mode: DeliveryMode::Datagram,
+                    audio_only: true,
+                    video_filter: filter,
+                },
+            )
+            .unwrap();
+            let encoded = encode_stored_config(&config).unwrap();
+            assert_eq!(encoded.version, vec![CONFIG_SCHEMA_VERSION]);
+            assert_eq!(encoded.blobs().len(), 12);
+            let blobs = v2_blobs(&encoded, Some(&[1]));
+            let decoded = decode_stored_config(blobs).unwrap().unwrap();
+            assert_eq!(decoded, config);
+        }
+    }
+
+    #[test]
+    fn schema_v2_rejects_missing_or_corrupt_options() {
+        let relay: SocketAddr = "192.0.2.1:14434".parse().unwrap();
+        let config = DeviceConfig::new("home", "password", relay, valid_der()).unwrap();
+        let encoded = encode_stored_config(&config).unwrap();
+        let blobs = v2_blobs(&encoded, Some(&[1]));
+
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                version: Some(&[3]),
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidStoredConfig)
+        );
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                delivery_mode: None,
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidStoredConfig)
+        );
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                delivery_mode: Some(b"carrier"),
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidDeliveryMode)
+        );
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                audio_only: Some(b"2"),
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidAudioOnly)
+        );
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                video_filter: Some(b"sideways"),
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidVideoFilter)
+        );
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                video_start_group: Some(b"x"),
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidVideoFilter)
+        );
+        let bad_range = encode_stored_config(
+            &DeviceConfig::with_options(
+                "home",
+                "password",
+                relay,
+                valid_der(),
+                RuntimeOptions {
+                    delivery_mode: DeliveryMode::Subgroup,
+                    audio_only: false,
+                    video_filter: VideoFilter::AbsoluteStart {
+                        group: 5,
+                        object: 0,
+                    },
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            decode_stored_config(StoredConfigBlobs {
+                video_filter: Some(b"range"),
+                video_start_group: Some(bad_range.video_start_group.as_slice()),
+                video_start_object: Some(bad_range.video_start_object.as_slice()),
+                video_end_group: Some(bad_range.video_end_group.as_slice()),
+                video_end_object: Some(bad_range.video_end_object.as_slice()),
+                ..blobs
+            }),
+            Err(ProvisionError::InvalidFilterRange)
+        );
+    }
+
+    #[test]
+    fn nvs_keys_fit_esp_idf_limit() {
+        for key in [
+            NVS_KEY_VERSION,
+            NVS_KEY_SSID,
+            NVS_KEY_PASSWORD,
+            NVS_KEY_RELAY,
+            NVS_KEY_CERT,
+            NVS_KEY_DELIVERY_MODE,
+            NVS_KEY_AUDIO_ONLY,
+            NVS_KEY_VIDEO_FILTER,
+            NVS_KEY_VIDEO_START_GROUP,
+            NVS_KEY_VIDEO_START_OBJECT,
+            NVS_KEY_VIDEO_END_GROUP,
+            NVS_KEY_VIDEO_END_OBJECT,
+            NVS_KEY_READY,
+        ] {
+            assert!(key.len() <= 15, "NVS key {key:?} exceeds 15 bytes");
+        }
+        assert!(NVS_NAMESPACE.len() <= 15);
     }
 }

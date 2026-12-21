@@ -29,6 +29,21 @@ def main(argv=None) -> int:
     parser.add_argument("--password")
     parser.add_argument("--relay")
     parser.add_argument("--cert")
+    parser.add_argument(
+        "--delivery-mode", choices=("subgroup", "datagram"), default=None
+    )
+    parser.add_argument(
+        "--audio-only", action=argparse.BooleanOptionalAction, default=None
+    )
+    parser.add_argument(
+        "--video-filter",
+        choices=("next", "none", "relative", "absolute", "group-end", "range"),
+        default=None,
+    )
+    parser.add_argument("--video-start-group", default=None)
+    parser.add_argument("--video-start-object", default=None)
+    parser.add_argument("--video-end-group", default=None)
+    parser.add_argument("--video-end-object", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
@@ -37,8 +52,16 @@ def main(argv=None) -> int:
     fd = -1
     try:
         prov.maybe_reexec_sg(args.port, os.path.abspath(__file__), sys.argv[1:])
-        ssid, password, relay, cert_der = prov.resolve_values(args)
-        valid_commands = prov.build_commands(ssid, password, relay, cert_der)
+        values = prov.resolve_values(args)
+        ssid, password, relay, cert_der = (
+            values.ssid,
+            values.password,
+            values.relay,
+            values.cert_der,
+        )
+        valid_commands = prov.build_commands(
+            ssid, password, relay, cert_der, values.runtime
+        )
 
         print(f"erasing NVS and starting HIL provisioning checks on {args.port}")
         prov.erase_nvs(args.port, args.baud)
@@ -63,6 +86,13 @@ def main(argv=None) -> int:
         expect_error("set relay 192.0.2.1:0", "relay must be an ip:port")
         expect_error("set cert zz", "hex is malformed")
         expect_error("set cert 3100", "DER certificate sequence")
+        expect_error("set delivery_mode carrier", "delivery_mode must be")
+        expect_error("set audio_only yes", "audio_only must be 0 or 1")
+        expect_error("set video_filter sideways", "video_filter must be")
+        expect_error("set video_filter range 0 0 1", "video_filter must be")
+        expect_error("set video_filter range 0 x 1 0", "video_filter must be")
+        expect_error("set video_filter range 5 0 4 0", "before start")
+        expect_error("set video_filter group-end 5 0 4", "before start")
         expect_error("set ssid bad\tname", "control characters")
         expect_error("commit", "missing required field: ssid")
 
@@ -80,7 +110,10 @@ def main(argv=None) -> int:
 
         session.write_line("status")
         status = session.wait_for("MOQUMOQU_OK status", args.timeout)
-        expected = "MOQUMOQU_OK status ssid=unset password=unset relay=unset cert=unset"
+        expected = (
+            "MOQUMOQU_OK status ssid=unset password=unset relay=unset cert=unset "
+            "delivery_mode=unset audio_only=unset video_filter=unset"
+        )
         if status != expected:
             raise prov.ProvisionError(f"unexpected initial status: {status!r}")
 
@@ -118,16 +151,28 @@ def main(argv=None) -> int:
 
         session.write_line(valid_commands[3][0])
         session.wait_for(valid_commands[3][1], args.timeout)
+        session.write_line(valid_commands[4][0])
+        session.wait_for(valid_commands[4][1], args.timeout)
+        session.write_line(valid_commands[5][0])
+        session.wait_for(valid_commands[5][1], args.timeout)
+        session.write_line(valid_commands[6][0])
+        session.wait_for(valid_commands[6][1], args.timeout)
 
+        runtime = values.runtime
         session.write_line("status")
         status = session.wait_for("MOQUMOQU_OK status", args.timeout)
-        if (
-            "ssid=set" not in status
-            or "password=set" not in status
-            or f"relay={relay}" not in status
-            or f"cert={len(cert_der)} bytes" not in status
-        ):
-            raise prov.ProvisionError(f"staged fields incomplete before commit: {status!r}")
+        expected_status = (
+            f"MOQUMOQU_OK status ssid=set password=set relay={relay} "
+            f"cert={len(cert_der)} bytes "
+            f"delivery_mode={runtime.delivery_mode} "
+            f"audio_only={int(runtime.audio_only)} "
+            f"video_filter={runtime.filter_display()}"
+        )
+        if status != expected_status:
+            raise prov.ProvisionError(
+                f"staged fields incomplete before commit: {status!r} "
+                f"(expected {expected_status!r})"
+            )
 
         session.write_line("commit")
         committed = session.wait_for("MOQUMOQU_COMMITTED", args.timeout)
@@ -144,8 +189,11 @@ def main(argv=None) -> int:
             os.close(fd)
 
     print(
-        f"HIL PASS: malformed inputs rejected, staged state survived serial reopen, "
-        f"password not echoed, commit saved ({len(cert_der)} DER bytes)"
+        f"HIL PASS: malformed inputs rejected, runtime options staged, "
+        f"staged state survived serial reopen, password not echoed, "
+        f"commit saved ({len(cert_der)} DER bytes, "
+        f"delivery_mode={values.runtime.delivery_mode}, "
+        f"video_filter={values.runtime.filter_display()})"
     )
     return 0
 

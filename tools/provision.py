@@ -20,6 +20,7 @@ script re-executes itself through `sg dialout` when available.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import os
 import select
 import shlex
@@ -38,10 +39,133 @@ ERR_PREFIX = "MOQUMOQU_ERR"
 NVS_OFFSET = "0x9000"
 NVS_SIZE = "0x6000"
 MAX_CERT_DER = 4096
+MAX_U64 = (1 << 64) - 1
+VIDEO_FILTER_KINDS = ("next", "none", "relative", "absolute", "group-end", "range")
+RUNTIME_ENV_KEYS = (
+    "QUIC_DELIVERY_MODE",
+    "QUIC_AUDIO_ONLY",
+    "QUIC_VIDEO_FILTER",
+    "QUIC_VIDEO_START_GROUP",
+    "QUIC_VIDEO_START_OBJECT",
+    "QUIC_VIDEO_END_GROUP",
+    "QUIC_VIDEO_END_OBJECT",
+)
 
 
 class ProvisionError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class RuntimeOptions:
+    """Runtime behavior provisioned into NVS alongside the credentials."""
+
+    delivery_mode: str = "subgroup"
+    audio_only: bool = False
+    video_filter: str = "next"
+    start_group: int = 0
+    start_object: int = 0
+    end_group: int = 0
+    end_object: int = 0
+
+    def validate(self) -> None:
+        if self.delivery_mode not in ("subgroup", "datagram"):
+            raise ProvisionError("delivery_mode must be subgroup or datagram")
+        if self.video_filter not in VIDEO_FILTER_KINDS:
+            raise ProvisionError(
+                "video_filter must be next, none, relative, absolute, group-end or range"
+            )
+        for label, value in (
+            ("video_start_group", self.start_group),
+            ("video_start_object", self.start_object),
+            ("video_end_group", self.end_group),
+            ("video_end_object", self.end_object),
+        ):
+            if (
+                not isinstance(value, int)
+                or isinstance(value, bool)
+                or not 0 <= value <= MAX_U64
+            ):
+                raise ProvisionError(f"{label} must be an unsigned 64-bit integer")
+        if self.video_filter in ("group-end", "range") and self.end_group < self.start_group:
+            raise ProvisionError("video filter end range is before start")
+        if (
+            self.video_filter == "range"
+            and self.end_group == self.start_group
+            and self.end_object < self.start_object
+        ):
+            raise ProvisionError("video filter end range is before start")
+
+    def filter_args(self) -> list[int]:
+        return {
+            "next": [],
+            "none": [],
+            "relative": [self.start_group],
+            "absolute": [self.start_group, self.start_object],
+            "group-end": [self.start_group, self.start_object, self.end_group],
+            "range": [
+                self.start_group,
+                self.start_object,
+                self.end_group,
+                self.end_object,
+            ],
+        }[self.video_filter]
+
+    def filter_command_value(self) -> str:
+        args = self.filter_args()
+        return " ".join([self.video_filter, *(str(value) for value in args)])
+
+    def filter_display(self) -> str:
+        args = self.filter_args()
+        if not args:
+            return self.video_filter
+        return f"{self.video_filter}({','.join(str(value) for value in args)})"
+
+
+@dataclass(frozen=True)
+class ProvisionValues:
+    ssid: str
+    password: str
+    relay: str
+    cert_der: bytes
+    runtime: RuntimeOptions
+
+
+def parse_u64(label: str, value: str) -> int:
+    text = str(value).strip()
+    if not text.isascii() or not text.isdigit():
+        raise ProvisionError(f"{label} must be an unsigned 64-bit integer")
+    number = int(text, 10)
+    if number > MAX_U64:
+        raise ProvisionError(f"{label} must be an unsigned 64-bit integer")
+    return number
+
+
+def parse_audio_only(value: str) -> bool:
+    text = str(value).strip()
+    if text not in ("0", "1"):
+        raise ProvisionError("audio_only must be 0 or 1")
+    return text == "1"
+
+
+def parse_runtime_options(values: dict[str, str]) -> RuntimeOptions:
+    runtime = RuntimeOptions(
+        delivery_mode=values.get("QUIC_DELIVERY_MODE", "subgroup"),
+        audio_only=parse_audio_only(values.get("QUIC_AUDIO_ONLY", "0")),
+        video_filter=values.get("QUIC_VIDEO_FILTER", "next"),
+        start_group=parse_u64(
+            "video_start_group", values.get("QUIC_VIDEO_START_GROUP", "0")
+        ),
+        start_object=parse_u64(
+            "video_start_object", values.get("QUIC_VIDEO_START_OBJECT", "0")
+        ),
+        end_group=parse_u64("video_end_group", values.get("QUIC_VIDEO_END_GROUP", "0")),
+        end_object=parse_u64(
+            "video_end_object", values.get("QUIC_VIDEO_END_OBJECT", "0")
+        ),
+    )
+    runtime.validate()
+    return runtime
 
 
 def parse_env_file(path: str | Path) -> dict[str, str]:
@@ -96,29 +220,53 @@ def validate_cert_der(der: bytes) -> None:
 
 
 def build_commands(
-    ssid: str, password: str, relay: str, cert_der: bytes
+    ssid: str,
+    password: str,
+    relay: str,
+    cert_der: bytes,
+    runtime: RuntimeOptions | None = None,
 ) -> list[tuple[str, str]]:
+    runtime = runtime or RuntimeOptions()
     validate_text("ssid", ssid, 32, allow_empty=False)
     validate_text("password", password, 64, allow_empty=True)
     validate_text("relay", relay, 64, allow_empty=False)
     if any(character.isspace() for character in relay):
         raise ProvisionError("relay must not contain whitespace")
     validate_cert_der(cert_der)
+    runtime.validate()
     cert_hex = cert_der.hex()
     return [
         (f"set ssid {ssid}", f"{OK_PREFIX} ssid set"),
         (f"set password {password}", f"{OK_PREFIX} password set"),
         (f"set relay {relay}", f"{OK_PREFIX} relay set"),
         (f"set cert {cert_hex}", f"{OK_PREFIX} cert set"),
+        (
+            f"set delivery_mode {runtime.delivery_mode}",
+            f"{OK_PREFIX} delivery_mode set",
+        ),
+        (
+            f"set audio_only {int(runtime.audio_only)}",
+            f"{OK_PREFIX} audio_only set",
+        ),
+        (
+            f"set video_filter {runtime.filter_command_value()}",
+            f"{OK_PREFIX} video_filter set",
+        ),
         ("commit", COMMITTED_PREFIX),
     ]
 
 
-def resolve_values(args) -> tuple[str, str, str, bytes]:
+def resolve_values(args) -> ProvisionValues:
     values: dict[str, str] = {}
     if args.env_file:
         values.update(parse_env_file(args.env_file))
-    for key in ("WIFI_SSID", "WIFI_PASSWORD", "QUIC_SERVER_ADDR", "QUIC_SERVER_CERT_PATH"):
+    for key in (
+        "WIFI_SSID",
+        "WIFI_PASSWORD",
+        "QUIC_SERVER_ADDR",
+        "QUIC_SERVER_CERT_PATH",
+        *RUNTIME_ENV_KEYS,
+    ):
         if key in os.environ:
             values[key] = os.environ[key]
     overrides = {
@@ -126,10 +274,24 @@ def resolve_values(args) -> tuple[str, str, str, bytes]:
         "WIFI_PASSWORD": args.password,
         "QUIC_SERVER_ADDR": args.relay,
         "QUIC_SERVER_CERT_PATH": args.cert,
+        "QUIC_DELIVERY_MODE": getattr(args, "delivery_mode", None),
+        "QUIC_VIDEO_FILTER": getattr(args, "video_filter", None),
     }
     for key, value in overrides.items():
         if value is not None:
             values[key] = value
+    audio_only = getattr(args, "audio_only", None)
+    if audio_only is not None:
+        values["QUIC_AUDIO_ONLY"] = "1" if audio_only else "0"
+    for key, attr in (
+        ("QUIC_VIDEO_START_GROUP", "video_start_group"),
+        ("QUIC_VIDEO_START_OBJECT", "video_start_object"),
+        ("QUIC_VIDEO_END_GROUP", "video_end_group"),
+        ("QUIC_VIDEO_END_OBJECT", "video_end_object"),
+    ):
+        value = getattr(args, attr, None)
+        if value is not None:
+            values[key] = str(value)
     missing = [
         name
         for name, key in [
@@ -151,11 +313,12 @@ def resolve_values(args) -> tuple[str, str, str, bytes]:
         cert_der = cert_path.read_bytes()
     except OSError as error:
         raise ProvisionError(f"cannot read certificate {cert_path}: {error}") from error
-    return (
-        values["WIFI_SSID"],
-        values["WIFI_PASSWORD"],
-        values["QUIC_SERVER_ADDR"],
-        cert_der,
+    return ProvisionValues(
+        ssid=values["WIFI_SSID"],
+        password=values["WIFI_PASSWORD"],
+        relay=values["QUIC_SERVER_ADDR"],
+        cert_der=cert_der,
+        runtime=parse_runtime_options(values),
     )
 
 
@@ -346,6 +509,17 @@ def main(argv=None) -> int:
     parser.add_argument("--password")
     parser.add_argument("--relay")
     parser.add_argument("--cert")
+    parser.add_argument(
+        "--delivery-mode", choices=("subgroup", "datagram"), default=None
+    )
+    parser.add_argument(
+        "--audio-only", action=argparse.BooleanOptionalAction, default=None
+    )
+    parser.add_argument("--video-filter", choices=VIDEO_FILTER_KINDS, default=None)
+    parser.add_argument("--video-start-group", default=None)
+    parser.add_argument("--video-start-object", default=None)
+    parser.add_argument("--video-end-group", default=None)
+    parser.add_argument("--video-end-object", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument(
@@ -357,8 +531,14 @@ def main(argv=None) -> int:
 
     try:
         maybe_reexec_sg(args.port)
-        ssid, password, relay, cert_der = resolve_values(args)
-        commands = build_commands(ssid, password, relay, cert_der)
+        values = resolve_values(args)
+        commands = build_commands(
+            values.ssid,
+            values.password,
+            values.relay,
+            values.cert_der,
+            values.runtime,
+        )
         if args.reset:
             erase_nvs(args.port, args.baud)
             time.sleep(0.5)
@@ -371,8 +551,11 @@ def main(argv=None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(
-        f"provisioned {args.port}: ssid={ssid!r}, relay={relay}, "
-        f"cert={len(cert_der)} DER bytes (password not shown)"
+        f"provisioned {args.port}: ssid={values.ssid!r}, relay={values.relay}, "
+        f"cert={len(values.cert_der)} DER bytes, "
+        f"delivery_mode={values.runtime.delivery_mode}, "
+        f"audio_only={int(values.runtime.audio_only)}, "
+        f"video_filter={values.runtime.filter_display()} (password not shown)"
     )
     return 0
 
