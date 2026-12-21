@@ -23,6 +23,8 @@ The detailed requirements and implementation approach are still to be discussed.
   relay runner (`run-local.sh`)
 - `fuzz/`: out-of-workspace cargo-fuzz/libFuzzer targets for protocol parsers,
   relay auth policy and provisioning/NVS decoding
+- `vpl-bridge/`: local WebSocket -> MOQT bridge for the first host-connected VPL prototype
+- `vpl-demo/`: Blockly prototype page that sends text/clear commands to `vpl-bridge`
 
 ## Demo
 

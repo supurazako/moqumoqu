@@ -1,0 +1,16 @@
+[package]
+name = "vpl-bridge"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+futures-util = "0.3"
+moqumoqu = { path = "../moqumoqu" }
+moqumoqu-client = { path = "../moqumoqu-client" }
+moqumoqu-provision = { path = "../moqumoqu-provision" }
+noq = "1.5.0"
+rustls = { version = "0.23", features = ["ring"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio-tungstenite = "0.30"
+env_logger = "0.11"
+log = "0.4"

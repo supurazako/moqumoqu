@@ -1,6 +1,7 @@
 # M5Stack library DX and VPL research
 
-Status: research memo, no code or runtime selected yet.
+Status: research memo; first host-connected prototype implemented
+(`vpl-bridge` + `vpl-demo` + Tab5 agent), high-level API extraction pending.
 
 This note corrects an earlier framing: "making M5Stack easier to use" here
 means **developer experience for a reusable M5Stack-facing library**, not a
@@ -38,6 +39,39 @@ display/audio and touch (BSP touch hooks exist, Rust wiring does not yet).
 The main DX gap is therefore below both UI and VPL: there is no shared,
 host-testable high-level session API and no small M5Stack board abstraction
 that applications can build on without copying `video_client.rs`.
+
+## First prototype (2026-12)
+
+The first experiment implements the host-connected path (option A) with
+Blockly as the initial VPL front end. Official Scratch support is not a
+requirement for this experiment; future Scratch-compatible or other child
+VPLs can reuse the same bridge/device surface.
+
+- [`vpl-bridge/`](../vpl-bridge): host binary that publishes commands to a
+  MOQT track and serves the relay's downstream SUBSCRIBE/TRACK_STATUS updates.
+  It listens on `ws://127.0.0.1:9001`; plain WebSocket text commands are
+  `text <message>` and `clear`. Relay address/certificate come from
+  `QUIC_SERVER_ADDR`/`QUIC_SERVER_CERT_PATH`, with optional `QUIC_AUTH_TOKEN`
+  (Managed profile on PUBLISH).
+- [`vpl-demo/`](../vpl-demo): static Blockly page (blocks: show text, clear
+  screen, wait, repeat) that connects to the bridge over WebSocket and runs a
+  simple block interpreter in the browser. Blockly is loaded from unpkg.com
+  for now, so loading the page needs network access.
+- `firmware-tab5-vpl` in the demo repository: Tab5 agent that connects with
+  the existing NVS config, subscribes to `moqumoqu/vpl`, and renders `text`
+  or `clear` on the existing Tab5 display. Verified on the connected Tab5:
+  host bridge -> relay -> device delivered and logged `text`/`clear`
+  commands, and the Blockly page was checked headlessly in Firefox.
+
+This is deliberately a thin vertical slice, not the reusable library yet:
+
+- Only Tab5 agent is implemented so far; the Basic agent is still to do.
+- Only text/clear commands exist; no color/shape/audio/input events or
+  device-to-VPL events yet.
+- Bridge and agent still contain copied low-level session code rather than
+  the shared high-level MOQT session API.
+- The bridge assumes one relay session; reconnect/restart behavior is not
+  polished, and the Blockly page has only a simple statement interpreter.
 
 ## What a reusable M5Stack library should provide
 
@@ -234,26 +268,31 @@ expose tokens, TLS, NVS, raw sockets, byte buffers or QUIC streams directly.
 ## Recommended next steps
 
 1. **Define and host-test a high-level MOQT session API** (crate boundary
-   TBD) with a minimal Rust example and mock/in-process relay tests. This is
+   TBD) with a minimal Rust example and mock/in-process relay tests, then use
+   it from `vpl-bridge`, the Tab5 agent and other M5Stack demos. This is
    useful to every M5Stack developer even if VPL never happens.
 2. **Sketch the board/capability abstraction for Basic and Tab5 only** based
    on that API; keep board C shims and media code outside the core library.
-3. **Investigate the host-bridge VPL path** before any on-device VM: define a
-   small generic device-agent/event surface (display text/shape, audio beep,
-   publish/subscribe allowed tracks, buttons/input) and a host JSON/WebSocket
-   bridge sketch. Compare Scratch (TurboWarp/Xcratch or official-extension
-   constraints), a Blockly demo editor, and MakeCode/micro:bit feasibility.
-4. Revisit dynamic loading only after answering: is standalone operation
-   required, and is compile/flash per change acceptable for the first VPL
-   release?
+3. **Extend the first host-bridge slice**: add a Basic agent, device-to-VPL
+   events (button/touch/error), and a small capability command set
+   (text/color/shape/sound). Keep the WebSocket command protocol generic
+   enough for a Scratch-compatible extension and other VPL front ends.
+4. Revisit standalone/dynamic loading only after answering: is standalone
+   operation required, and is compile/flash per change acceptable for the
+   first VPL release?
 
-Open questions for the project owner:
+Decisions adopted so far:
 
-- Which child VPL is the first concrete integration target: Scratch /
-  Scratch-compatible editor, a Blockly custom editor, or MakeCode-style
-  blocks? (Can be decided after a small host-bridge prototype.)
-- For Scratch: is using TurboWarp/Xcratch acceptable, or must it work on the
-  official Scratch site? Official Scratch currently restricts custom
-  extensions, which changes the deployment design.
-- Is standalone device operation required for the first VPL version, or is a
-  PC/browser + local bridge acceptable (as with Scratch Link)?
+- First VPL prototype uses Blockly; official Scratch is not required now.
+- First execution model is PC/browser + local bridge (device stays a generic
+  agent, no VM on Basic).
+- Supported hardware remains Basic + Tab5 only for now.
+
+Remaining open questions:
+
+- Is TurboWarp/Xcratch-based Scratch-compatible support the next VPL target
+  after Blockly, or should we improve the Blockly page further?
+- Which device-to-VPL events matter first: Basic Button A, Tab5 touch,
+  connection/error status, or audio completion?
+- Is standalone device operation eventually required once the host-connected
+  experience is validated?

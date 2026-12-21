@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MOQT VPL prototype - M5Stack</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://unpkg.com/blockly@13.5.1/blockly.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>M5Stack MOQT blocks</h1>
+    <div class="controls">
+      <button id="run" type="button">Run</button>
+      <button id="stop" type="button" disabled>Stop</button>
+      <span id="connection" class="status">bridge: connecting...</span>
+    </div>
+  </header>
+  <main>
+    <div id="blocklyDiv"></div>
+  </main>
+  <footer>
+    <span id="message">Ready</span>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>
