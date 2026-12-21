@@ -62,7 +62,12 @@ Flash and start the Tab5 VPL agent from `moqumoqu-demos/bad-apple/`:
 
 Both the bridge and the Tab5 agent use `moqumoqu-client`'s high-level
 `Session` API; high-level sessions enable QUIC keep-alive so an idle bridge can
-wait for the first command without the 30-second QUIC idle timeout.
+wait for the first command without the 30-second QUIC idle timeout. The bridge
+keeps its WebSocket listener up and retries/re-publishes the relay track when
+the session ends, while commands return `error: relay not connected` until it
+is back. The Tab5 agent renders a disconnected state and retries after its
+session ends; an abruptly lost relay can take up to the QUIC idle timeout
+(~30s) to be noticed.
 
 Start the bridge before the device so the `moqumoqu/vpl` track exists; the
 device subscribes with NextObject and retries every 2 seconds. Wait for the

@@ -8,9 +8,15 @@
 //!
 //! Each command is published as one MOQT object on a text track using the
 //! high-level `Session` / `TrackPublisher` API. A generic M5Stack agent
-//! firmware subscribes to that track and renders the command.
+//! firmware subscribes to that track and renders the command. The relay
+//! session is recreated automatically if the relay disconnects.
 
-use std::{error::Error, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    error::Error,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use futures_util::{SinkExt, StreamExt};
 use moqumoqu_client::{
@@ -22,14 +28,36 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message as WsMessage};
 
 const MAX_COMMAND_BYTES: usize = 1024;
+const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
+#[derive(Default)]
 struct Bridge {
-    publisher: TrackPublisher,
+    publisher: Mutex<Option<Arc<TrackPublisher>>>,
 }
 
 impl Bridge {
+    fn set_publisher(&self, publisher: Option<Arc<TrackPublisher>>) {
+        *self.publisher.lock().unwrap() = publisher;
+    }
+
+    fn clear_publisher(&self, publisher: &Arc<TrackPublisher>) {
+        let mut current = self.publisher.lock().unwrap();
+        if current
+            .as_ref()
+            .is_some_and(|value| Arc::ptr_eq(value, publisher))
+        {
+            *current = None;
+        }
+    }
+
     async fn publish(&self, payload: &[u8]) -> Result<u64, String> {
-        self.publisher
+        let publisher = self
+            .publisher
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "relay not connected".to_string())?;
+        publisher
             .publish_object(payload)
             .await
             .map_err(|error| error.to_string())
@@ -114,6 +142,77 @@ fn usage() -> &'static str {
      env fallbacks: QUIC_SERVER_ADDR, QUIC_SERVER_CERT_PATH, QUIC_AUTH_TOKEN"
 }
 
+struct RelayConfig {
+    relay: SocketAddr,
+    cert_der: Vec<u8>,
+    auth_token: String,
+    namespace: String,
+    track: String,
+}
+
+async fn connect_publisher(
+    config: &RelayConfig,
+) -> Result<(Session, TrackPublisher), Box<dyn Error + Send + Sync>> {
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut transport = noq::TransportConfig::default();
+    transport
+        .max_concurrent_bidi_streams(4u32.into())
+        .max_concurrent_uni_streams(8u32.into())
+        .stream_receive_window(16_384u32.into())
+        .receive_window(32_768u32.into())
+        .send_window(32_768);
+    let profile = if config.auth_token.is_empty() {
+        ClientProfile::local_pinned(&config.cert_der)
+    } else {
+        ClientProfile::managed(&config.cert_der, config.auth_token.as_bytes())
+    };
+    let session = Session::connect(ConnectOptions {
+        server_addr: config.relay,
+        server_name: "localhost",
+        profile,
+        provider,
+        transport,
+        handshake_timeout: Duration::from_secs(10),
+    })
+    .await?;
+    let publisher = session
+        .publish_track(&[config.namespace.as_bytes()], config.track.as_bytes())
+        .await?;
+    Ok((session, publisher))
+}
+
+async fn run_relay_loop(config: RelayConfig, bridge: Arc<Bridge>) {
+    loop {
+        match connect_publisher(&config).await {
+            Ok((session, publisher)) => {
+                log::info!(
+                    "publishing MOQT {}/{} to {} (auth token {})",
+                    config.namespace,
+                    config.track,
+                    config.relay,
+                    if config.auth_token.is_empty() {
+                        "unset"
+                    } else {
+                        "set"
+                    }
+                );
+                let publisher = Arc::new(publisher);
+                bridge.set_publisher(Some(publisher.clone()));
+                let reason = session.wait_disconnected().await;
+                bridge.clear_publisher(&publisher);
+                log::warn!("relay session ended: {reason}; reconnecting");
+                drop(publisher);
+                drop(session);
+            }
+            Err(error) => {
+                log::warn!("relay connect failed: {error}; retrying");
+            }
+        }
+        tokio::time::sleep(RECONNECT_DELAY).await;
+    }
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     env_logger::init();
@@ -154,42 +253,15 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     moqumoqu_provision::validate_auth_token(&auth_token)?;
     let ws_bind: SocketAddr = ws_bind.parse().map_err(|_| "invalid --ws-bind")?;
 
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut transport = noq::TransportConfig::default();
-    transport
-        .max_concurrent_bidi_streams(4u32.into())
-        .max_concurrent_uni_streams(8u32.into())
-        .stream_receive_window(16_384u32.into())
-        .receive_window(32_768u32.into())
-        .send_window(32_768);
-    let profile = if auth_token.is_empty() {
-        ClientProfile::local_pinned(&cert_der)
-    } else {
-        ClientProfile::managed(&cert_der, auth_token.as_bytes())
+    let config = RelayConfig {
+        relay,
+        cert_der,
+        auth_token,
+        namespace,
+        track,
     };
-    let session = Session::connect(ConnectOptions {
-        server_addr: relay,
-        server_name: "localhost",
-        profile,
-        provider,
-        transport,
-        handshake_timeout: Duration::from_secs(10),
-    })
-    .await?;
-    let publisher = session
-        .publish_track(&[namespace.as_bytes()], track.as_bytes())
-        .await?;
-    log::info!(
-        "publishing MOQT {namespace}/{track} to {relay} (auth token {})",
-        if auth_token.is_empty() {
-            "unset"
-        } else {
-            "set"
-        }
-    );
-    let bridge = Arc::new(Bridge { publisher });
-    let _session = session;
+    let bridge = Arc::new(Bridge::default());
+    tokio::spawn(run_relay_loop(config, bridge.clone()));
     serve_websocket(ws_bind, bridge).await?;
     Ok(())
 }
@@ -214,5 +286,14 @@ mod tests {
         assert!(validate_command("unknown").is_err());
         assert!(validate_command("text bad\x01").is_err());
         assert!(validate_command(&format!("text {}", "x".repeat(MAX_COMMAND_BYTES))).is_err());
+    }
+
+    #[tokio::test]
+    async fn reports_missing_relay_connection() {
+        let bridge = Bridge::default();
+        assert_eq!(
+            bridge.publish(b"text hello").await,
+            Err("relay not connected".to_string())
+        );
     }
 }

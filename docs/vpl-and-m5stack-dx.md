@@ -15,8 +15,9 @@ API, not a replacement for the MOQT/TLS implementation.
 - `moqumoqu-client` owns TLS profiles, QUIC bootstrap, control framing,
   incremental stream decoding, and the high-level `session` API (`Session`,
   `TrackPublisher`, `Subscription`, `ReceivedObject`) with request routing,
-  bounded object queues and QUIC keep-alive. Reconnect policy and media stay
-  outside this crate.
+  bounded object queues, QUIC keep-alive, and connection state/disconnect
+  notification (`SessionState`, `Session::state`, `Session::wait_disconnected`).
+  Automatic reconnect policy and media stay outside this crate.
 - `moqumoqu-esp` + `moqumoqu-provision` own ESP-IDF crypto and NVS serial
   provisioning.
 - `firmware/` (public Basic text example) and the private `bad-apple/` demo
@@ -78,8 +79,16 @@ This is deliberately a thin vertical slice, not the reusable library yet:
   enables QUIC keep-alive at 10s so idle sessions survive the 30s default
   idle timeout; an idle bridge session was verified for >30s before commands
   were delivered.
-- The bridge assumes one relay session; reconnect/restart behavior is not
-  polished, and the Blockly page has only a simple statement interpreter.
+- The bridge keeps its local WebSocket listener alive and reconnects/re-publishes
+  the track when the relay session ends; the Tab5 agent waits on
+  `Session::wait_disconnected` alongside `Subscription::next_object`, renders
+  a disconnected state and retries in its existing outer loop. Verified on
+  hardware by restarting the relay and delivering commands before and after
+  reconnect. The relay session can take up to the QUIC idle timeout (~30s) to
+  detect an abruptly lost peer.
+- The bridge assumes one relay session; reconnect timing after an abrupt relay
+  loss is not tuned yet, and the Blockly page has only a simple statement
+  interpreter.
 
 ## What a reusable M5Stack library should provide
 
@@ -277,11 +286,12 @@ expose tokens, TLS, NVS, raw sockets, byte buffers or QUIC streams directly.
 
 1. **High-level MOQT session API** (done for the first slice): `Session`
    with `publish_track`/`subscribe`, bounded object queues, keep-alive,
-   relay request routing and host tests against the real relay; `vpl-bridge`
-   and the Tab5 agent use it. Next API additions: a minimal Rust example,
-   disconnect/status events and reconnect/retry policy, then move other
-   M5Stack apps onto it. This is useful to every M5Stack developer even if VPL
-   never happens.
+   connection state/disconnect notification, relay request routing and host
+   tests against the real relay; `vpl-bridge` and the Tab5 agent use it and
+   reconnect in their outer loops. Next API additions: a minimal Rust example,
+   then move other M5Stack apps onto it; add a reusable reconnect helper later
+   if multiple apps repeat the same retry loop. This is useful to every
+   M5Stack developer even if VPL never happens.
 2. **Sketch the board/capability abstraction for Basic and Tab5 only** based
    on that API; keep board C shims and media code outside the core library.
 3. **Extend the first host-bridge slice**: add a Basic agent, device-to-VPL
