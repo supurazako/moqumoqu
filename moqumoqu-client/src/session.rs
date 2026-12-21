@@ -126,6 +126,13 @@ impl Default for SubscribeOptions {
     }
 }
 
+/// Current connection state of a [`Session`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    Connected,
+    Disconnected,
+}
+
 #[derive(Debug)]
 pub enum SessionError {
     Connect(ConnectError),
@@ -440,6 +447,20 @@ impl Session {
 
     pub fn close(&self, code: u32, reason: &[u8]) {
         self.shared.connection.close(code.into(), reason);
+    }
+
+    /// Returns whether the session's QUIC connection is still open.
+    pub fn state(&self) -> SessionState {
+        if self.shared.connection.close_reason().is_some() {
+            SessionState::Disconnected
+        } else {
+            SessionState::Connected
+        }
+    }
+
+    /// Waits until the session's QUIC connection closes and returns the reason.
+    pub async fn wait_disconnected(&self) -> noq::ConnectionError {
+        self.shared.connection.closed().await
     }
 
     pub async fn publish_track(

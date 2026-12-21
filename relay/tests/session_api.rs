@@ -17,7 +17,7 @@ use std::{
 use moqumoqu::control;
 use moqumoqu_client::{
     connect::ConnectOptions,
-    session::{Session, SessionError},
+    session::{Session, SessionError, SessionState},
     ClientProfile,
 };
 use noq::TransportConfig;
@@ -213,6 +213,41 @@ async fn session_routes_multiple_publishers_and_subscriptions() {
         receive_after_publish(&audio_publisher, &mut audio_subscription, b"audio payload").await;
     assert_eq!(text_object.payload, b"text payload");
     assert_eq!(audio_object.payload, b"audio payload");
+}
+
+#[tokio::test]
+async fn session_reports_disconnect_and_closes_subscriptions() {
+    let relay = TestRelay::start(None);
+    let publisher_session =
+        connect_session(&relay, ClientProfile::local_pinned(&relay.cert_der)).await;
+    let _publisher = publisher_session
+        .publish_track(&[b"moqumoqu"], b"vpl")
+        .await
+        .expect("publish track");
+    let session = connect_session(&relay, ClientProfile::local_pinned(&relay.cert_der)).await;
+    let mut subscription = session
+        .subscribe(&[b"moqumoqu"], b"vpl")
+        .await
+        .expect("subscribe track");
+    assert_eq!(session.state(), SessionState::Connected);
+
+    session.close(1, b"test close");
+    let reason = timeout(Duration::from_secs(2), session.wait_disconnected())
+        .await
+        .expect("disconnect notification");
+    assert!(
+        matches!(reason, noq::ConnectionError::LocallyClosed),
+        "unexpected close reason: {reason:?}"
+    );
+    assert_eq!(session.state(), SessionState::Disconnected);
+
+    let object = timeout(Duration::from_secs(2), subscription.next_object())
+        .await
+        .expect("subscription close notification");
+    assert!(
+        matches!(object, Err(SessionError::Closed)),
+        "unexpected subscription result: {object:?}"
+    );
 }
 
 #[tokio::test]
