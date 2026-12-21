@@ -12,7 +12,7 @@ The detailed requirements and implementation approach are still to be discussed.
 ## Layout
 
 - `moqumoqu/`: the MOQT draft-22 implementation
-- `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC with explicit `LocalPinned` (default), `Managed` (pinned + bearer token) and feature-gated `InsecureDev` security profiles, endpoint bootstrap, control-message framing, subgroup/object stream decoding
+- `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC with explicit `LocalPinned` (default), `Managed` (pinned + bearer token) and feature-gated `InsecureDev` security profiles, endpoint bootstrap, control-message framing, subgroup/object stream decoding, and a high-level `session` API (`Session`, `TrackPublisher`, `Subscription`) with request routing, bounded queues and QUIC keep-alive
 - `moqumoqu-provision/`: dependency-free runtime device config validation and serial provisioning protocol
 - `moqumoqu-esp/`: ESP-IDF hardware AES QUIC crypto provider and NVS/console provisioning bridge for firmware targets (built outside the workspace)
 - `tools/provision.py`: host provisioning tool for writing Wi-Fi/relay/pinned certificate, runtime options and optional auth token into device NVS over serial

@@ -60,6 +60,10 @@ Flash and start the Tab5 VPL agent from `moqumoqu-demos/bad-apple/`:
 # firmware-tab5 (bootloader, partitions.csv, --flash-size 16mb), then reset.
 ```
 
+Both the bridge and the Tab5 agent use `moqumoqu-client`'s high-level
+`Session` API; high-level sessions enable QUIC keep-alive so an idle bridge can
+wait for the first command without the 30-second QUIC idle timeout.
+
 Start the bridge before the device so the `moqumoqu/vpl` track exists; the
 device subscribes with NextObject and retries every 2 seconds. Wait for the
 device monitor to show `Subscribed to VPL track`, then press **Run** in the

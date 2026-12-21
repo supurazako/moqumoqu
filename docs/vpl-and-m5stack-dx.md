@@ -1,7 +1,8 @@
 # M5Stack library DX and VPL research
 
 Status: research memo; first host-connected prototype implemented
-(`vpl-bridge` + `vpl-demo` + Tab5 agent), high-level API extraction pending.
+(`vpl-bridge` + `vpl-demo` + Tab5 agent) on top of the high-level
+`moqumoqu_client::session` API.
 
 This note corrects an earlier framing: "making M5Stack easier to use" here
 means **developer experience for a reusable M5Stack-facing library**, not a
@@ -11,15 +12,18 @@ API, not a replacement for the MOQT/TLS implementation.
 ## Current state
 
 - `moqumoqu` owns draft-22 wire codecs and parsers.
-- `moqumoqu-client` owns TLS profiles, QUIC bootstrap, control framing and
-  incremental stream decoding. It intentionally does not own session policy,
-  subscriptions, reconnect or media.
+- `moqumoqu-client` owns TLS profiles, QUIC bootstrap, control framing,
+  incremental stream decoding, and the high-level `session` API (`Session`,
+  `TrackPublisher`, `Subscription`, `ReceivedObject`) with request routing,
+  bounded object queues and QUIC keep-alive. Reconnect policy and media stay
+  outside this crate.
 - `moqumoqu-esp` + `moqumoqu-provision` own ESP-IDF crypto and NVS serial
   provisioning.
 - `firmware/` (public Basic text example) and the private `bad-apple/` demo
-  contain hand-written session loops: SETUP, PUBLISH/SUBSCRIBE, request
-  updates, FETCH, reconnect, aliases and media handling. `video_client.rs`
-  also mixes session logic with Bad Apple geometry, ADPCM audio and display.
+  still contain hand-written session loops in older apps: SETUP,
+  PUBLISH/SUBSCRIBE, request updates, FETCH, reconnect, aliases and media
+  handling. `video_client.rs` also mixes session logic with Bad Apple geometry,
+  ADPCM audio and display.
 - Board/display/audio/input support lives in demo-specific code. Tab5 BSP C
   shims exist for display, audio and touch; Basic has Button A and display
   setup.
@@ -36,9 +40,9 @@ display/audio/input differences explicit because Basic and Tab5 differ:
 Basic has a small display, DAC audio and a button; Tab5 has M5Gfx-class
 display/audio and touch (BSP touch hooks exist, Rust wiring does not yet).
 
-The main DX gap is therefore below both UI and VPL: there is no shared,
-host-testable high-level session API and no small M5Stack board abstraction
-that applications can build on without copying `video_client.rs`.
+The main DX gap is still below both UI and VPL: there is no small M5Stack
+board/capability abstraction that applications can build on without copying
+`video_client.rs` (the high-level session foundation now exists).
 
 ## First prototype (2026-12)
 
@@ -68,8 +72,12 @@ This is deliberately a thin vertical slice, not the reusable library yet:
 - Only Tab5 agent is implemented so far; the Basic agent is still to do.
 - Only text/clear commands exist; no color/shape/audio/input events or
   device-to-VPL events yet.
-- Bridge and agent still contain copied low-level session code rather than
-  the shared high-level MOQT session API.
+- Bridge and agent now use the shared high-level MOQT session API
+  (`Session::connect` + `publish_track` in the bridge;
+  `Session::connect_with_limits` + `subscribe` in the Tab5 agent). The API
+  enables QUIC keep-alive at 10s so idle sessions survive the 30s default
+  idle timeout; an idle bridge session was verified for >30s before commands
+  were delivered.
 - The bridge assumes one relay session; reconnect/restart behavior is not
   polished, and the Blockly page has only a simple statement interpreter.
 
@@ -118,11 +126,11 @@ Rust apps / VPL generator or runtime / demos
   show status, subscribe to a track, draw/print events), then one media
   example. Keep Bad Apple/media decoding in the private demo.
 
-Open crate-boundary questions: whether the high-level session API belongs in
-`moqumoqu-client` or a new sibling crate, and whether M5Stack board adapters
-live in `moqumoqu-esp` or a separate public `moqumoqu-m5stack` crate. Decide
-after a small API spike so protocol and host users are not forced through
-ESP-IDF types.
+Crate boundary so far: the high-level session API lives in
+`moqumoqu-client::session` with no ESP-IDF types, and is covered by
+integration tests against the real in-repo relay. M5Stack board/capability
+adapters are still open: they could live in `moqumoqu-esp` or a separate
+public `moqumoqu-m5stack` crate after a small API spike.
 
 ## VPL research
 
@@ -267,10 +275,13 @@ expose tokens, TLS, NVS, raw sockets, byte buffers or QUIC streams directly.
 
 ## Recommended next steps
 
-1. **Define and host-test a high-level MOQT session API** (crate boundary
-   TBD) with a minimal Rust example and mock/in-process relay tests, then use
-   it from `vpl-bridge`, the Tab5 agent and other M5Stack demos. This is
-   useful to every M5Stack developer even if VPL never happens.
+1. **High-level MOQT session API** (done for the first slice): `Session`
+   with `publish_track`/`subscribe`, bounded object queues, keep-alive,
+   relay request routing and host tests against the real relay; `vpl-bridge`
+   and the Tab5 agent use it. Next API additions: a minimal Rust example,
+   disconnect/status events and reconnect/retry policy, then move other
+   M5Stack apps onto it. This is useful to every M5Stack developer even if VPL
+   never happens.
 2. **Sketch the board/capability abstraction for Basic and Tab5 only** based
    on that API; keep board C shims and media code outside the core library.
 3. **Extend the first host-bridge slice**: add a Basic agent, device-to-VPL
