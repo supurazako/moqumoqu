@@ -164,6 +164,10 @@ Implemented or partially implemented:
   client has pinning, LocalPinned/InsecureDev profile, ALPN/provider and
   reset-key authentication tests (run the feature-gated test with
   `cargo test -p moqumoqu-client --features insecure-dev`).
+- `relay/tests/endpoint_security.rs` starts the real relay binary and checks
+  end-to-end QUIC close codes and `REQUEST_ERROR` responses for bad request
+  IDs, duplicate track aliases, malformed/out-of-order SETUP and control
+  frames, malformed request frames, invalid filters and auth-token errors.
 - `moqumoqu-esp` provides the ESP32 hardware-AES QUIC crypto provider.
 - The Basic and Tab5 firmware use the shared client and crypto crates; the
   Tab5 board path is documented in the separate `moqumoqu-demos` demo
@@ -175,9 +179,9 @@ Known gaps / next hardening work:
 
 - `Managed` profile and its trust rotation/mTLS/E2EE pieces are still a
   design target; only `LocalPinned` and the dev-only `InsecureDev` exist.
-- Extend parser/stream tests with coverage-guided fuzzing and
-  endpoint-level rate-limit and close-code checks against the relay and
-  device.
+- Extend tests with coverage-guided fuzzing and device-side serial negative /
+  rate-limit checks (relay endpoint close-code and request-error coverage is
+  now automated).
 - Firmware currently embeds Wi-Fi credentials and the relay certificate path
   via compile-time environment variables; move to runtime provisioning and
   encrypted NVS storage.

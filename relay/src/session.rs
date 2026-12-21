@@ -67,12 +67,26 @@ pub async fn handle_connection(
     // The client opens a unidirectional control stream and sends SETUP first.
     let client_control = connection.accept_uni().await?;
     let mut control_reader = MessageReader::new(client_control);
-    let (kind, setup_payload) = control_reader.next().await?;
+    let (kind, setup_payload) = match control_reader.next().await {
+        Ok(message) => message,
+        Err(error) => {
+            log::warn!("session {session_id}: malformed or incomplete SETUP: {error}");
+            connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+            return Err(error);
+        }
+    };
     if kind != control::SETUP {
         connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
         return Err(format!("expected SETUP, got {kind:#x}").into());
     }
-    let client_setup = control::parse_setup_options(&setup_payload)?;
+    let client_setup = match control::parse_setup_options(&setup_payload) {
+        Ok(setup) => setup,
+        Err(error) => {
+            log::warn!("session {session_id}: malformed SETUP options: {error}");
+            connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
+            return Err(format!("malformed SETUP: {error}").into());
+        }
+    };
     log::info!(
         "session {session_id}: client limits filter_ranges={} request_updates={} auth_cache={}",
         client_setup.max_filter_ranges,
@@ -178,9 +192,13 @@ pub async fn handle_connection(
                 let connection = connection.clone();
                 tokio::spawn(async move {
                     if let Err(error) =
-                        handle_request(send, recv, session_id, connection, state, aliases).await
+                        handle_request(send, recv, session_id, connection.clone(), state, aliases)
+                            .await
                     {
-                        log::warn!("session {session_id}: request ended: {error}");
+                        // A malformed request frame or payload is a protocol
+                        // violation; do not leave the session silently alive.
+                        log::warn!("session {session_id}: request failed: {error}");
+                        connection.close(3u32.into(), b"PROTOCOL_VIOLATION");
                     }
                 });
             }

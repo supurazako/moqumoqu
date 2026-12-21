@@ -48,6 +48,10 @@ connect with TLS name `localhost`, and the demo certificate includes
   MAX_FILTER_RANGES, MOQT_IMPLEMENTATION and MAX_REQUEST_UPDATES.
 - Request ID validation: wrong parity or duplicate client Request IDs close
   the session with INVALID_REQUEST_ID.
+- Malformed or incomplete SETUP/control frames, out-of-order control messages,
+  non-request-first messages on request streams and malformed request frames
+  close the session with PROTOCOL_VIOLATION. Duplicate Track Aliases close
+  with DUPLICATE_TRACK_ALIAS.
 - PUBLISH_NAMESPACE and PUBLISH, with REQUEST_OK.
 - Multiple publishers for the same track. PUBLISH_DONE is sent downstream
   only after the last publisher ends.
@@ -283,6 +287,9 @@ session 6: fill moqumoqu/video request 0: 1 objects
 ```
 
 `cargo test -p relay` covers state, cache, filters, request dispatch, duplicate
-objects and object expiry. The media, cache, fill, auth, discovery,
+objects and object expiry, plus real-QUIC negative endpoint tests in
+`tests/endpoint_security.rs` (odd/duplicate request IDs, duplicate track
+aliases, malformed SETUP/control/request frames, GOAWAY ordering, invalid
+filters and auth-token errors). The media, cache, fill, auth, discovery,
 notification, federation and padding paths are exercised by the host tools
 above.

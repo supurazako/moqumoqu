@@ -225,6 +225,13 @@ runner's TAP cases:
 - `moqumoqu/tests/parser_robustness.rs`: deterministic seeded mutations, all
   prefixes of valid encodings and pseudo-random buffers against every parser,
   checking that calls never panic or report over-consumption.
+- `relay/tests/endpoint_security.rs`: starts the real relay binary with a
+  test-only certificate and drives malformed traffic over QUIC; verifies
+  INVALID_REQUEST_ID (4) for odd/duplicate IDs, DUPLICATE_TRACK_ALIAS (5),
+  PROTOCOL_VIOLATION (3) for malformed/incomplete SETUP, out-of-order control
+  messages, non-request-first/unknown request-stream messages and malformed
+  request frames, GOAWAY close (0), and request-level INVALID_FILTER /
+  MALFORMED_AUTH_TOKEN / UNAUTHORIZED errors while the session stays usable.
 - `moqumoqu-client/tests/security.rs`: exact pinned-leaf matching (including
   rejection of empty pins and empty `LocalPinned` config), ALPN/provider
   pinning, and reset-key authentication/redaction;
@@ -244,7 +251,8 @@ After the fixes:
 
 - `cargo test -p moqumoqu`: 93 unit tests plus the separate draft-22
   conformance, protocol-security and deterministic parser-robustness suites;
-- `cargo test -p relay`: 21 passed;
+- `cargo test -p relay`: 24 unit tests plus 7 real-QUIC endpoint negative
+  tests;
 - interop client: 9/9 cases against the MOQtail relay and 9/9 against the
   local relay;
 - local pull federation: a subscriber on a downstream relay received datagram
