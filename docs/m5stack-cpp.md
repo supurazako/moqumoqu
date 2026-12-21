@@ -209,6 +209,12 @@ after tracks, and 31,264 after publishing; minimum free heap was 26,240
 bytes. The UI stack high-water left 8,588 bytes free, and after close the
 main task stack had 9,520 bytes free with 190,400 bytes heap free.
 
+A physical check on Basic also confirmed the received-message path clears
+the screen to black, shows `Hello M5Stack` in white 2x text, and plays an
+audible 1 kHz, 100 ms tone through M5Unified. The probe handled 17 repeated
+messages. With the clear-and-tone probe the application image was
+2,674,080 bytes and minimum free heap was 22,480 bytes after a message.
+
 ## Two separate milestones
 
 1. **C++ application on ESP-IDF.** Use one ESP-IDF 5.5.3 CMake project,
