@@ -5,5 +5,7 @@ edition = "2024"
 
 [dependencies]
 esp-idf-svc = { version = "0.53", features = ["critical-section"] }
+log = "0.4"
+moqumoqu-provision = { path = "../moqumoqu-provision" }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-rustcrypto = { git = "https://github.com/n0-computer/rustls-rustcrypto.git", branch = "feature-flag-algorithms-v0.0.2", version = "0.0.2-alpha", default-features = false, features = ["std", "p256"] }

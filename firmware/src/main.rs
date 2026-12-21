@@ -2,9 +2,10 @@ mod moq_client;
 
 use esp_idf_svc::hal::{
     delay::FreeRtos,
-    gpio::{AnyInputPin, PinDriver, Pull},
+    gpio::{AnyIOPin, AnyInputPin, PinDriver, Pull},
     peripherals::Peripherals,
     spi::{SpiDeviceDriver, SpiDriver, SpiDriverConfig, config},
+    uart::{UartConfig, UartDriver},
     units::Hertz,
 };
 
@@ -21,6 +22,7 @@ use esp_idf_svc::{
     },
 };
 
+use moqumoqu_esp::provisioning::load_or_provision;
 use mipidsi::{
     Builder,
     interface::SpiInterface,
@@ -44,9 +46,6 @@ fn main() {
 
     log::info!("Hello, world!");
 
-    let wifi_ssid = env!("WIFI_SSID");
-    let wifi_password = env!("WIFI_PASSWORD");
-
     let peripherals = Peripherals::take().expect("Failed to take peripherals");
 
     let event_loop = EspSystemEventLoop::take()
@@ -60,6 +59,24 @@ fn main() {
         .expect("Failed to subscribe to Wi-Fi events");
     let nvs = EspDefaultNvsPartition::take()
         .expect("Failed to get NVS partition");
+    let mut uart_config = UartConfig::new();
+    uart_config.baudrate = Hertz(115_200);
+    uart_config.rx_fifo_size = 4096;
+    uart_config.tx_fifo_size = 4096;
+    let device_config = load_or_provision(&nvs, move || {
+        let uart = UartDriver::new(
+            peripherals.uart0,
+            peripherals.pins.gpio1,
+            peripherals.pins.gpio3,
+            Option::<AnyIOPin>::None,
+            Option::<AnyIOPin>::None,
+            &uart_config,
+        )
+        .expect("Failed to initialize provisioning UART");
+        esp_idf_svc::io::vfs::BlockingStdIo::uart(uart)
+            .expect("Failed to install provisioning console")
+    })
+    .expect("Failed to load or provision device config");
 
     let wifi = EspWifi::new(peripherals.modem, event_loop.clone(), Some(nvs))
         .expect("Failed to initialize Wi-Fi");
@@ -68,8 +85,16 @@ fn main() {
         .expect("Failed to prepare Wi-Fi");
 
     let config = Configuration::Client(ClientConfiguration {
-        ssid: wifi_ssid.try_into().expect("Wi-Fi SSID is too long"),
-        password: wifi_password.try_into().expect("Wi-Fi password is too long"),
+        ssid: device_config
+            .wifi_ssid
+            .as_str()
+            .try_into()
+            .expect("Wi-Fi SSID is too long"),
+        password: device_config
+            .wifi_password
+            .as_str()
+            .try_into()
+            .expect("Wi-Fi password is too long"),
         auth_method: AuthMethod::WPA2Personal,
         ..Default::default()
     });
@@ -88,8 +113,8 @@ fn main() {
     std::thread::Builder::new()
         .name("moq-client".into())
         .stack_size(48 * 1024)
-        .spawn(|| loop {
-            if let Err(error) = moq_client::run() {
+        .spawn(move || loop {
+            if let Err(error) = moq_client::run(&device_config) {
                 log::error!("MOQ client failed: {error}");
             }
             log::warn!("Reconnecting in 5 s");

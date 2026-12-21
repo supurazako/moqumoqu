@@ -24,7 +24,7 @@ Set `RELAY_BIN` to a MOQtail relay binary (0.19 or later, MOQT draft-22):
 RELAY_BIN=/path/to/moqtail/target/debug/relay ./run-relay.sh
 ```
 
-## 3. Firmware configuration
+## 3. Firmware configuration and provisioning
 
 Copy `firmware/.env.example` to `firmware/.env` and fill in:
 
@@ -32,13 +32,28 @@ Copy `firmware/.env.example` to `firmware/.env` and fill in:
 - `QUIC_SERVER_ADDR`: `<relay-ip>:14434`
 - `QUIC_SERVER_CERT_PATH`: absolute path to `relay-identity/relay-cert.der`
 
-Then build and flash from `firmware/`:
+These values are **not compiled into the firmware**. They are sent to the
+device's NVS over the serial console by `tools/provision.py` during first-boot
+provisioning (or after `--reset`). Build and flash from `firmware/`:
 
 ```sh
 make build
 espflash flash --non-interactive -p /dev/ttyACM0 \
     target/xtensa-esp32-espidf/debug/firmware
 ```
+
+Then provision the waiting device from the repository root:
+
+```sh
+./tools/provision.py --port /dev/ttyACM0 --env-file firmware/.env
+```
+
+Fresh firmware without a complete NVS config prints
+`MOQUMOQU_PROVISION_READY` and waits on the console. To re-provision an
+already configured device, add `--reset` (erases NVS region `0x9000`/`0x6000`
+via espflash, then writes the new values). The password is not printed or
+logged. The cert file is sent as hex DER and pinned by the device exactly as
+before.
 
 ## 4. Run
 

@@ -232,6 +232,14 @@ runner's TAP cases:
   messages, non-request-first/unknown request-stream messages and malformed
   request frames, GOAWAY close (0), and request-level INVALID_FILTER /
   MALFORMED_AUTH_TOKEN / UNAUTHORIZED errors while the session stays usable.
+- `moqumoqu-provision` and `moqumoqu-esp/src/provisioning.rs`: host-tested
+  provisioning value validation (SSID/password limits, control characters,
+  socket addresses, bounded hex/outer DER certificate check), line protocol
+  state machine, NVS blob storage with a final `ready` marker, and bounded
+  console line reader. `tools/provision.py` + `tools/test_provision.py`
+  cover env parsing, command construction, serial protocol framing (pty) and
+  the `--reset` NVS erase flow. Tab5 HIL verified fresh provisioning and
+  `--reset` re-provisioning followed by Bad Apple playback from NVS config.
 - `moqumoqu-client/tests/security.rs`: exact pinned-leaf matching (including
   rejection of empty pins and empty `LocalPinned` config), ALPN/provider
   pinning, and reset-key authentication/redaction;

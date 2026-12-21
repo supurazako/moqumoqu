@@ -45,7 +45,7 @@ described here.
 | Resource exhaustion (huge objects, many streams, slow consumers) | Per-object/stream/session limits and bounded queues with target-specific profiles |
 | Secret leakage through logs | No payload/key logging in the library; secret debug output redacted |
 | Untrusted VPL program reading keys or calling arbitrary device APIs | Capability-based runtime; programs receive only explicit media/device capabilities |
-| Certificate renewal or device relocation requiring reflashing | Runtime provisioning and configurable trust/relay settings (target design) |
+| Certificate renewal or device relocation requiring reflashing | Runtime NVS provisioning over USB serial; app rebuild/reflash is not needed (NVS encryption/hardware protection remains a hardening item) |
 | Relay exposure beyond the home LAN | Do not publish the demo relay directly to the internet; use a VPN (for example WireGuard/Tailscale) or a future `Managed` deployment |
 
 ### Out of scope for the default home profile
@@ -130,8 +130,10 @@ Baseline contract:
 - Isolates ESP-IDF FFI and the hardware-AES QUIC crypto provider behind a
   small documented unsafe boundary.
 - Provides the AES-128-GCM/X25519-only provider used by firmware.
-- Does not store long-lived secrets; key storage and provisioning belong to
-  the device runtime.
+- Provides the NVS-backed configuration store and serial provisioning loop;
+  NVS keys are bounded/validated blobs and the pinned certificate is DER-checked
+  before storage. NVS encryption is not enabled yet, so physical flash reads
+  remain out of scope for the default dev build.
 
 ### What the library cannot guarantee
 
@@ -168,7 +170,19 @@ Implemented or partially implemented:
   end-to-end QUIC close codes and `REQUEST_ERROR` responses for bad request
   IDs, duplicate track aliases, malformed/out-of-order SETUP and control
   frames, malformed request frames, invalid filters and auth-token errors.
-- `moqumoqu-esp` provides the ESP32 hardware-AES QUIC crypto provider.
+- `moqumoqu-esp` provides the ESP32 hardware-AES QUIC crypto provider plus
+  NVS-backed device configuration and serial provisioning (via
+  `moqumoqu-provision` and `tools/provision.py`). Firmware no longer embeds
+  Wi-Fi passwords or the relay certificate via `env!`/`include_bytes!`;
+  missing/invalid NVS config enters the `MOQUMOQU_PROVISION_READY` console loop,
+  stages bounded values, writes `cert` as validated DER and commits a `ready`
+  marker last. The provisioning protocol rejects control characters, oversized
+  lines/certificates, invalid hex/DER/addresses and requires all fields.
+- `moqumoqu-provision` has host tests for validation, hex/DER checks and
+  command/state flow; `tools/test_provision.py` covers the host line protocol
+  (including pty framing) without serial hardware. Tab5 HIL verification
+  provisioned Wi-Fi/relay/cert into NVS and replayed Bad Apple without
+  rebuilding the firmware.
 - The Basic and Tab5 firmware use the shared client and crypto crates; the
   Tab5 board path is documented in the separate `moqumoqu-demos` demo
   repository (`bad-apple/README.md`).
@@ -182,9 +196,12 @@ Known gaps / next hardening work:
 - Extend tests with coverage-guided fuzzing and device-side serial negative /
   rate-limit checks (relay endpoint close-code and request-error coverage is
   now automated).
-- Firmware currently embeds Wi-Fi credentials and the relay certificate path
-  via compile-time environment variables; move to runtime provisioning and
-  encrypted NVS storage.
+- Firmware configuration lives in unencrypted NVS: enable NVS encryption
+  (requires `nvs_keys` partition/partition-table and flash workflow updates)
+  before treating physical flash extraction as in scope.
+- Non-secret compile-time demo options (`QUIC_DELIVERY_MODE`,
+  `QUIC_VIDEO_FILTER`, etc.) are still build-time flags; move to runtime
+  config if needed.
 - The demo relay accepts anonymous clients (`with_no_client_auth`) and has no
   default-deny publish/subscribe policy. It is for trusted local demos only.
 - No E2EE, signed OTA, Secure Boot or Flash Encryption is enabled in the

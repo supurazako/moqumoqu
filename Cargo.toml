@@ -2,6 +2,7 @@
 members = [
     "moqumoqu",
     "moqumoqu-client",
+    "moqumoqu-provision",
     "text-publisher",
     "quic-probe",
     "interop-client",

@@ -17,7 +17,10 @@ use moqumoqu_client::{
     session::exchange_setup,
     stream::{StreamReadError, read_stream_objects},
 };
-use moqumoqu_esp::quic_crypto_provider;
+use moqumoqu_esp::{
+    provisioning::DeviceConfig,
+    quic_crypto_provider,
+};
 
 const NAMESPACE: &[u8] = b"moqumoqu";
 const TRACK: &[u8] = b"text";
@@ -31,22 +34,22 @@ pub static LAST_MESSAGE: Mutex<String> = Mutex::new(String::new());
 /// Queue of texts waiting to be published once the connection is ready.
 static PUBLISH_QUEUE: OnceLock<tokio::sync::mpsc::UnboundedSender<String>> = OnceLock::new();
 
-pub fn run() -> Result<(), Box<dyn Error>> {
+pub fn run(config: &DeviceConfig) -> Result<(), Box<dyn Error>> {
     let _eventfs = MountedEventfs::mount(1)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
 
-    runtime.block_on(subscribe())
+    runtime.block_on(subscribe(config))
 }
 
 
-async fn subscribe() -> Result<(), Box<dyn Error>> {
+async fn subscribe(config: &DeviceConfig) -> Result<(), Box<dyn Error>> {
     let (publish_tx, publish_rx) = tokio::sync::mpsc::unbounded_channel();
     let _ = PUBLISH_QUEUE.set(publish_tx);
-    let server_addr: std::net::SocketAddr = env!("QUIC_SERVER_ADDR").parse()?;
+    let server_addr = config.relay_addr;
     let provider = Arc::new(quic_crypto_provider::provider());
-    let server_cert: &[u8] = include_bytes!(env!("QUIC_SERVER_CERT_PATH"));
+    let server_cert: &[u8] = &config.relay_cert_der;
     let mut transport = noq::TransportConfig::default();
     transport
         .max_concurrent_bidi_streams(2u32.into())

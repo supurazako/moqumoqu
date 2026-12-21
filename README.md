@@ -13,7 +13,9 @@ The detailed requirements and implementation approach are still to be discussed.
 
 - `moqumoqu/`: the MOQT draft-22 implementation
 - `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC with explicit `LocalPinned` (default) and feature-gated `InsecureDev` security profiles, endpoint bootstrap, control-message framing, subgroup/object stream decoding
-- `moqumoqu-esp/`: ESP-IDF hardware AES QUIC crypto provider for firmware targets (built outside the workspace)
+- `moqumoqu-provision/`: dependency-free runtime device config validation and serial provisioning protocol
+- `moqumoqu-esp/`: ESP-IDF hardware AES QUIC crypto provider and NVS/console provisioning bridge for firmware targets (built outside the workspace)
+- `tools/provision.py`: host provisioning tool for writing Wi-Fi/relay/pinned certificate into device NVS over serial
 - `firmware/`: ESP32 application for M5Stack Basic (built outside the workspace)
 - `text-publisher/`: PC tool for publishing and subscribing to text tracks
 - `quic-probe/`: small QUIC connectivity probe
@@ -44,8 +46,9 @@ security profiles.
 ## Tests
 
 ```sh
-cargo test --workspace                 # codec, conformance, security, parser robustness, relay
+cargo test --workspace                 # codec, provision, conformance, security, parser robustness, relay
 cargo test -p moqumoqu-client --features insecure-dev  # feature-gated InsecureDev profile test
+python3 -m unittest discover -s tools -p 'test_*.py'
 ./interop-client/run-local.sh          # 9 TAP interop cases against the local relay
 ```
 
