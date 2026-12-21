@@ -159,7 +159,9 @@ def resolve_values(args) -> tuple[str, str, str, bytes]:
     )
 
 
-def maybe_reexec_sg(port: str) -> None:
+def maybe_reexec_sg(
+    port: str, script: str | None = None, argv: list[str] | None = None
+) -> None:
     if os.environ.get("MOQUMOQU_PROVISION_SG") == "1":
         return
     if not os.path.exists(port):
@@ -170,7 +172,9 @@ def maybe_reexec_sg(port: str) -> None:
     except PermissionError:
         if not shutil.which("sg"):
             return
-        command = shlex.join([sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
+        script = os.path.abspath(script or __file__)
+        argv = sys.argv[1:] if argv is None else argv
+        command = shlex.join([sys.executable, script, *argv])
         environment = os.environ.copy()
         environment["MOQUMOQU_PROVISION_SG"] = "1"
         os.execvpe("sg", ["sg", "dialout", "-c", command], environment)
@@ -214,15 +218,29 @@ def open_serial(port: str, baud: int) -> int:
     return fd
 
 
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        try:
+            written = os.write(fd, view)
+        except BlockingIOError:
+            select.select([], [fd], [], 0.5)
+            continue
+        if written <= 0:
+            raise ProvisionError("serial write returned no progress")
+        view = view[written:]
+
+
 class SerialSession:
     def __init__(self, fd: int, verbose: bool = False):
         self.fd = fd
         self.buffer = bytearray()
         self.verbose = verbose
         self.recent: list[str] = []
+        self.output: list[str] = []
 
     def write_line(self, line: str) -> None:
-        os.write(self.fd, (line + "\n").encode("utf-8"))
+        write_all(self.fd, (line + "\n").encode("utf-8"))
 
     def read_line(self, timeout: float) -> str | None:
         deadline = time.monotonic() + timeout
@@ -234,6 +252,7 @@ class SerialSession:
                 line = raw.decode("utf-8", "replace").replace("\r", "")
                 if self.verbose:
                     print(f"device: {line}", file=sys.stderr)
+                self.output.append(line)
                 if line.startswith(READY_PREFIX):
                     self.recent = (self.recent + [line])[-5:]
                 return line
@@ -269,6 +288,22 @@ class SerialSession:
             if line.startswith(expected_prefix):
                 return line
             if line.startswith(OK_PREFIX) and expected_prefix != OK_PREFIX:
+                continue
+
+    def wait_for_error(self, timeout: float) -> str:
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProvisionError(
+                    f"timed out waiting for {ERR_PREFIX!r}; recent: {self.recent}"
+                )
+            line = self.read_line(remaining)
+            if line is None:
+                continue
+            if line.startswith(ERR_PREFIX):
+                return line
+            if line.startswith(READY_PREFIX):
                 continue
 
     def wait_ready(self, timeout: float) -> None:

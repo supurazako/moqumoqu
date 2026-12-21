@@ -18,7 +18,6 @@
 use std::{
     fmt,
     io::{Read, Write},
-    net::SocketAddr,
     time::Duration,
 };
 
@@ -28,6 +27,7 @@ use moqumoqu_provision::{
     MAX_CERT_DER_BYTES, MAX_LINE_BYTES, MAX_PASSWORD_BYTES, MAX_SSID_BYTES, NVS_KEY_CERT,
     NVS_KEY_PASSWORD, NVS_KEY_READY, NVS_KEY_RELAY, NVS_KEY_SSID, NVS_NAMESPACE, ProvisionError,
     ProvisionEvent, Provisioner, READY_LINE, RESPONSE_COMMITTED, RESPONSE_ERR, RESPONSE_OK,
+    decode_stored_config, encode_text_blob,
 };
 
 #[derive(Debug)]
@@ -65,19 +65,6 @@ fn open_nvs(partition: &EspDefaultNvsPartition) -> Result<EspDefaultNvs, DeviceC
     EspNvs::new(partition.clone(), NVS_NAMESPACE, true).map_err(DeviceConfigError::Nvs)
 }
 
-fn text_bytes(value: &str) -> Vec<u8> {
-    if value.is_empty() {
-        vec![0]
-    } else {
-        value.as_bytes().to_vec()
-    }
-}
-
-fn decode_text(bytes: Vec<u8>) -> Result<String, DeviceConfigError> {
-    let bytes = if bytes == [0] { Vec::new() } else { bytes };
-    String::from_utf8(bytes).map_err(|_| DeviceConfigError::Invalid(ProvisionError::InvalidText))
-}
-
 fn read_blob(
     nvs: &EspDefaultNvs,
     key: &str,
@@ -103,52 +90,37 @@ pub fn load_device_config(
     partition: &EspDefaultNvsPartition,
 ) -> Result<Option<DeviceConfig>, DeviceConfigError> {
     let nvs = open_nvs(partition)?;
-    let Some(ready) = read_blob(&nvs, NVS_KEY_READY, 1, ProvisionError::InvalidText)? else {
+    let ready = read_blob(&nvs, NVS_KEY_READY, 1, ProvisionError::InvalidStoredConfig)?;
+    if ready.is_none() {
         return Ok(None);
-    };
-    if ready != [1] {
-        return Err(DeviceConfigError::Invalid(ProvisionError::InvalidText));
     }
-    let Some(ssid_ok) = read_blob(
+    let ssid = read_blob(
         &nvs,
         NVS_KEY_SSID,
         MAX_SSID_BYTES + 1,
         ProvisionError::SsidTooLong,
-    )?
-    else {
-        return Ok(None);
-    };
-    let Some(password) = read_blob(
+    )?;
+    let password = read_blob(
         &nvs,
         NVS_KEY_PASSWORD,
         MAX_PASSWORD_BYTES + 1,
         ProvisionError::PasswordTooLong,
-    )?
-    else {
-        return Ok(None);
-    };
-    let Some(relay) = read_blob(&nvs, NVS_KEY_RELAY, 64, ProvisionError::InvalidRelayAddress)?
-    else {
-        return Ok(None);
-    };
-    let Some(cert_der) = read_blob(
+    )?;
+    let relay = read_blob(&nvs, NVS_KEY_RELAY, 64, ProvisionError::InvalidRelayAddress)?;
+    let cert_der = read_blob(
         &nvs,
         NVS_KEY_CERT,
         MAX_CERT_DER_BYTES,
         ProvisionError::CertificateTooLarge,
-    )?
-    else {
-        return Ok(None);
-    };
-
-    let ssid = decode_text(ssid_ok)?;
-    let password = decode_text(password)?;
-    let relay_text = decode_text(relay)?;
-    let relay_addr: SocketAddr = relay_text
-        .parse()
-        .map_err(|_| DeviceConfigError::Invalid(ProvisionError::InvalidRelayAddress))?;
-    let config = DeviceConfig::new(ssid, password, relay_addr, cert_der)?;
-    Ok(Some(config))
+    )?;
+    decode_stored_config(
+        ready.as_deref(),
+        ssid.as_deref(),
+        password.as_deref(),
+        relay.as_deref(),
+        cert_der.as_deref(),
+    )
+    .map_err(DeviceConfigError::Invalid)
 }
 
 /// Validates and writes all configuration keys, with `ready` written last.
@@ -159,9 +131,9 @@ pub fn save_device_config(
     config.validate()?;
     let nvs = open_nvs(partition)?;
     nvs.remove(NVS_KEY_READY).map_err(DeviceConfigError::Nvs)?;
-    nvs.set_blob(NVS_KEY_SSID, &text_bytes(&config.wifi_ssid))
+    nvs.set_blob(NVS_KEY_SSID, &encode_text_blob(&config.wifi_ssid))
         .map_err(DeviceConfigError::Nvs)?;
-    nvs.set_blob(NVS_KEY_PASSWORD, &text_bytes(&config.wifi_password))
+    nvs.set_blob(NVS_KEY_PASSWORD, &encode_text_blob(&config.wifi_password))
         .map_err(DeviceConfigError::Nvs)?;
     nvs.set_blob(NVS_KEY_RELAY, config.relay_addr.to_string().as_bytes())
         .map_err(DeviceConfigError::Nvs)?;

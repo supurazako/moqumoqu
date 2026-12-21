@@ -81,6 +81,7 @@ pub enum ProvisionError {
     InvalidHex,
     MissingField(&'static str),
     UnknownCommand,
+    InvalidStoredConfig,
 }
 
 impl ProvisionError {
@@ -119,6 +120,9 @@ impl fmt::Display for ProvisionError {
             Self::InvalidHex => formatter.write_str("certificate hex is malformed"),
             Self::MissingField(field) => write!(formatter, "missing required field: {field}"),
             Self::UnknownCommand => formatter.write_str("unknown command (try: help)"),
+            Self::InvalidStoredConfig => {
+                formatter.write_str("stored device configuration is invalid")
+            }
         }
     }
 }
@@ -217,6 +221,74 @@ pub fn encode_hex(bytes: &[u8]) -> String {
         out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
+}
+
+/// Encodes a string for NVS storage as a raw UTF-8 blob. Empty strings use a
+/// single NUL sentinel so NVS never receives a zero-length blob; validated
+/// text rejects NUL itself, so the sentinel is unambiguous.
+pub fn encode_text_blob(value: &str) -> Vec<u8> {
+    if value.is_empty() {
+        vec![0]
+    } else {
+        value.as_bytes().to_vec()
+    }
+}
+
+/// Decodes a text blob written by [`encode_text_blob`] and checks its length
+/// and control-character rules.
+pub fn decode_text_blob(bytes: &[u8], max_bytes: usize) -> Result<String, ProvisionError> {
+    if bytes == [0] {
+        return Ok(String::new());
+    }
+    if bytes.len() > max_bytes {
+        return Err(ProvisionError::InvalidText);
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| ProvisionError::InvalidText)
+}
+
+/// Rebuilds and validates a configuration from NVS blob fields.
+///
+/// `ready` is the commit marker written last. Missing marker or any missing
+/// field returns `Ok(None)` (incomplete provisioning); an invalid marker or
+/// field returns an error. This mirrors the NVS layer without depending on
+/// ESP-IDF, so partial/corrupt storage handling can be tested on the host.
+pub fn decode_stored_config(
+    ready: Option<&[u8]>,
+    ssid: Option<&[u8]>,
+    password: Option<&[u8]>,
+    relay: Option<&[u8]>,
+    cert: Option<&[u8]>,
+) -> Result<Option<DeviceConfig>, ProvisionError> {
+    let Some(ready) = ready else {
+        return Ok(None);
+    };
+    if ready != [1] {
+        return Err(ProvisionError::InvalidStoredConfig);
+    }
+    let (Some(ssid), Some(password), Some(relay), Some(cert)) = (ssid, password, relay, cert)
+    else {
+        return Ok(None);
+    };
+    if ssid.len() > MAX_SSID_BYTES {
+        return Err(ProvisionError::SsidTooLong);
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err(ProvisionError::PasswordTooLong);
+    }
+    if relay.len() > 64 {
+        return Err(ProvisionError::InvalidRelayAddress);
+    }
+    if cert.len() > MAX_CERT_DER_BYTES {
+        return Err(ProvisionError::CertificateTooLarge);
+    }
+    let ssid = decode_text_blob(ssid, MAX_SSID_BYTES)?;
+    let password = decode_text_blob(password, MAX_PASSWORD_BYTES)?;
+    let relay_text = decode_text_blob(relay, 64)?;
+    let relay_addr: SocketAddr = relay_text
+        .parse()
+        .map_err(|_| ProvisionError::InvalidRelayAddress)?;
+    let config = DeviceConfig::new(ssid, password, relay_addr, cert.to_vec())?;
+    Ok(Some(config))
 }
 
 /// Result of applying one provisioning line.
@@ -555,6 +627,144 @@ mod tests {
             Ok(Some(ProvisionEvent::Reply(
                 "status ssid=set password=set relay=unset cert=2 bytes".into()
             )))
+        );
+    }
+
+    #[test]
+    fn boundary_lengths_and_der_shapes() {
+        let max_ssid = "x".repeat(MAX_SSID_BYTES);
+        assert!(validate_ssid(&max_ssid).is_ok());
+        assert_eq!(
+            validate_ssid(&"x".repeat(MAX_SSID_BYTES + 1)),
+            Err(ProvisionError::SsidTooLong)
+        );
+        let max_password = "p".repeat(MAX_PASSWORD_BYTES);
+        assert!(validate_password(&max_password).is_ok());
+        assert_eq!(
+            validate_password(&"p".repeat(MAX_PASSWORD_BYTES + 1)),
+            Err(ProvisionError::PasswordTooLong)
+        );
+        assert!(validate_ssid("é".repeat(16).as_str()).is_ok());
+        assert_eq!(
+            validate_ssid("é".repeat(17).as_str()),
+            Err(ProvisionError::SsidTooLong)
+        );
+        assert!(decode_hex(&"00".repeat(MAX_CERT_DER_BYTES)).is_ok());
+        assert_eq!(
+            decode_hex(&"00".repeat(MAX_CERT_DER_BYTES + 1)),
+            Err(ProvisionError::InvalidHex)
+        );
+        // A DER sequence using the maximum permitted byte count.
+        let mut max_cert = vec![0x30, 0x82, 0x0f, 0xfc];
+        max_cert.resize(MAX_CERT_DER_BYTES, 0);
+        assert_eq!(validate_certificate_der(&max_cert), Ok(()));
+        max_cert.push(0);
+        assert_eq!(
+            validate_certificate_der(&max_cert),
+            Err(ProvisionError::CertificateTooLarge)
+        );
+        // Non-minimal long-form lengths are rejected.
+        assert_eq!(
+            validate_certificate_der(&[0x30, 0x81, 0x01, 0x00]),
+            Err(ProvisionError::InvalidCertificateDer)
+        );
+        assert_eq!(
+            validate_certificate_der(&[0x30, 0x84, 0x00, 0x00, 0x00, 0x00]),
+            Err(ProvisionError::InvalidCertificateDer)
+        );
+        // Exact maximum provisioning line size fits the parser constant.
+        let line = format!("set cert {}", "00".repeat(MAX_CERT_DER_BYTES));
+        assert!(line.len() <= MAX_LINE_BYTES);
+    }
+
+    #[test]
+    fn stored_blob_decoding_handles_partial_and_corrupt_nvs() {
+        let relay = b"192.0.2.1:14434";
+        let cert = valid_der();
+        let ssid = encode_text_blob("home");
+        let password = encode_text_blob("");
+        assert_eq!(
+            decode_stored_config(None, Some(&ssid), Some(&password), Some(relay), Some(&cert)),
+            Ok(None)
+        );
+        assert_eq!(
+            decode_stored_config(
+                Some(&[2]),
+                Some(&ssid),
+                Some(&password),
+                Some(relay),
+                Some(&cert)
+            ),
+            Err(ProvisionError::InvalidStoredConfig)
+        );
+        // Partial writes without a ready marker/field are incomplete, not valid.
+        assert_eq!(
+            decode_stored_config(Some(&[1]), Some(&ssid), None, Some(relay), Some(&cert)),
+            Ok(None)
+        );
+        let config = decode_stored_config(
+            Some(&[1]),
+            Some(&ssid),
+            Some(&password),
+            Some(relay),
+            Some(&cert),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(config.wifi_ssid, "home");
+        assert_eq!(config.wifi_password, "");
+        assert_eq!(config.relay_addr, "192.0.2.1:14434".parse().unwrap());
+        assert_eq!(config.relay_cert_der, cert);
+
+        assert_eq!(
+            decode_stored_config(
+                Some(&[1]),
+                Some(&ssid),
+                Some(b"\xff"),
+                Some(relay),
+                Some(&cert)
+            ),
+            Err(ProvisionError::InvalidText)
+        );
+        assert_eq!(
+            decode_stored_config(
+                Some(&[1]),
+                Some(&ssid),
+                Some(b"bad\0pass"),
+                Some(relay),
+                Some(&cert)
+            ),
+            Err(ProvisionError::ControlCharacter)
+        );
+        assert_eq!(
+            decode_stored_config(
+                Some(&[1]),
+                Some(&ssid),
+                Some(&password),
+                Some(b"bad"),
+                Some(&cert)
+            ),
+            Err(ProvisionError::InvalidRelayAddress)
+        );
+        assert_eq!(
+            decode_stored_config(
+                Some(&[1]),
+                Some(&ssid),
+                Some(&password),
+                Some(relay),
+                Some(&[0x31])
+            ),
+            Err(ProvisionError::InvalidCertificateDer)
+        );
+        assert_eq!(
+            decode_stored_config(
+                Some(&[1]),
+                Some(&vec![b'x'; MAX_SSID_BYTES + 1]),
+                Some(&password),
+                Some(relay),
+                Some(&cert)
+            ),
+            Err(ProvisionError::SsidTooLong)
         );
     }
 }

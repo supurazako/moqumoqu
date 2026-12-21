@@ -139,6 +139,11 @@ class ProvisionScriptTests(unittest.TestCase):
             os.write(master, b"MOQUMOQU_ERR bad value\r\n")
             with self.assertRaisesRegex(prov.ProvisionError, "bad value"):
                 session.wait_for("MOQUMOQU_OK relay set", 1.0)
+            os.write(master, b"MOQUMOQU_OK stale status\r\nMOQUMOQU_ERR expected failure\r\n")
+            self.assertEqual(
+                session.wait_for_error(1.0), "MOQUMOQU_ERR expected failure"
+            )
+            self.assertIn("stale status", "\n".join(session.output))
         finally:
             os.close(fd)
             os.close(master)

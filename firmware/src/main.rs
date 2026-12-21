@@ -61,7 +61,7 @@ fn main() {
         .expect("Failed to get NVS partition");
     let mut uart_config = UartConfig::new();
     uart_config.baudrate = Hertz(115_200);
-    uart_config.rx_fifo_size = 4096;
+    uart_config.rx_fifo_size = 16384;
     uart_config.tx_fifo_size = 4096;
     let device_config = load_or_provision(&nvs, move || {
         let uart = UartDriver::new(

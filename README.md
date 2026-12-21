@@ -49,6 +49,8 @@ security profiles.
 cargo test --workspace                 # codec, provision, conformance, security, parser robustness, relay
 cargo test -p moqumoqu-client --features insecure-dev  # feature-gated InsecureDev profile test
 python3 -m unittest discover -s tools -p 'test_*.py'
+# Hardware-in-the-loop provisioning negative tests (erases NVS, reprovisions):
+# python3 tools/provision_hil_check.py --port /dev/ttyACM0 --env-file firmware/.env
 ./interop-client/run-local.sh          # 9 TAP interop cases against the local relay
 ```
 

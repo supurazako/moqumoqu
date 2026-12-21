@@ -132,8 +132,11 @@ Baseline contract:
 - Provides the AES-128-GCM/X25519-only provider used by firmware.
 - Provides the NVS-backed configuration store and serial provisioning loop;
   NVS keys are bounded/validated blobs and the pinned certificate is DER-checked
-  before storage. NVS encryption is not enabled yet, so physical flash reads
-  remain out of scope for the default dev build.
+  before storage. NVS encryption is available as an opt-in configuration, but
+  is disabled by default: with Flash Encryption off, ESP-IDF derives NVS keys
+  from an HMAC eFuse key and irreversibly burns the selected eFuse block on
+  first boot, so it must only be enabled on owned hardware. Physical flash
+  reads remain out of scope for the default dev build.
 
 ### What the library cannot guarantee
 
@@ -178,11 +181,19 @@ Implemented or partially implemented:
   stages bounded values, writes `cert` as validated DER and commits a `ready`
   marker last. The provisioning protocol rejects control characters, oversized
   lines/certificates, invalid hex/DER/addresses and requires all fields.
-- `moqumoqu-provision` has host tests for validation, hex/DER checks and
-  command/state flow; `tools/test_provision.py` covers the host line protocol
-  (including pty framing) without serial hardware. Tab5 HIL verification
-  provisioned Wi-Fi/relay/cert into NVS and replayed Bad Apple without
-  rebuilding the firmware.
+- `moqumoqu-provision` has 7 host tests for validation, hex/DER checks,
+  boundary/overlong inputs, command/state flow and `decode_stored_config`
+  handling of missing `ready`, partial fields, corrupt markers/UTF-8/control
+  characters; `tools/test_provision.py` covers env parsing, command building,
+  pty framing and error/timeout capture. `tools/provision_hil_check.py` runs
+  malformed-input HIL tests (unknown/bad/control/overlong lines, invalid
+  UTF-8, rejected partial commits, serial close/reopen while staged, split
+  writes, no password echo, final commit). Tab5 HIL verified fresh and
+  `--reset` provisioning, partial/no-ready and invalid-ready NVS images
+  entering provisioning, Bad Apple playback from NVS config, and that no
+  credentials or derivative bytes are compiled into firmware. These checks
+  found a 4 KiB USB-Serial-JTAG RX overflow on very long lines; provisioning
+  console buffers are now 16 KiB.
 - The Basic and Tab5 firmware use the shared client and crypto crates; the
   Tab5 board path is documented in the separate `moqumoqu-demos` demo
   repository (`bad-apple/README.md`).
@@ -196,9 +207,13 @@ Known gaps / next hardening work:
 - Extend tests with coverage-guided fuzzing and device-side serial negative /
   rate-limit checks (relay endpoint close-code and request-error coverage is
   now automated).
-- Firmware configuration lives in unencrypted NVS: enable NVS encryption
-  (requires `nvs_keys` partition/partition-table and flash workflow updates)
-  before treating physical flash extraction as in scope.
+- Firmware configuration lives in unencrypted NVS by default. Tab5 has an
+  opt-in HMAC-eFuse NVS encryption configuration (commented in
+  `firmware-tab5/sdkconfig.defaults`; compile-verified) that is left disabled
+  on borrowed hardware because first boot irreversibly burns an eFuse HMAC key
+  (the Flash Encryption/nvs_keys path is also irreversible). Enable only on
+  owned devices, then HIL-verify encrypted save/load; Basic/public Basic still
+  need partition-table/flash workflow updates before encryption can be enabled.
 - Non-secret compile-time demo options (`QUIC_DELIVERY_MODE`,
   `QUIC_VIDEO_FILTER`, etc.) are still build-time flags; move to runtime
   config if needed.
