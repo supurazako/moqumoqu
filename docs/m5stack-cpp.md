@@ -107,8 +107,31 @@ probe). This was a single run with logging and network variation.
 Minimum remaining main task stack was 15,080 bytes. The handle was closed
 after the test. A physical Button A press was also verified: the serial log
 reported `PROBE publish status=0 text=button A from Basic`, and a PC
-subscriber on `demo/button` received `button A from Basic`. Reconnect and
-repeated publish/teardown remain pending.
+subscriber on `demo/button` received `button A from Basic`. Repeated
+publish/teardown and long-run memory checks remain pending.
+
+## C++ reconnect and clean shutdown on Basic (2026-12-21)
+
+`moq_reconnect` drops the old session and recreates the saved subscription
+and publisher targets on the same `Device`/runtime. The handle stores the
+session as an `Option` so the old QUIC endpoint and buffers are released
+before connecting again; keeping both sessions alive briefly exhausted the
+Basic heap (`memory allocation of 12112 bytes failed`).
+
+The C++ probe detects `MOQ_ERROR` from `moq_poll`, prints
+`PROBE disconnected`, calls `moq_reconnect` in a retry loop, re-subscribes,
+re-creates the publisher and publishes `reconnected from Basic`. Sending
+`shutdown` on `demo/message` exits the loop, calls `moq_close` and prints
+`PROBE closed`.
+
+On Basic with the relay stopped with SIGINT and restarted on the same port,
+the probe printed `PROBE disconnected: -1`, then `PROBE reconnected`; a PC
+subscriber received `reconnected from Basic`, and a PC message
+`Hello after reconnect` arrived after recovery. `shutdown` produced
+`PROBE shutdown requested` and `PROBE closed` with 192,160 bytes free.
+During the reconnect run the application image was 2,621,824 bytes, minimum
+free internal heap was 31,640 bytes (at the reconnect transition), and
+minimum remaining main stack was 14,836 bytes.
 
 ## Two separate milestones
 

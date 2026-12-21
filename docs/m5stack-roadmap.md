@@ -5,7 +5,7 @@
 - [x] Send Blockly commands to Tab5 through a PC bridge.
 - [x] Subscribe from a C++ app on Basic using a Rust static library.
 - [x] Publish from a C++ app on Basic and receive it on a PC.
-- [ ] Add reconnection to the C++ client.
+- [x] Reconnect the C++ client and close it cleanly on Basic.
 - [ ] Package an Arduino library that works without a Rust toolchain.
 - [ ] Extend visual programming support to Basic.
 
