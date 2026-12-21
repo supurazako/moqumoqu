@@ -133,6 +133,39 @@ During the reconnect run the application image was 2,621,824 bytes, minimum
 free internal heap was 31,640 bytes (at the reconnect transition), and
 minimum remaining main stack was 14,836 bytes.
 
+## Continuous Tokio runtime and bounded queue on Basic (2026-12-22)
+
+Running Tokio on a separate pthread did not fit Basic. A 16 KB or 24 KB
+worker stack overflowed during the rustls/QUIC handshake and corrupted the
+TLSF heap; a 48 KB stack left too little heap for connect (a 2,600-byte
+allocation failed). The working layout keeps the Rust runtime on the main
+task, which already has a 55,296-byte stack, and moves the small M5Unified
+loop to a 12 KB pthread. The C++ `app_main` starts that thread, calls
+`moq_open` on the main task, then calls `moq_run` to drive Tokio
+continuously. The UI thread sends commands (`subscribe`, `publish_track`,
+`publish`, `reconnect`) and drains a bounded receive queue with a
+non-blocking `moq_poll`. Display and button callbacks stay on the UI thread.
+
+The queue holds four objects. If the UI thread falls behind, new objects are
+dropped and `moq_poll` returns `MOQ_OVERFLOW` (-3) once so the application
+can report it. `moq_stop` asks `moq_run` to return; `moq_close` runs on the
+main task after the UI thread joins.
+
+On Basic, the probe verified:
+
+- boot publish and incoming `Hello Basic!` delivery;
+- relay stop (`PROBE disconnected: -1`), reconnect, `reconnected from Basic`
+  received on PC, and a post-reconnect message received on Basic;
+- a 40-line burst produced `PROBE queue overflow` reports;
+- `shutdown` stopped the runtime cleanly (`PROBE closed`).
+
+The application image was 2,650,304 bytes. Free internal heap was 188,656
+bytes after `M5.begin`, 38,808 after opening, 32,352 after tracks were
+ready, and 32,288 after publishing. Minimum free heap was 24,756 bytes
+during the reconnect/burst run. The 12 KB UI thread had 8,564 bytes of
+stack left during the loop; after close, free heap was 190,372 bytes and
+the main task stack high-water was 9,512 bytes free.
+
 ## Two separate milestones
 
 1. **C++ application on ESP-IDF.** Use one ESP-IDF 5.5.3 CMake project,
@@ -175,11 +208,13 @@ currently takes the default event loop and NVS and initializes Wi-Fi.
 Keep the existing certificate pin and optional managed token. Never pass
 secrets through the message callback.
 
-Run the Rust Tokio runtime continuously on one worker with eventfd mounted
-once. Session spawns background tasks even when the application is idle.
-Use a small bounded queue and let C++ poll it from the foreground. Do not
-call display code on the Rust worker. Start with a single subscription,
-one namespace component and the current 2 KiB object limit.
+Run the Rust Tokio runtime continuously with eventfd mounted once. Session
+spawns background tasks even when the application is idle. On Basic, keep
+the runtime on the main task and run the small M5 loop in a pthread; a
+separate Tokio pthread did not fit the available heap and stack. Use a small
+bounded queue and let C++ poll it from the foreground. Do not call display
+code on the runtime task. Start with a single subscription, one namespace
+component and the current 2 KiB object limit.
 
 The C ABI should copy input strings, use explicit byte lengths and return
 status codes. Copy received bytes into caller-owned storage. Specify empty,
