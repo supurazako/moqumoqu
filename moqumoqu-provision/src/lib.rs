@@ -1291,6 +1291,66 @@ mod tests {
     }
 
     #[test]
+    fn provisioner_state_sequence_preserves_valid_values_and_clears_token() {
+        let mut provisioner = Provisioner::new();
+        provisioner.handle_line("set ssid home").unwrap();
+        provisioner.handle_line("set auth_token token-one").unwrap();
+        let status = match provisioner.handle_line("status").unwrap().unwrap() {
+            ProvisionEvent::Reply(status) => status,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(status.contains("ssid=set"));
+        assert!(status.contains("auth_token=set"));
+        assert!(!status.contains("token-one"));
+
+        assert_eq!(
+            provisioner.handle_line("set ssid"),
+            Err(ProvisionError::EmptySsid)
+        );
+        assert_eq!(
+            provisioner.handle_line("set auth_token bad token"),
+            Err(ProvisionError::InvalidAuthToken)
+        );
+        assert_eq!(
+            provisioner.handle_line("set auth_token"),
+            Ok(Some(ProvisionEvent::Reply(
+                "auth_token set (0 bytes)".into()
+            )))
+        );
+        let status = match provisioner.handle_line("status").unwrap().unwrap() {
+            ProvisionEvent::Reply(status) => status,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(status.contains("ssid=set"));
+        assert!(status.contains("auth_token=unset"));
+        assert!(!status.contains("token-one"));
+
+        assert_eq!(
+            provisioner.handle_line("clear").unwrap(),
+            Some(ProvisionEvent::Reply("cleared".into()))
+        );
+        assert_eq!(
+            provisioner.handle_line("commit"),
+            Err(ProvisionError::MissingField("ssid"))
+        );
+
+        for line in [
+            "set ssid home",
+            "set password",
+            "set relay 192.0.2.1:14434",
+            "set cert 3000",
+        ] {
+            assert!(provisioner.handle_line(line).is_ok(), "line {line}");
+        }
+        let config = match provisioner.handle_line("commit").unwrap().unwrap() {
+            ProvisionEvent::Committed(config) => config,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(config.options, RuntimeOptions::default());
+        assert_eq!(config.auth_token, "");
+    }
+
+    #[test]
     fn video_filter_parse_describe_and_validate_all_forms() {
         let cases = [
             ("next", vec![], VideoFilter::NextObject),

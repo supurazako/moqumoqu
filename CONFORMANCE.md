@@ -225,6 +225,14 @@ runner's TAP cases:
 - `moqumoqu/tests/parser_robustness.rs`: deterministic seeded mutations, all
   prefixes of valid encodings and pseudo-random buffers against every parser,
   checking that calls never panic or report over-consumption.
+- `fuzz/` (`cargo-fuzz`/libFuzzer, nightly-only, outside the workspace):
+  `moqt_parse` exercises every protocol parser plus RangeFilter round trips;
+  `policy_parse` exercises relay auth policy parsing/authorization and rule
+  comparison; `provision_commands` exercises provisioning state-machine
+  command sequences and commit/re-encode invariants; `provision_decode`
+  exercises length-prefixed NVS blob decoding and schema v3 re-encoding.
+  Local 20-second runs each passed without crashes (~97k, ~886k, ~347k and
+  ~2.0M executions respectively). See [`fuzz/README.md`](fuzz/README.md).
 - `relay/tests/endpoint_security.rs`: starts the real relay binary with a
   test-only certificate and drives malformed traffic over QUIC; verifies
   INVALID_REQUEST_ID (4) for odd/duplicate IDs, DUPLICATE_TRACK_ALIAS (5),
@@ -235,15 +243,18 @@ runner's TAP cases:
   With `--auth-file` it also verifies default-deny, unknown/malformed token
   handling, scoped operation/namespace/track ACLs, namespace-wide request
   denial for track-scoped tokens, overlapping rotation tokens and the
-  session token-alias cache. Relay unit tests cover policy parsing, matching,
-  constant-time token comparison and rotation overlap.
+  session token-alias cache, plus SIGHUP reload (excluding `#[cfg(unix)]`):
+  atomic swap, selective session close on removed/changed token rules and
+  retention of the previous policy on malformed reloads. Relay unit tests
+  cover policy parsing, matching, constant-time token comparison, rotation
+  overlap, limits, token-rule comparison and auth-failure log suppression.
 - `moqumoqu-provision` and `moqumoqu-esp/src/provisioning.rs`: host tests for
   provisioning value validation (SSID/password limits, control characters,
   socket addresses, bounded hex/outer DER certificate check), auth-token
-  validation, boundary/max sizes, line protocol state machine, runtime option
-  commands/validation, schema v3 encode/decode, NVS key length limits,
-  v1/v2-to-v3 default migration, and corrupt/missing option or token
-  rejection. NVS blob storage writes schema v3 fields with a final `ready`
+  validation, boundary/max sizes, line protocol state machine (including
+  clear/retry and token clear sequences), runtime option commands/validation,
+  schema v3 encode/decode, NVS key length limits, v1/v2-to-v3 default
+  migration, and corrupt/missing option or token rejection. NVS blob storage writes schema v3 fields with a final `ready`
   marker and uses bounded reads; the console line reader bounds line length
   and handles invalid UTF-8/control input. `tools/provision.py` +
   `tools/test_provision.py` cover env/CLI runtime options and auth token,
@@ -280,8 +291,11 @@ After the fixes:
 
 - `cargo test -p moqumoqu`: 95 unit tests plus the separate draft-22
   conformance, protocol-security and deterministic parser-robustness suites;
-- `cargo test -p relay`: 29 unit tests plus 8 real-QUIC endpoint negative
-  tests (including managed `--auth-file` default-deny/ACL/alias coverage);
+- `cargo test -p relay`: 32 unit tests plus 9 real-QUIC endpoint negative
+  tests (including managed `--auth-file` default-deny/ACL/alias/SIGHUP reload
+  coverage);
+- `cargo test -p moqumoqu-provision`: 14 unit tests;
+- `cargo +nightly fuzz run` local runs: no crashes in target smoke runs;
 - managed-token demo: a relay with `--auth-file` rejected no-token and
   wrong-token requests, accepted a scoped token through host `video-tool`,
   and the Tab5 firmware provisioned with an NVS schema v3 token connected,

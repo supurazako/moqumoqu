@@ -21,6 +21,8 @@ The detailed requirements and implementation approach are still to be discussed.
 - `quic-probe/`: small QUIC connectivity probe
 - `interop-client/`: TAP test client for the MoQ interop runner, with a local
   relay runner (`run-local.sh`)
+- `fuzz/`: out-of-workspace cargo-fuzz/libFuzzer targets for protocol parsers,
+  relay auth policy and provisioning/NVS decoding
 
 ## Demo
 
@@ -52,12 +54,15 @@ python3 -m unittest discover -s tools -p 'test_*.py'
 # Hardware-in-the-loop provisioning negative tests (erases NVS, reprovisions):
 # python3 tools/provision_hil_check.py --port /dev/ttyACM0 --env-file firmware/.env
 ./interop-client/run-local.sh          # 9 TAP interop cases against the local relay
+# Optional coverage-guided fuzzing (nightly + cargo-fuzz; see fuzz/README.md):
+# cargo +nightly fuzz run moqt_parse -- -max_total_time=30
 ```
 
 The draft-22 conformance, negative/security and deterministic parser tests are
 separate from the interop TAP cases; see [CONFORMANCE.md](CONFORMANCE.md) and
-`moqumoqu/tests/`. Device/media performance tests live in the demo repository
-and are separate from Bad Apple playback tests.
+`moqumoqu/tests/`. Fuzz targets live in [`fuzz/`](fuzz/README.md) outside the
+workspace so stable tests stay lightweight. Device/media performance tests
+live in the demo repository and are separate from Bad Apple playback tests.
 
 ## Relay
 

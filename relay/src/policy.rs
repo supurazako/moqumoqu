@@ -17,7 +17,10 @@
 //! Multiple rules are allowed, so two tokens with the same scope can overlap
 //! during rotation. An empty file is valid and denies every request.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 const MAX_POLICY_BYTES: u64 = 64 * 1024;
 const MAX_RULES: usize = 128;
@@ -25,6 +28,33 @@ const MAX_LABEL_BYTES: usize = 64;
 const MAX_TOKEN_BYTES: usize = 256;
 const MAX_TRACK_PREFIX_BYTES: usize = 128;
 const MAX_NAMESPACE_FIELD_BYTES: usize = 128;
+const AUTH_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Limits authorization-failure warnings to one per interval while counting
+/// suppressed failures for the next emitted warning.
+#[derive(Debug, Default)]
+pub struct AuthFailureLog {
+    last: Option<Instant>,
+    suppressed: u64,
+}
+
+impl AuthFailureLog {
+    pub fn record(&mut self) -> Option<u64> {
+        self.record_at(Instant::now())
+    }
+
+    pub fn record_at(&mut self, now: Instant) -> Option<u64> {
+        if self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < AUTH_FAILURE_LOG_INTERVAL)
+        {
+            self.suppressed = self.suppressed.saturating_add(1);
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.suppressed))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -47,7 +77,7 @@ impl Permissions {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Rule {
     label: String,
     token: Vec<u8>,
@@ -175,6 +205,19 @@ impl AuthPolicy {
 
     pub fn rule_count(&self) -> usize {
         self.rules.len()
+    }
+
+    fn rule_for_token(&self, token: &[u8]) -> Option<&Rule> {
+        self.rules
+            .iter()
+            .find(|rule| constant_time_eq(token, &rule.token))
+    }
+
+    /// True when `token` has the same rule (or is absent from both policies).
+    /// Used on SIGHUP reload to close sessions whose token was removed or
+    /// whose ACL changed, while leaving unaffected sessions connected.
+    pub fn same_token_rule(&self, other: &Self, token: &[u8]) -> bool {
+        self.rule_for_token(token) == other.rule_for_token(token)
     }
 }
 
@@ -405,5 +448,72 @@ mod tests {
         assert!(!constant_time_eq(b"secret", b"secret!"));
         assert!(!constant_time_eq(b"", b"x"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn token_rule_comparison_detects_removal_and_acl_changes() {
+        let original =
+            AuthPolicy::parse("old old-token publish,subscribe moqumoqu *\n").unwrap();
+        let identical =
+            AuthPolicy::parse("old old-token publish,subscribe moqumoqu *\n").unwrap();
+        let extended = AuthPolicy::parse(
+            "old old-token publish,subscribe moqumoqu *\nnew new-token publish * *\n",
+        )
+        .unwrap();
+        let narrowed =
+            AuthPolicy::parse("old old-token publish moqumoqu video\n").unwrap();
+        let removed = AuthPolicy::parse("new new-token publish * *\n").unwrap();
+        assert!(original.same_token_rule(&identical, b"old-token"));
+        assert!(original.same_token_rule(&extended, b"old-token"));
+        assert!(!original.same_token_rule(&narrowed, b"old-token"));
+        assert!(!original.same_token_rule(&removed, b"old-token"));
+        assert!(original.same_token_rule(&removed, b"unknown-token"));
+    }
+
+    #[test]
+    fn policy_limits_rule_count_and_size() {
+        let valid: Vec<String> = (0..MAX_RULES)
+            .map(|index| format!("rule{index} token{index} subscribe * *"))
+            .collect();
+        assert!(AuthPolicy::parse(&valid.join("\n")).is_ok());
+
+        let too_many: Vec<String> = (0..=MAX_RULES)
+            .map(|index| format!("rule{index} token{index} subscribe * *"))
+            .collect();
+        assert!(
+            AuthPolicy::parse(&too_many.join("\n"))
+                .err()
+                .unwrap()
+                .contains("exceeds")
+        );
+        let oversized = " ".repeat(MAX_POLICY_BYTES as usize + 1);
+        assert!(
+            AuthPolicy::parse(&oversized)
+                .err()
+                .unwrap()
+                .contains("exceeds")
+        );
+    }
+
+    #[test]
+    fn authorization_failure_log_suppresses_within_interval() {
+        let start = Instant::now();
+        let mut log = AuthFailureLog::default();
+        assert_eq!(log.record_at(start), Some(0));
+        assert_eq!(log.record_at(start + Duration::from_millis(100)), None);
+        assert_eq!(log.record_at(start + Duration::from_millis(200)), None);
+        assert_eq!(log.record_at(start + Duration::from_millis(300)), None);
+        assert_eq!(
+            log.record_at(start + AUTH_FAILURE_LOG_INTERVAL),
+            Some(3)
+        );
+        assert_eq!(
+            log.record_at(start + AUTH_FAILURE_LOG_INTERVAL + Duration::from_millis(1)),
+            None
+        );
+        assert_eq!(
+            log.record_at(start + AUTH_FAILURE_LOG_INTERVAL * 2),
+            Some(1)
+        );
     }
 }

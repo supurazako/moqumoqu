@@ -415,6 +415,7 @@ async fn ensure_track_on(
                 next_request: Arc::new(AtomicU64::new(1)),
                 token_cache: Arc::new(Mutex::new(moqumoqu::auth::TokenCache::new(0))),
                 seen_requests: Arc::new(Mutex::new(HashSet::new())),
+                authorized_tokens: Arc::new(Mutex::new(HashSet::new())),
             },
         );
         state.set_track_properties(&track, ok.properties.clone());
@@ -900,6 +901,7 @@ pub fn forward_subscribe_tracks(
                 next_request: Arc::new(AtomicU64::new(1)),
                 token_cache: Arc::new(Mutex::new(moqumoqu::auth::TokenCache::new(0))),
                 seen_requests: Arc::new(Mutex::new(HashSet::new())),
+                authorized_tokens: Arc::new(Mutex::new(HashSet::new())),
             },
         );
 

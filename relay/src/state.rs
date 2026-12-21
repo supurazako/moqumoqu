@@ -11,7 +11,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::cache::{CachedObject, ObjectCache};
 use crate::config::{CacheConfig, UpstreamConfig};
 use crate::filters::FilterSet;
-use crate::policy::AuthPolicy;
+use crate::policy::{AuthFailureLog, AuthPolicy};
 
 pub type SessionId = u64;
 pub type Shared = Arc<RwLock<RelayState>>;
@@ -117,6 +117,8 @@ pub struct SessionHandle {
     pub next_request: Arc<AtomicU64>,
     pub token_cache: Arc<Mutex<moqumoqu::auth::TokenCache>>,
     pub seen_requests: Arc<Mutex<HashSet<u64>>>,
+    /// Token values used by authorized requests in this managed session.
+    pub authorized_tokens: Arc<Mutex<HashSet<Vec<u8>>>>,
 }
 
 impl SessionHandle {
@@ -199,6 +201,7 @@ pub struct RelayState {
     pub upstream_publishes: HashMap<(SessionId, u64), UpstreamPublish>,
     cache_config: CacheConfig,
     auth_policy: Option<Arc<AuthPolicy>>,
+    auth_failure_log: Arc<Mutex<AuthFailureLog>>,
 }
 
 impl RelayState {
@@ -220,6 +223,7 @@ impl RelayState {
             upstream_publishes: HashMap::new(),
             cache_config: CacheConfig::default(),
             auth_policy: None,
+            auth_failure_log: Arc::new(Mutex::new(AuthFailureLog::default())),
         }
     }
 
@@ -241,6 +245,25 @@ impl RelayState {
 
     pub fn auth_policy(&self) -> Option<Arc<AuthPolicy>> {
         self.auth_policy.clone()
+    }
+
+    pub fn auth_failure_log(&self) -> Arc<Mutex<AuthFailureLog>> {
+        self.auth_failure_log.clone()
+    }
+
+    pub fn auth_sessions(
+        &self,
+    ) -> Vec<(SessionId, Connection, Arc<Mutex<HashSet<Vec<u8>>>>)> {
+        self.sessions
+            .iter()
+            .map(|(session_id, handle)| {
+                (
+                    *session_id,
+                    handle.connection.clone(),
+                    handle.authorized_tokens.clone(),
+                )
+            })
+            .collect()
     }
 
     pub fn upstreams(&self) -> Vec<Arc<UpstreamConfig>> {

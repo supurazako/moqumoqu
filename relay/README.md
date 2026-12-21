@@ -45,12 +45,15 @@ demo demo-secret publish,subscribe moqumoqu *
 - Keep the file mode `0600`; the relay logs a warning if other users can read
   it and never logs token values.
 
-Multiple rules/tokens can be active at once. Rotate by adding a new token
-line, restarting the relay, reprovisioning devices with the new token, then
-removing the old line and restarting again. The file is read at startup only
-(SIGHUP reload is not implemented yet). Tokens use MOQT token type 0 and
-`USE_VALUE`; the per-session alias cache (`REGISTER` / `USE_ALIAS`) is also
-resolved through the same policy.
+Multiple rules/tokens can be active at once. Rotate without restarting the
+relay: add a new token line, send `SIGHUP` to reload the policy, reprovision
+devices with the new token, remove the old line, then send `SIGHUP` again.
+Reload is atomic; a malformed file logs an error and keeps the previous
+policy. Sessions whose token rule was removed or changed are closed with code
+0 / `AUTHORIZATION_RELOAD`; unaffected sessions stay connected. Authorization
+failure warnings are rate-limited to one per second (with suppressed counts).
+Tokens use MOQT token type 0 and `USE_VALUE`; the per-session alias cache
+(`REGISTER` / `USE_ALIAS`) is also resolved through the same policy.
 
 Federation is optional. Start a downstream relay with an upstream address and
 the upstream certificate in DER form:

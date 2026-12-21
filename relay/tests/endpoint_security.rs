@@ -12,11 +12,11 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use moqumoqu::{
@@ -57,6 +57,7 @@ struct TestRelay {
     addr: SocketAddr,
     cert_der: Vec<u8>,
     auth_file: Option<PathBuf>,
+    log_lines: Arc<Mutex<Vec<String>>>,
 }
 
 static NEXT_AUTH_FILE: AtomicU64 = AtomicU64::new(0);
@@ -106,10 +107,13 @@ impl TestRelay {
             .spawn()
             .expect("spawn relay binary");
         let stderr = child.stderr.take().expect("relay stderr");
+        let log_lines = Arc::new(Mutex::new(Vec::new()));
+        let captured_logs = log_lines.clone();
         let (ready_tx, ready_rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut ready = Some(ready_tx);
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                captured_logs.lock().unwrap().push(line.clone());
                 if line.contains("relay listening") {
                     if let Some(tx) = ready.take() {
                         let _ = tx.send(());
@@ -127,6 +131,7 @@ impl TestRelay {
             addr,
             cert_der: fixture.cert_der,
             auth_file,
+            log_lines,
         }
     }
 
@@ -136,6 +141,50 @@ impl TestRelay {
 
     fn cert_der(&self) -> &[u8] {
         &self.cert_der
+    }
+
+    fn rewrite_auth_file(&self, policy: &str) {
+        let path = self.auth_file.as_ref().expect("relay started without auth");
+        fs::write(path, policy).expect("rewrite auth policy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .expect("set auth policy permissions");
+        }
+    }
+
+    #[cfg(unix)]
+    fn send_sighup(&self) {
+        let status = Command::new("kill")
+            .arg("-HUP")
+            .arg(self.child.id().to_string())
+            .status()
+            .expect("send SIGHUP to relay");
+        assert!(status.success(), "kill -HUP failed");
+    }
+
+    fn log_count(&self, needle: &str) -> usize {
+        self.log_lines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains(needle))
+            .count()
+    }
+
+    fn wait_for_log_count(&self, needle: &str, expected: usize, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.log_count(needle) >= expected {
+                return;
+            }
+            if Instant::now() >= deadline {
+                let logs = self.log_lines.lock().unwrap().clone();
+                panic!("timed out waiting for {expected} log lines containing {needle:?}: {logs:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -818,4 +867,85 @@ async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
     );
     alias_client.close().await;
     publisher.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sighup_reloads_policy_and_closes_only_changed_token_sessions() {
+    let relay =
+        TestRelay::start_with_auth("old old-token publish,subscribe moqumoqu *\n");
+    let old_client = TestClient::connect(&relay).await;
+    let response = request_response(
+        &old_client,
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"old-token")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+
+    // Adding an independent rotation token leaves the existing session alone.
+    relay.rewrite_auth_file(
+        "old old-token publish,subscribe moqumoqu *\n\
+         new new-token publish,subscribe moqumoqu *\n",
+    );
+    relay.send_sighup();
+    relay.wait_for_log_count("reloaded auth policy", 1, Duration::from_secs(2));
+    let response = request_response(
+        &old_client,
+        &track_status_request(2, &[b"moqumoqu"], b"video", Some(b"old-token")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+
+    let new_client = TestClient::connect(&relay).await;
+    let response = request_response(
+        &new_client,
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"new-token")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+
+    // Removing the old rule closes its existing session but keeps the new one.
+    relay.rewrite_auth_file("new new-token publish,subscribe moqumoqu *\n");
+    relay.send_sighup();
+    relay.wait_for_log_count("reloaded auth policy", 2, Duration::from_secs(2));
+    assert_closed(&old_client.connection, 0, b"AUTHORIZATION_RELOAD").await;
+    let response = request_response(
+        &new_client,
+        &track_status_request(2, &[b"moqumoqu"], b"video", Some(b"new-token")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+
+    let stale_client = TestClient::connect(&relay).await;
+    let response = request_response(
+        &stale_client,
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"old-token")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    stale_client.close().await;
+
+    // A malformed reload keeps the previous policy active.
+    relay.rewrite_auth_file("this is not a valid policy line\n");
+    relay.send_sighup();
+    relay.wait_for_log_count("auth policy reload failed", 1, Duration::from_secs(2));
+
+    let fresh_client = TestClient::connect(&relay).await;
+    let response = request_response(
+        &fresh_client,
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"new-token")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+    let stale_after_failure = TestClient::connect(&relay).await;
+    let response = request_response(
+        &stale_after_failure,
+        &track_status_request(0, &[b"moqumoqu"], b"video", Some(b"old-token")),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+
+    fresh_client.close().await;
+    stale_after_failure.close().await;
+    new_client.close().await;
 }

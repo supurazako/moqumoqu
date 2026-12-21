@@ -12,6 +12,7 @@ mod upstream;
 
 use std::error::Error;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rustls::pki_types::pem::PemObject;
@@ -100,9 +101,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     let cert_file = cert_file.ok_or("--cert-file is required")?;
     let key_file = key_file.ok_or("--key-file is required")?;
-    let auth_policy = match auth_file {
+    let auth_policy = match auth_file.as_deref() {
         Some(path) => Some(Arc::new(
-            policy::AuthPolicy::load(std::path::Path::new(&path))
+            policy::AuthPolicy::load(std::path::Path::new(path))
                 .map_err(|error| format!("invalid --auth-file: {error}"))?,
         )),
         None => None,
@@ -173,6 +174,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         } else {
             log::info!("no --auth-file: anonymous local demo mode");
         }
+    }
+    if let Some(path) = auth_file.as_ref() {
+        spawn_auth_reload(PathBuf::from(path), state.clone());
     }
     let (reconnect_tx, mut reconnect_rx) = tokio::sync::mpsc::unbounded_channel();
     state.write().await.set_reconnect_sender(reconnect_tx);
@@ -250,6 +254,63 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
 
     Ok(())
+}
+
+#[cfg(unix)]
+fn spawn_auth_reload(path: PathBuf, state: state::Shared) {
+    tokio::spawn(async move {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut hangup = match signal(SignalKind::hangup()) {
+            Ok(signal) => signal,
+            Err(error) => {
+                log::warn!("cannot listen for SIGHUP auth policy reload: {error}");
+                return;
+            }
+        };
+        while hangup.recv().await.is_some() {
+            let new_policy = match policy::AuthPolicy::load(&path) {
+                Ok(policy) => Arc::new(policy),
+                Err(error) => {
+                    log::warn!(
+                        "auth policy reload failed: {error}; keeping existing policy"
+                    );
+                    continue;
+                }
+            };
+            let old_policy = state.read().await.auth_policy();
+            {
+                let mut guard = state.write().await;
+                guard.set_auth_policy(Some(new_policy.clone()));
+            }
+            if let Some(old_policy) = old_policy {
+                let sessions = state.read().await.auth_sessions();
+                for (session_id, connection, tokens) in sessions {
+                    let tokens = tokens.lock().await.clone();
+                    let still_allowed = tokens
+                        .iter()
+                        .all(|token| old_policy.same_token_rule(&new_policy, token));
+                    if !still_allowed {
+                        log::info!(
+                            "session {session_id}: closing because its auth token rule changed or was removed"
+                        );
+                        connection.close(0u32.into(), b"AUTHORIZATION_RELOAD");
+                    }
+                }
+            }
+            log::info!(
+                "reloaded auth policy from {}: {} rules",
+                path.display(),
+                new_policy.rule_count()
+            );
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn spawn_auth_reload(path: PathBuf, state: state::Shared) {
+    let _ = (path, state);
+    log::warn!("SIGHUP auth policy reload is only supported on Unix");
 }
 
 async fn shutdown_signal() {

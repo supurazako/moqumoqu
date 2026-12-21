@@ -106,8 +106,15 @@ its provisioning and hardware protections explicitly.
   prefix. Track-scoped tokens cannot make namespace-wide requests
   (`PUBLISH_NAMESPACE`, `SUBSCRIBE_NAMESPACE`, `SUBSCRIBE_TRACKS`).
 - Multiple rules allow overlapping tokens during rotation: add the new
-  token, restart the relay, reprovision devices, then remove the old line.
-  The file is loaded at startup; SIGHUP hot reload is not implemented yet.
+  token, send `SIGHUP` to reload the policy, reprovision devices, remove the
+  old line, then `SIGHUP` again. Reload swaps the policy atomically; a
+  malformed file logs an error and keeps the previous policy.
+- Sessions that authenticated with a token whose rule was removed or changed
+  are closed with application code 0 / `AUTHORIZATION_RELOAD` so revoked
+  tokens cannot keep existing subscriptions alive. Sessions using unchanged
+  rules stay connected.
+- Authorization failure warnings are rate-limited (one per second, with a
+  suppressed-count summary) to avoid log flooding from bad requests.
 - Tokens are provisioned into NVS schema v3 through `QUIC_AUTH_TOKEN` /
   `set auth_token`; status, logs and serial transcripts mask the value.
   Tokens are visible non-whitespace ASCII up to 256 bytes and are stored in
@@ -116,9 +123,10 @@ its provisioning and hardware protections explicitly.
   is used.
 - Still future for a full managed deployment: CA trust anchors and
   certificate rotation/revocation instead of a single embedded leaf,
-  mutual TLS, SIGHUP reload, E2EE for payload confidentiality against an
-  untrusted relay, and signed OTA / Secure Boot v2 / Flash Encryption / NVS
-  Encryption / debug-port lockdown as documented deployment steps.
+  mutual TLS, token expiry/rate-limit policy, E2EE for payload
+  confidentiality against an untrusted relay, and signed OTA / Secure Boot
+  v2 / Flash Encryption / NVS Encryption / debug-port lockdown as documented
+  deployment steps.
 
 ## Library guarantees and boundaries
 
@@ -196,15 +204,22 @@ Implemented or partially implemented:
   client has pinning, LocalPinned/Managed/InsecureDev profile, ALPN/provider
   and reset-key authentication tests (run the feature-gated test with
   `cargo test -p moqumoqu-client --features insecure-dev`).
+- `fuzz/` contains cargo-fuzz/libFuzzer targets (`moqt_parse`,
+  `policy_parse`, `provision_commands`, `provision_decode`) outside the
+  workspace; local runs completed without crashes (see
+  [`fuzz/README.md`](fuzz/README.md) for commands and targets).
 - `relay/tests/endpoint_security.rs` starts the real relay binary and checks
   end-to-end QUIC close codes and `REQUEST_ERROR` responses for bad request
   IDs, duplicate track aliases, malformed/out-of-order SETUP and control
   frames, malformed request frames, invalid filters and auth-token errors.
   With `--auth-file` it also checks default-deny, malformed/unknown tokens,
   operation/namespace/track ACLs, overlapping rotation tokens and token-alias
-  cache resolution while a session stays usable. Relay unit tests cover
-  policy parsing, scope matching, constant-time comparison and rotation
-  overlap.
+  cache resolution while a session stays usable. SIGHUP reload tests verify
+  atomic policy swap, closing only sessions whose token rule changed/removed,
+  unchanged sessions remaining connected and malformed reloads keeping the
+  previous policy. Relay unit tests cover policy parsing, scope matching,
+  constant-time comparison, rotation overlap, rule-count/size limits,
+  token-rule change comparison and failure-log suppression.
 - `moqumoqu-esp` provides the ESP32 hardware-AES QUIC crypto provider plus
   NVS-backed device configuration and serial provisioning (via
   `moqumoqu-provision` and `tools/provision.py`). Firmware no longer embeds
@@ -216,10 +231,11 @@ Implemented or partially implemented:
   rejects control characters, oversized lines/certificates, invalid hex/DER/
   addresses, bad runtime options/ranges and malformed tokens, and requires
   all required fields.
-- `moqumoqu-provision` has 13 host tests for validation, hex/DER checks,
-  boundary/overlong inputs, command/state flow, runtime option parsing,
-  schema v3 encode/decode, NVS key-length limits, v1/v2-to-v3 migration
-  defaults and corrupt/missing options or tokens. `tools/test_provision.py`
+- `moqumoqu-provision` has 14 host tests for validation, hex/DER checks,
+  boundary/overlong inputs, command/state flow including clear/retry state
+  sequences, runtime option parsing, schema v3 encode/decode, NVS key-length
+  limits, v1/v2-to-v3 migration defaults and corrupt/missing options or
+  tokens. `tools/test_provision.py`
   covers env parsing, runtime option/auth-token commands and validation,
   command building, pty framing and error/timeout capture.
   `tools/provision_hil_check.py` runs malformed-input HIL tests
@@ -246,9 +262,8 @@ Known gaps / next hardening work:
 - `Managed` is a first slice (pinned TLS + scoped bearer tokens). Trust
   anchors/CA rotation, mutual TLS, SIGHUP policy reload and E2EE remain future
   work.
-- Extend tests with coverage-guided fuzzing and device-side serial negative /
-  rate-limit checks (relay endpoint close-code, token ACL and request-error
-  coverage is now automated).
+- Extend fuzz coverage to longer CI runs and additional stateful relay/session
+  sequences; device-side serial rate-limit checks are still manual HIL.
 - Firmware configuration lives in unencrypted NVS by default. Tab5 has an
   opt-in HMAC-eFuse NVS encryption configuration (commented in
   `firmware-tab5/sdkconfig.defaults`; compile-verified) that is left disabled
@@ -258,9 +273,9 @@ Known gaps / next hardening work:
   need partition-table/flash workflow updates before encryption can be enabled.
 - Without `--auth-file` the demo relay still accepts anonymous clients for
   local demos. Managed relays use default-deny token ACLs, but tokens are
-  static, reload on restart only, and are stored in unencrypted NVS on devices
-  without NVS encryption; use a VPN rather than exposing the relay directly to
-  the internet.
+  static (no expiry), SIGHUP reload is Unix-only, and tokens are stored in
+  unencrypted NVS on devices without NVS encryption; use a VPN rather than
+  exposing the relay directly to the internet.
 - No E2EE, signed OTA, Secure Boot or Flash Encryption is enabled in the
   development builds. Production hardening steps must be documented separately.
 - The factory ESP32-C6 firmware may be older than the host ESP-Hosted

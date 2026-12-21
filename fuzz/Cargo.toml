@@ -1,0 +1,48 @@
+[package]
+name = "moqumoqu-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+log = "0.4"
+
+[dependencies.moqumoqu]
+path = "../moqumoqu"
+
+[dependencies.moqumoqu-provision]
+path = "../moqumoqu-provision"
+
+[[bin]]
+name = "moqt_parse"
+path = "fuzz_targets/moqt_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy_parse"
+path = "fuzz_targets/policy_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provision_commands"
+path = "fuzz_targets/provision_commands.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provision_decode"
+path = "fuzz_targets/provision_decode.rs"
+test = false
+doc = false
+bench = false

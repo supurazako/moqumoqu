@@ -1,6 +1,6 @@
 //! Per-connection MOQT session handling and object forwarding.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -114,6 +114,7 @@ pub async fn handle_connection(
             next_request: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             token_cache: Arc::new(Mutex::new(moqumoqu::auth::TokenCache::new(4096))),
             seen_requests: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            authorized_tokens: Arc::new(Mutex::new(HashSet::new())),
         },
     );
 
@@ -280,13 +281,24 @@ async fn resolve_authorization_token(
     state: &Shared,
     session_id: SessionId,
     parameters: &[params::Entry],
-) -> Result<(Option<(u64, Vec<u8>)>, Option<Arc<AuthPolicy>>), RequestAuthError> {
-    let (cache, policy) = {
+) -> Result<
+    (
+        Option<(u64, Vec<u8>)>,
+        Option<Arc<AuthPolicy>>,
+        Arc<Mutex<HashSet<Vec<u8>>>>,
+    ),
+    RequestAuthError,
+> {
+    let (cache, policy, authorized_tokens) = {
         let state = state.read().await;
         let Some(handle) = state.sessions.get(&session_id) else {
             return Err(RequestAuthError::Unauthorized);
         };
-        (handle.token_cache.clone(), state.auth_policy())
+        (
+            handle.token_cache.clone(),
+            state.auth_policy(),
+            handle.authorized_tokens.clone(),
+        )
     };
     let mut cache = cache.lock().await;
     let mut resolved = None;
@@ -313,7 +325,7 @@ async fn resolve_authorization_token(
             Err(_) => return Err(RequestAuthError::Unauthorized),
         }
     }
-    Ok((resolved, policy))
+    Ok((resolved, policy, authorized_tokens))
 }
 
 async fn authorize_request(
@@ -324,7 +336,7 @@ async fn authorize_request(
     namespace: &[Vec<u8>],
     track: Option<&[u8]>,
 ) -> Result<Option<String>, RequestAuthError> {
-    let (resolved, policy) =
+    let (resolved, policy, authorized_tokens) =
         resolve_authorization_token(state, session_id, parameters).await?;
     let Some(policy) = policy else {
         return Ok(None);
@@ -332,10 +344,11 @@ async fn authorize_request(
     let Some((_token_type, token_value)) = resolved else {
         return Err(RequestAuthError::Unauthorized);
     };
-    policy
-        .authorize(&token_value, operation, namespace, track)
-        .map(|label| Some(label.to_owned()))
-        .ok_or(RequestAuthError::Unauthorized)
+    let Some(label) = policy.authorize(&token_value, operation, namespace, track) else {
+        return Err(RequestAuthError::Unauthorized);
+    };
+    authorized_tokens.lock().await.insert(token_value);
+    Ok(Some(label.to_owned()))
 }
 
 fn uint8_parameter(parameters: &[params::Entry], kind: u64) -> Option<u8> {
@@ -393,10 +406,18 @@ async fn reject_unauthorized(
             Ok(false)
         }
         Err(error) => {
-            log::warn!(
-                "session {session_id}: authorization failed: {}",
-                error.label()
-            );
+            let failure_log = state.read().await.auth_failure_log();
+            let suppressed = failure_log.lock().await.record();
+            if let Some(suppressed) = suppressed {
+                if suppressed == 0 {
+                    log::warn!("session {session_id}: authorization failed: {}", error.label());
+                } else {
+                    log::warn!(
+                        "session {session_id}: authorization failed: {} ({suppressed} similar failures suppressed)",
+                        error.label()
+                    );
+                }
+            }
             send.write_all(&control::encode_request_error(
                 error.code(),
                 0,
