@@ -26,6 +26,15 @@ API, not a replacement for the MOQT/TLS implementation.
   sockets/keys, bounded resources"). There is no VPL format, editor, runtime
   or loader in this repository yet.
 
+## M5Stack scope
+
+The supported hardware target is deliberately **M5Stack Basic and Tab5**;
+the owner can debug those. Do not expand the board matrix as part of the
+library/VPL work unless that changes. Board abstractions should still keep
+display/audio/input differences explicit because Basic and Tab5 differ:
+Basic has a small display, DAC audio and a button; Tab5 has M5Gfx-class
+display/audio and touch (BSP touch hooks exist, Rust wiring does not yet).
+
 The main DX gap is therefore below both UI and VPL: there is no shared,
 host-testable high-level session API and no small M5Stack board abstraction
 that applications can build on without copying `video_client.rs`.
@@ -83,6 +92,12 @@ ESP-IDF types.
 
 ## VPL research
 
+The long-term VPL goal is broader than M5Stack UiFlow: programs and
+extensions should become usable from the visual environments children
+commonly use, such as Scratch, Blockly-based tools and MakeCode/micro:bit-style
+editors. The exact first environment is still open, but the library design
+should not assume UiFlow/MicroPython or a device-side VM.
+
 ### What "VPL" can mean
 
 Before choosing a runtime, separate four layers:
@@ -129,6 +144,35 @@ expose tokens, TLS, NVS, raw sockets, byte buffers or QUIC streams directly.
   `on_button`, `on_frame`) map naturally, while long-lived subscriptions and
   reconnection need careful lifecycle semantics.
   ([Node-RED about](https://nodered.org/about/))
+- **Scratch 3**: Scratch runs in the browser and its hardware extensions use
+  a JavaScript extension layer plus Scratch Link, a local helper that speaks
+  WebSocket/JSON-RPC 2.0 to peripherals (officially BLE/Bluetooth transports).
+  Scratch Link is therefore a useful precedent for a **local host bridge**
+  talking to a browser VPL. However, official Scratch supports only built-in
+  extensions; arbitrary custom extensions require modded/alternative editors
+  such as TurboWarp or Xcratch. A child-facing Scratch integration must
+  account for extension distribution and sandbox/network permissions.
+  ([Scratch Link protocol](https://github.com/scratchfoundation/scratch-link/blob/develop/Documentation/NetworkProtocol.md),
+  [Scratch hardware extensions](https://deepwiki.com/scratchfoundation/scratch-editor/5.1-hardware-extensions),
+  [Xcratch](https://xcratch.github.io/docs),
+  [TurboWarp custom extensions](https://docs.turbowarp.org/development/extensions/introduction))
+- **Blockly**: Blockly is an editor/block-definition library, not a runtime;
+  it generates strings through language code generators and leaves execution
+  to the host application. It can therefore target either host-side
+  JavaScript (calling a bridge) or generated Rust/bytecode later. Custom
+  blocks provide the child-friendly surface without tying us to MicroPython.
+  ([Blockly code generation](https://developers.google.com/blockly/guides/create-custom-blocks/code-generation/overview),
+  [Blockly custom blocks](https://docs.blockly.com/guides/create-custom-blocks/overview))
+- **MakeCode / micro:bit**: MakeCode is blocks + Static TypeScript/Python
+  targeting the micro:bit runtime (DAL/CODAL), compiled to a `.hex` that runs
+  on the device, with a browser simulator and extensions. Adding M5Stack as a
+  MakeCode target would be a major compiler/runtime port; using M5Stack from
+  MakeCode would more realistically involve a serial/network gateway or
+  extension with a host helper. Its block UX and Blocks/JS/Python views are
+  useful reference points even if we do not port MakeCode.
+  ([MakeCode software](https://tech.microbit.org/software/makecode),
+  [MakeCode Python](https://makecode.com/python),
+  [micro:bit MakeCode guide](https://microbit.org/get-started/user-guide/microsoft-makecode/))
 - **Wasm / VM on microcontrollers**: WAMR and wasm3 run on ESP32-class
   devices, but add meaningful memory/CPU/energy overhead compared with native
   code. Published ESP32 experiments report hundreds of KB of runtime memory
@@ -148,6 +192,26 @@ expose tokens, TLS, NVS, raw sockets, byte buffers or QUIC streams directly.
 | Small custom bytecode VM calling high-level host functions | Possible if tiny | Fast program upload | Runtime validator + capabilities + fuel/memory quotas | Medium-high |
 | Wasm (WAMR/wasm3) calling host imports | Tight | Fast program upload | Mature module sandbox + quotas | High footprint/integration |
 | Host-driven/remote flow | Good host-side | Instant, but device needs PC | Host owns everything | Poor standalone fit |
+
+### Child-friendly VPL integration paths
+
+1. **Host-side VPL extension + bridge (recommended first hypothesis).**
+   Children run Scratch/Blockly/MakeCode-style editors in a browser or desktop
+   app. A local bridge translates VPL blocks/events into high-level MOQT
+   operations (or device-agent commands) using the same Rust session API.
+   The M5Stack firmware stays a generic agent/app that maps high-level
+   commands to display/audio/publish/subscribe. No VM is required on Basic.
+   Scratch Link's WebSocket/JSON-RPC architecture is a concrete precedent.
+   Scratch's official-extension limitation and MakeCode's device-specific
+   runtime must be resolved per target editor.
+2. **Code generation into native firmware.** A Blockly/custom editor
+   generates Rust using the high-level API, then builds/flashes. This fits
+   standalone devices and compile-time capabilities, but has a compile/flash
+   loop rather than Scratch-like instant connection.
+3. **Dynamic program on device (bytecode/Wasm).** Best for standalone,
+   no-reflash program transfer, but adds runtime footprint, validation and
+   quota concerns; investigate on Tab5 before Basic and only if the first two
+   paths cannot meet the user experience goal.
 
 ### Implications for VPL usability
 
@@ -172,22 +236,24 @@ expose tokens, TLS, NVS, raw sockets, byte buffers or QUIC streams directly.
 1. **Define and host-test a high-level MOQT session API** (crate boundary
    TBD) with a minimal Rust example and mock/in-process relay tests. This is
    useful to every M5Stack developer even if VPL never happens.
-2. **Sketch the board/capability abstraction** for Basic and Tab5 based on
-   that API; keep board C shims and media code outside the core library.
-3. **VPL discovery spike**: make a tiny block/graph -> generated Rust
-   prototype for one flow (connect -> subscribe -> display/print event) and
-   test the authoring model with users. Do not start with a VM or WAMR.
-4. Revisit dynamic loading only after answering: standalone or PC-connected
-   programs? Is compile/flash per change acceptable? Which M5Stack products?
-   What is the VPL audience (beginners vs Rust developers)?
+2. **Sketch the board/capability abstraction for Basic and Tab5 only** based
+   on that API; keep board C shims and media code outside the core library.
+3. **Investigate the host-bridge VPL path** before any on-device VM: define a
+   small generic device-agent/event surface (display text/shape, audio beep,
+   publish/subscribe allowed tracks, buttons/input) and a host JSON/WebSocket
+   bridge sketch. Compare Scratch (TurboWarp/Xcratch or official-extension
+   constraints), a Blockly demo editor, and MakeCode/micro:bit feasibility.
+4. Revisit dynamic loading only after answering: is standalone operation
+   required, and is compile/flash per change acceptable for the first VPL
+   release?
 
 Open questions for the project owner:
 
-- Which M5Stack products are in scope after Basic and Tab5 (e.g. CoreS3,
-  Cardputer, StickC)?
-- Should the first VPL target beginners (UiFlow-like) or programmers who want
-  visual MOQT/media pipelines?
-- Is standalone operation on device required, or may a host PC build/compile
-  and deploy programs?
-- Is runtime program loading (no firmware rebuild) required for the first
-  VPL version?
+- Which child VPL is the first concrete integration target: Scratch /
+  Scratch-compatible editor, a Blockly custom editor, or MakeCode-style
+  blocks? (Can be decided after a small host-bridge prototype.)
+- For Scratch: is using TurboWarp/Xcratch acceptable, or must it work on the
+  official Scratch site? Official Scratch currently restricts custom
+  extensions, which changes the deployment design.
+- Is standalone device operation required for the first VPL version, or is a
+  PC/browser + local bridge acceptable (as with Scratch Link)?
