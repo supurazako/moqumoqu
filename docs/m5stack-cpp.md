@@ -242,8 +242,9 @@ publishing, and 177,847 after receiving; minimum internal heap was 169,631
 bytes with 94,208 bytes in the largest block. PSRAM had about 29.07 MB
 free. The 12 KB UI thread kept about 10.2 KB of stack headroom, while the
 main task had 16,796 bytes left after open and 11,480 after close. After
-close, internal heap was 297,563 bytes. Physical Tab5 screen and tone
-output were not visually/audibly confirmed in this run.
+close, internal heap was 297,563 bytes. Physical Tab5 screen output was
+visually confirmed during the run; the Tab5 tone output was not separately
+confirmed.
 
 ## Repeated reconnect memory check on Basic (2026-12-22)
 
