@@ -288,6 +288,41 @@ reported. The 1 ms burst intentionally overflows both queues. Basic is
 usable for small text/control objects with the current queue and poll
 loop, while Tab5 has much more headroom for larger media and higher rates.
 
+## Rust-only vs C++-led probe comparison (2026-12-22)
+
+A Rust-only probe (`bad-apple/probe_bench.rs`, linked into both firmware
+crates) used the same `Device::connect` session limits, `demo/message`
+subscription, `demo/button` publisher, 26-byte payloads, relay and release
+profile as the C++-led probe. The Rust-only probe has no display/audio
+initialization, no UI pthread and no bounded receive queue; the C++-led
+probe includes M5Unified initialization, the 12 KB UI thread and the
+4-entry queue. Its `bench:` path skips display/tone, though the warmup
+messages allocated the display/tone state. Treat the heap difference as
+the cost of the C++ UI/thread layer, not of the Rust runtime alone.
+
+| Metric | Basic Rust-only | Basic C++-led | Tab5 Rust-only | Tab5 C++-led |
+|---|---:|---:|---:|---:|
+| Application image | 2,435,600 B | 2,671,168 B | 2,426,192 B | 2,645,792 B |
+| 20/s latency avg / p95 | 45.70 / 55.47 ms | 66.61 / 78.10 ms | 4.94 / 5.57 ms | 10.42 / 14.36 ms |
+| 50/s received | 75/100 | 35/100 (overflow) | 100/100 | 100/100 |
+| 1 ms burst received | 37/40 | 16/40 (overflow) | 40/40 | 9/40 (overflow) |
+| After-message free heap | 57,936 B | 22,904 B | 210,531-212,839 B | 175,707-178,275 B |
+| Snapshot min free | 50,872 B | 16,808 B | 204,859 B | 172,883 B |
+| Main stack headroom | 11,456 B | 14,888 B + UI 8,620 B | 22,384 B | 16,776 B + UI 10,276 B |
+| After-close free heap | 202,292 B | 183,428 B | 318,167 B | 298,771 B |
+
+The Rust runtime alone leaves about 51 KB (Basic) and 205 KB (Tab5) of
+minimum internal heap in this probe. The C++-led build costs about
+220-236 KB more flash and 32-35 KB more internal heap on these runs,
+mostly the UI thread stack, M5Unified/display state and the extra queue
+path; Tab5 M5Unified also uses about 2 MB of PSRAM. The C++ poll loop adds
+about 5 ms average latency on Tab5 and about 21 ms on Basic at 20/s, and
+its 4-entry queue limits Basic to below 50/s for this workload. Rust
+remains the right place for TLS, QUIC and MOQT: replacing those components
+would add risk and code size while the measured Rust runtime already fits
+both boards. Keep the C ABI thin and keep the display/audio path optional
+for memory-constrained sketches.
+
 ## Repeated reconnect memory check on Basic (2026-12-22)
 
 With the `Moqumoqu.h` probe, the relay was stopped and restarted six times.

@@ -13,6 +13,7 @@
 - [x] Validate the C++ static library and `Moqumoqu.h` on Tab5.
 - [x] Compare Basic and Tab5 with the same C++ probe (latency, queue
   overflow, heap and stack headroom).
+- [x] Compare Rust-only and C++-led probes on Basic and Tab5.
 - [ ] Package an Arduino library that works without a Rust toolchain.
 - [ ] Extend visual programming support to Basic.
 
