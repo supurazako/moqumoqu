@@ -215,6 +215,36 @@ audible 1 kHz, 100 ms tone through M5Unified. The probe handled 17 repeated
 messages. With the clear-and-tone probe the application image was
 2,674,080 bytes and minimum free heap was 22,480 bytes after a message.
 
+## Tab5 C++ static library validation (2026-12-22)
+
+The shared C API (`firmware/src/client.rs`) now selects the Tab5 USB
+Serial/JTAG provisioning console when built with the `tab5` feature, and
+`firmware-tab5` builds `libmoqumoqu_tab5.a` with Rust `app_main` disabled.
+The new `firmware/mixed-tab5` ESP-IDF project links M5Unified/M5GFX 0.3.1
+and the esp_hosted 2.12.12 / esp_wifi_remote 1.6.4 components, reuses
+`Moqumoqu.h`, and runs the same C++ API probe. The main task stack is
+57,344 bytes in this project: 65,536 bytes failed to create the main task
+after global constructors and esp_hosted initialization reduced the
+available internal heap (`assert failed: esp_startup_start_app`).
+
+On Tab5 the probe verified:
+
+- boot publish (`boot from Tab5`) received on PC;
+- PC message `Hello Tab5` received and displayed by the probe;
+- relay stop (`PROBE disconnected: -1`), reconnect, `reconnected from Tab5`
+  received on PC, and a post-reconnect message received;
+- 40-line burst produced `PROBE queue overflow`;
+- `shutdown` stopped the runtime cleanly (`PROBE closed`).
+
+The Tab5 image was 2,650,800 bytes. Internal heap was 316,087 bytes after
+`M5.begin`, 204,999 after opening, 187,127 after tracks, 186,591 after
+publishing, and 177,847 after receiving; minimum internal heap was 169,631
+bytes with 94,208 bytes in the largest block. PSRAM had about 29.07 MB
+free. The 12 KB UI thread kept about 10.2 KB of stack headroom, while the
+main task had 16,796 bytes left after open and 11,480 after close. After
+close, internal heap was 297,563 bytes. Physical Tab5 screen and tone
+output were not visually/audibly confirmed in this run.
+
 ## Repeated reconnect memory check on Basic (2026-12-22)
 
 With the `Moqumoqu.h` probe, the relay was stopped and restarted six times.

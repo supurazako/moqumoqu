@@ -10,6 +10,7 @@
 - [x] Prototype `Moqumoqu.h` (`begin`, `subscribe`, `publish`, `update`) on Basic.
 - [x] Verify M5Unified text display and notification tone on Basic.
 - [x] Check repeated reconnect memory stability on Basic.
+- [x] Validate the C++ static library and `Moqumoqu.h` on Tab5.
 - [ ] Package an Arduino library that works without a Rust toolchain.
 - [ ] Extend visual programming support to Basic.
 
