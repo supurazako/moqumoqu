@@ -1,7 +1,6 @@
 # Using moqumoqu from M5Unified C++
 
-Status: Basic mixed firmware tested on 2026-12-21. The goal is a C++ application that receives a MOQT text object,
-prints it with M5.Display and plays a short tone with M5.Speaker.
+Status: Basic and Tab5 C++ mixed firmware validated; same-probe comparison recorded (2026-12-22). The goal is a C++ application that receives a MOQT text object, prints it with M5.Display and plays a short tone with M5.Speaker.
 
 ## Basic hardware result
 
@@ -244,6 +243,50 @@ free. The 12 KB UI thread kept about 10.2 KB of stack headroom, while the
 main task had 16,796 bytes left after open and 11,480 after close. After
 close, internal heap was 297,563 bytes. Physical Tab5 screen output and the
 1 kHz tone were both confirmed during the run.
+
+## Bounded receive queue fix (2026-12-22)
+
+A Tab5 benchmark run triggered the ESP-IDF task watchdog while the UI task
+was spinning in `std::sync::mpsc`'s `try_recv`. The lock-free channel can
+livelock when the higher-priority UI pthread preempts the main task after
+the sender reserves a slot but before it stores the slot stamp; the UI
+thread then waits in `spin_light` on the same core and starves the main
+task. The C ABI now uses a `Mutex<VecDeque<Vec<u8>>>` with capacity 4 and
+the same overflow flag. This keeps the bounded handoff and avoids the
+priority-inversion livelock on both boards.
+
+## Basic/Tab5 C++ probe comparison (2026-12-22)
+
+The same `Moqumoqu.h` probe, C ABI and 26-byte payloads were used on both
+boards. The host sent `bench:` objects on `demo/message` through the same
+relay; the probe skipped display/tone and printed `PROBE received=26`.
+Tests were 100 messages at 50 ms (20/s), 100 messages at 20 ms (50/s), and
+a 40-message burst at 1 ms. Latency is host send to serial receive and
+includes the probe's 10 ms idle poll on both boards. Each board was backed
+up (app+NVS) before flashing and restored afterwards with matching
+SHA-256; Basic needed temporary serial provisioning because its original
+NVS had no `moqumoqu` namespace.
+
+| Metric | Basic | Tab5 |
+|---|---:|---:|
+| Application image | 2,671,168 B | 2,645,792 B |
+| 20/s received | 100/100 | 100/100 |
+| 20/s latency avg / p95 / max | 66.61 / 78.10 / 79.49 ms | 10.42 / 14.36 / 15.65 ms |
+| 50/s received | 35/100 (overflow) | 100/100 |
+| 50/s receive window | 2.86 s (dropped) | 2.00 s |
+| 1 ms burst received | 16/40 (overflow) | 9/40 (overflow) |
+| After-message free | 22,904 B | 175,707-178,275 B |
+| Snapshot free / largest / min | 25,564 / 19,456 / 16,808 B | 176,171 / 98,304 / 172,883 B |
+| UI stack headroom (12 KB) | 8,620 B | 10,276 B |
+| After close free / main stack | 183,428 B / 14,888 B | 298,771 B / 16,776 B |
+| PSRAM free | n/a | 29.07 MB |
+
+At 20/s both boards delivered every message; Basic latency was about six
+times Tab5. At 50/s Tab5 kept up with no overflow, while Basic overflowed
+the 4-entry queue and dropped messages, so its 50/s latency pairing is not
+reported. The 1 ms burst intentionally overflows both queues. Basic is
+usable for small text/control objects with the current queue and poll
+loop, while Tab5 has much more headroom for larger media and higher rates.
 
 ## Repeated reconnect memory check on Basic (2026-12-22)
 

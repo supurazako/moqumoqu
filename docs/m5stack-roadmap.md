@@ -11,6 +11,8 @@
 - [x] Verify M5Unified text display and notification tone on Basic.
 - [x] Check repeated reconnect memory stability on Basic.
 - [x] Validate the C++ static library and `Moqumoqu.h` on Tab5.
+- [x] Compare Basic and Tab5 with the same C++ probe (latency, queue
+  overflow, heap and stack headroom).
 - [ ] Package an Arduino library that works without a Rust toolchain.
 - [ ] Extend visual programming support to Basic.
 
