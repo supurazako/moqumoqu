@@ -83,7 +83,7 @@ fn open() -> Result<MoqClient> {
         uart::{UartConfig, UartDriver},
         units::Hertz,
     };
-    #[cfg(feature = "tab5")]
+    #[cfg(all(feature = "tab5", not(feature = "arduino")))]
     use esp_idf_svc::hal::usb_serial::{UsbSerialConfig, UsbSerialDriver};
 
     esp_idf_svc::sys::link_patches();
@@ -111,7 +111,7 @@ fn open() -> Result<MoqClient> {
         })?
     };
 
-    #[cfg(feature = "tab5")]
+    #[cfg(all(feature = "tab5", not(feature = "arduino")))]
     let device = {
         let usb_config = UsbSerialConfig::new()
             .tx_buffer_size(2048)
@@ -127,6 +127,43 @@ fn open() -> Result<MoqClient> {
             esp_idf_svc::io::vfs::BlockingStdIo::usb_serial(usb)
                 .expect("Failed to install provisioning console")
         })?
+    };
+
+    #[cfg(all(feature = "tab5", feature = "arduino"))]
+    let device = {
+        struct ArduinoSerial;
+        extern "C" {
+            fn moq_arduino_console_read(buf: *mut u8, len: usize) -> i32;
+            fn moq_arduino_console_write(buf: *const u8, len: usize) -> i32;
+        }
+        impl std::io::Read for ArduinoSerial {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let count = unsafe { moq_arduino_console_read(buf.as_mut_ptr(), buf.len()) };
+                if count < 0 {
+                    return Err(std::io::Error::other("Arduino serial read failed"));
+                }
+                Ok(count as usize)
+            }
+        }
+        impl std::io::Write for ArduinoSerial {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let count = unsafe { moq_arduino_console_write(buf.as_ptr(), buf.len()) };
+                if count < 0 {
+                    return Err(std::io::Error::other("Arduino serial write failed"));
+                }
+                Ok(count as usize)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let nvs = esp_idf_svc::nvs::EspDefaultNvsPartition::take()?;
+        let mut reader = ArduinoSerial;
+        let mut writer = ArduinoSerial;
+        let config =
+            moqumoqu_esp::provisioning::load_or_provision_with_io(&nvs, &mut reader, &mut writer)?;
+        drop(nvs);
+        Device::start_configured(peripherals.modem, config)?
     };
 
     let eventfs = MountedEventfs::mount(1)?;

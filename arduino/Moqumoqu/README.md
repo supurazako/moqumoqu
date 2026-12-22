@@ -52,9 +52,11 @@ python3 tools/provision.py --port /dev/ttyACM0 --env-file firmware/.env
 ```
 
 The provisioning console is UART0 at 115200 baud on Basic and USB
-Serial/JTAG at 115200 baud on Tab5. Call `moq.begin()` before `Serial.begin()`
-in your sketch so the provisioning driver can claim the serial port when NVS
-is empty. Once provisioning commits, the library connects and runs normally.
+Serial/JTAG at 115200 baud on Tab5. On Basic, call `moq.begin()` before
+`Serial.begin()` in your sketch so the provisioning driver can claim UART0
+when NVS is empty. On Tab5, `begin()` configures Arduino `Serial` with a
+16 KB RX buffer and uses it for provisioning input/output. Once provisioning
+commits, the library connects and runs normally.
 
 ## API
 

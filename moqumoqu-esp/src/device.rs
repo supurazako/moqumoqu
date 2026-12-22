@@ -33,6 +33,25 @@ impl Device {
         let event_loop = EspSystemEventLoop::take()?;
         let nvs = EspDefaultNvsPartition::take()?;
         let config = load_or_provision(&nvs, console)?;
+        Self::start_with_config(modem, event_loop, nvs, config)
+    }
+
+    /// Start Wi-Fi with an already loaded or provisioned configuration.
+    pub fn start_configured(
+        modem: impl WifiModemPeripheral + 'static,
+        config: DeviceConfig,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let event_loop = EspSystemEventLoop::take()?;
+        let nvs = EspDefaultNvsPartition::take()?;
+        Self::start_with_config(modem, event_loop, nvs, config)
+    }
+
+    fn start_with_config(
+        modem: impl WifiModemPeripheral + 'static,
+        event_loop: EspSystemEventLoop,
+        nvs: EspDefaultNvsPartition,
+        config: DeviceConfig,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let driver = EspWifi::new(modem, event_loop.clone(), Some(nvs))?;
         let mut wifi = BlockingWifi::wrap(driver, event_loop)?;
         wifi.set_configuration(&Configuration::Client(ClientConfiguration {

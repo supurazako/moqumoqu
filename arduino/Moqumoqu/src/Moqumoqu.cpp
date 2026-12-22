@@ -10,8 +10,34 @@
 static constexpr size_t OPEN_STACK_SIZE = 49152;
 static constexpr size_t RUNTIME_STACK_SIZE = 32768;
 
+extern "C" {
+int moq_arduino_console_read(uint8_t *buf, size_t len) {
+    size_t count = 0;
+    while (count < len && Serial.available() > 0) {
+        int value = Serial.read();
+        if (value < 0) {
+            break;
+        }
+        buf[count++] = static_cast<uint8_t>(value);
+    }
+    return static_cast<int>(count);
+}
+
+int moq_arduino_console_write(const uint8_t *buf, size_t len) {
+    size_t written = Serial.write(buf, len);
+    Serial.flush();
+    return static_cast<int>(written);
+}
+}
+
 static bool moq_platform_init() {
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
+    // Arduino-ESP32 owns USB Serial/JTAG as a write-only secondary console,
+    // so use Arduino Serial for Tab5 provisioning input and output. The
+    // certificate line is larger than the default 256-byte RX buffer.
+    Serial.setRxBufferSize(16384);
+    Serial.setTxBufferSize(2048);
+    Serial.begin(115200);
     // Arduino-ESP32 initializes ESP-Hosted lazily from its WiFi library.
     // The Rust archive calls esp_wifi APIs directly, so bring up the SDIO
     // link to the C6 companion through the Arduino core first.

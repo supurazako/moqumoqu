@@ -212,13 +212,15 @@ enum LineRead {
     InvalidUtf8,
 }
 
-fn read_line_bounded(max_bytes: usize) -> std::io::Result<LineRead> {
-    let mut stdin = std::io::stdin().lock();
+fn read_line_bounded_from<R: Read>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<LineRead> {
     let mut bytes = Vec::with_capacity(128);
     let mut too_long = false;
     let mut byte = [0u8; 1];
     loop {
-        match stdin.read(&mut byte) {
+        match reader.read(&mut byte) {
             Ok(0) => {
                 // Keep waiting for a provisioning host; USB/UART may not be
                 // connected yet when the device boots.
@@ -256,11 +258,10 @@ fn read_line_bounded(max_bytes: usize) -> std::io::Result<LineRead> {
     }
 }
 
-fn write_line(text: &str) -> std::io::Result<()> {
-    let mut stdout = std::io::stdout().lock();
-    stdout.write_all(text.as_bytes())?;
-    stdout.write_all(b"\r\n")?;
-    stdout.flush()
+fn write_line_to<W: Write>(writer: &mut W, text: &str) -> std::io::Result<()> {
+    writer.write_all(text.as_bytes())?;
+    writer.write_all(b"\r\n")?;
+    writer.flush()
 }
 
 /// Runs the serial provisioning loop until a valid `commit` is saved to NVS.
@@ -268,44 +269,76 @@ fn write_line(text: &str) -> std::io::Result<()> {
 /// The caller must configure blocking console stdio (for example
 /// `BlockingStdIo::uart` on Basic or `BlockingStdIo::usb_serial` on Tab5)
 /// around this call and drop that guard afterwards so normal logging resumes.
-pub fn provision_device(
+pub fn provision_device_with_io<R: Read, W: Write>(
     partition: &EspDefaultNvsPartition,
+    reader: &mut R,
+    writer: &mut W,
 ) -> Result<DeviceConfig, DeviceConfigError> {
-    write_line(READY_LINE)?;
-    write_line("MOQUMOQU_PROVISION type `help` for commands")?;
+    write_line_to(writer, READY_LINE)?;
+    write_line_to(writer, "MOQUMOQU_PROVISION type `help` for commands")?;
     let mut provisioner = Provisioner::new();
     loop {
-        match read_line_bounded(MAX_LINE_BYTES)? {
+        match read_line_bounded_from(reader, MAX_LINE_BYTES)? {
             LineRead::TooLong => {
-                write_line(&format!("{RESPONSE_ERR} line too long"))?;
+                write_line_to(writer, &format!("{RESPONSE_ERR} line too long"))?;
             }
             LineRead::InvalidUtf8 => {
-                write_line(&format!("{RESPONSE_ERR} invalid UTF-8 input"))?;
+                write_line_to(writer, &format!("{RESPONSE_ERR} invalid UTF-8 input"))?;
             }
             LineRead::Text(line) => match provisioner.handle_line(&line) {
                 Ok(None) => {}
                 Ok(Some(ProvisionEvent::Reply(detail))) => {
-                    write_line(&format!("{RESPONSE_OK} {detail}"))?;
+                    write_line_to(writer, &format!("{RESPONSE_OK} {detail}"))?;
                 }
                 Ok(Some(ProvisionEvent::Committed(config))) => {
                     match save_device_config(partition, &config) {
                         Ok(()) => {
-                            write_line(RESPONSE_COMMITTED)?;
+                            write_line_to(writer, RESPONSE_COMMITTED)?;
                             // Let the USB/UART TX buffer drain before the
                             // caller drops the blocking console guard.
                             std::thread::sleep(Duration::from_millis(250));
                             return Ok(config);
                         }
                         Err(error) => {
-                            write_line(&format!("{RESPONSE_ERR} save failed: {error}"))?;
+                            write_line_to(writer, &format!("{RESPONSE_ERR} save failed: {error}"))?;
                         }
                     }
                 }
                 Err(error) => {
-                    write_line(&format!("{RESPONSE_ERR} {error}"))?;
+                    write_line_to(writer, &format!("{RESPONSE_ERR} {error}"))?;
                 }
             },
         }
+    }
+}
+
+pub fn provision_device(
+    partition: &EspDefaultNvsPartition,
+) -> Result<DeviceConfig, DeviceConfigError> {
+    let mut stdin = std::io::stdin().lock();
+    let mut stdout = std::io::stdout().lock();
+    provision_device_with_io(partition, &mut stdin, &mut stdout)
+}
+
+/// Loads the NVS configuration or runs provisioning over the supplied I/O.
+/// Used by the Arduino Tab5 library, whose USB Serial/JTAG console is owned
+/// by the Arduino core rather than the ESP-IDF VFS console driver.
+pub fn load_or_provision_with_io<R: Read, W: Write>(
+    partition: &EspDefaultNvsPartition,
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<DeviceConfig, DeviceConfigError> {
+    match load_device_config(partition) {
+        Ok(Some(config)) => Ok(config),
+        Ok(None) => {
+            log::warn!("no device config in NVS; entering serial provisioning");
+            provision_device_with_io(partition, reader, writer)
+        }
+        Err(DeviceConfigError::Invalid(error)) => {
+            log::warn!("stored device config is invalid ({error}); entering serial provisioning");
+            provision_device_with_io(partition, reader, writer)
+        }
+        Err(error) => Err(error),
     }
 }
 

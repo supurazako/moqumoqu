@@ -358,6 +358,11 @@ Issues found and fixed for Arduino:
 - Tab5's Arduino core initializes ESP-Hosted lazily from its WiFi library.
   The library calls Arduino's `hostedInitWiFi()` before opening the Rust
   session, which starts the SDIO link to the C6.
+- On Tab5, Arduino-ESP32 owns USB Serial/JTAG as a write-only secondary
+  console, so the ESP-IDF VFS console cannot read provisioning input. The
+  Tab5 archive uses the `arduino` feature and routes provisioning through
+  Arduino `Serial` callbacks with a 16 KB RX buffer; `tools/provision.py`
+  then succeeds over USB Serial/JTAG.
 - Arduino-ESP32 precompiles the legacy I2C driver with a constructor that
   aborts when the new I2C driver is linked. Unused legacy I2C references from
   the Rust archive are resolved by small compatibility stubs so the legacy
@@ -370,19 +375,20 @@ Issues found and fixed for Arduino:
 
 Hardware checks on the final Arduino library:
 
-- Basic: compiled to 2,840,298 bytes with the 16 MB / Huge APP partition
+- Basic: compiled to about 2.84 MB with the 16 MB / Huge APP partition
   option; initial NVS provisioning over UART0 succeeded with
   `tools/provision.py`; a PC message was received (`Moqumoqu received 13
   bytes`) and the display/tone callback path ran without a panic.
-- Tab5: compiled to 2,871,866 bytes with the default partition; a PC message
-  was received (`Moqumoqu received 13 bytes`) without a panic.
+- Tab5: compiled to about 2.87 MB with the default partition; initial NVS
+  provisioning over USB Serial/JTAG succeeded with `tools/provision.py`;
+  a PC message was received (`Moqumoqu received 13 bytes`) without a panic.
 - Both boards were restored to their original app+NVS images with matching
   SHA-256 after testing.
 
-Arduino CLI 1.6.1 was used for the clean builds. Arduino IDE, PlatformIO,
-the Tab5 provisioning path and a GitHub release package are still to be
-checked. Physical screen/tone confirmation was done earlier with the
-ESP-IDF M5Unified probe, not re-observed for the Arduino example.
+Arduino CLI 1.6.1 was used for the clean builds. Arduino IDE, PlatformIO and
+a GitHub release package are still to be checked. Physical screen/tone
+confirmation was done earlier with the ESP-IDF M5Unified probe, not
+re-observed for the Arduino example.
 
 ## Two separate milestones
 
