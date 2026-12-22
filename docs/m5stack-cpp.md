@@ -215,6 +215,20 @@ audible 1 kHz, 100 ms tone through M5Unified. The probe handled 17 repeated
 messages. With the clear-and-tone probe the application image was
 2,674,080 bytes and minimum free heap was 22,480 bytes after a message.
 
+## Repeated reconnect memory check on Basic (2026-12-22)
+
+With the `Moqumoqu.h` probe, the relay was stopped and restarted six times.
+After each reconnect the probe re-subscribed, re-published
+`reconnected from Basic` (received on a PC subscriber), and received a
+fresh message from the PC. Free internal heap after each message stayed
+between 22,212 and 22,476 bytes with no downward trend across cycles; the
+largest free block was 11,776 bytes after reconnect. The minimum free heap
+seen during the run was 11,940 bytes at the final disconnect transition.
+The 12 KB UI thread kept 8,612 bytes of stack headroom throughout. After
+clean shutdown, free heap was 182,184 bytes and the main task had 9,512
+bytes of stack headroom. Headroom at the reconnect transition is now the
+tightest constraint; a longer soak and the same test on Tab5 remain.
+
 ## Two separate milestones
 
 1. **C++ application on ESP-IDF.** Use one ESP-IDF 5.5.3 CMake project,
