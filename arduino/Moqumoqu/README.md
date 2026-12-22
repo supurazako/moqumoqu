@@ -1,0 +1,107 @@
+# Moqumoqu Arduino library
+
+Publish and subscribe to MOQT draft-22 text tracks from M5Unified sketches on
+M5Stack Basic (ESP32) and M5Stack Tab5 (ESP32-P4). The library ships prebuilt
+Rust archives for TLS, QUIC and MOQT, so Arduino users do not need a Rust
+toolchain.
+
+## Tested versions
+
+- Arduino-ESP32 **3.3.13** (ESP-IDF release/v5.5), M5Unified/M5GFX **0.3.1**
+- Rust archives built from `moqumoqu-ffi` with ESP-IDF **v5.5.7** and the
+  esp-idf-svc 0.53 (git `6d804b1f`) / esp-idf-sys 0.38 crates
+- Boards: `esp32:esp32:m5stack_core` and `esp32:esp32:m5stack_tab5`
+
+The archive for each MCU is in `src/{build.mcu}` (`src/esp32` and
+`src/esp32p4`), as required by the Arduino library specification.
+
+## Install and build
+
+1. Install the ESP32 board package **3.3.13** and the **M5Unified 0.3.1**
+   library (M5GFX is pulled in as its dependency).
+2. Install this `Moqumoqu` folder as an Arduino library.
+3. Select the board and compile the `TextNotify` example.
+
+For M5Stack Basic, select **16MB flash** and the **Huge APP (3MB No OTA)**
+partition scheme. The sketch is about 2.84 MB, so the default 1.2 MB Basic
+partition is too small:
+
+```sh
+arduino-cli compile \
+  --fqbn 'esp32:esp32:m5stack_core:FlashSize=16M,PartitionScheme=huge_app' \
+  --libraries arduino \
+  arduino/Moqumoqu/examples/TextNotify
+```
+
+For Tab5, the default 2 x 6.5 MB partition scheme is enough:
+
+```sh
+arduino-cli compile --fqbn 'esp32:esp32:m5stack_tab5' \
+  --libraries arduino arduino/Moqumoqu/examples/TextNotify
+```
+
+## Provisioning Wi-Fi and relay settings
+
+The library loads Wi-Fi credentials, the relay address and the pinned relay
+certificate from the `moqumoqu` NVS namespace, the same namespace used by the
+ESP-IDF firmware. Provision NVS over USB serial before first use, for example
+from the repository root:
+
+```sh
+python3 tools/provision.py --port /dev/ttyACM0 --env-file firmware/.env
+```
+
+The provisioning console is UART0 at 115200 baud on Basic and USB
+Serial/JTAG at 115200 baud on Tab5. Call `moq.begin()` before `Serial.begin()`
+in your sketch so the provisioning driver can claim the serial port when NVS
+is empty. Once provisioning commits, the library connects and runs normally.
+
+## API
+
+```cpp
+Moqumoqu moq;
+
+void setup() {
+    M5.begin();
+    if (!moq.begin()) return;  // before Serial.begin() for provisioning
+    Serial.begin(115200);
+    moq.subscribe("demo", "message", onMessage);
+    moq.publish_track("demo", "button");
+    moq.publish("boot from Arduino");
+}
+
+void loop() {
+    M5.update();
+    int status = moq.update();
+    // handle MOQ_MESSAGE / MOQ_OVERFLOW / MOQ_ERROR
+    delay(10);
+}
+```
+
+- `begin()` opens Wi-Fi and one pinned MOQT session and starts the Rust
+  runtime task. On Basic it first runs `moq_open()` on a temporary 48 KB
+  stack thread (the TLS/QUIC handshake needs about 44 KB), then frees that
+  stack and runs the steady-state Tokio loop on a 32 KB runtime thread. The
+  normal 8 KB Arduino loop task remains available for M5Unified callbacks.
+  On Tab5 it calls Arduino's `hostedInitWiFi()` first to bring up ESP-Hosted.
+- `subscribe(namespace, track, callback)` and `publish_track(namespace, track)`
+  configure one subscription and one publisher. Call them from `setup()`.
+- `update()` polls the 4-entry receive queue and invokes the callback on the
+  Arduino loop task. It returns `MOQ_MESSAGE`, `MOQ_IDLE`, `MOQ_OVERFLOW` or
+  `MOQ_ERROR`.
+- `reconnect()` recreates the session and saved tracks after a disconnect.
+- `stop()` ends the runtime; `close()` stops the runtime thread and releases
+  the handle.
+
+## Rebuilding the archives
+
+From the repository root:
+
+```sh
+moqumoqu-ffi/build-archives.sh
+```
+
+This requires the esp-rs `esp` Rust toolchain, Cargo, and the ESP-IDF tools
+that `embuild` installs on first run. The script rebuilds both archives and
+copies them into `arduino/Moqumoqu/src/esp32/libmoqumoqu.a` and
+`arduino/Moqumoqu/src/esp32p4/libmoqumoqu.a`.

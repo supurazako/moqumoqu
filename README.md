@@ -15,6 +15,8 @@ See the [M5Stack roadmap](docs/m5stack-roadmap.md) for working prototypes and pl
 - `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC with explicit `LocalPinned` (default), `Managed` (pinned + bearer token) and feature-gated `InsecureDev` security profiles, endpoint bootstrap, control-message framing, subgroup/object stream decoding, and a high-level `session` API (`Session`, `TrackPublisher`, `Subscription`) with request routing, bounded queues and QUIC keep-alive
 - `moqumoqu-provision/`: dependency-free runtime device config validation and serial provisioning protocol
 - [moqumoqu-esp](moqumoqu-esp/README.md): M5Stack device startup, Wi-Fi and pinned MOQT sessions (built with the firmware outside the host workspace)
+- `moqumoqu-ffi/`: shared C ABI and build script for the Basic/Tab5 Rust static archives
+- [arduino/Moqumoqu](arduino/Moqumoqu/README.md): Arduino library with prebuilt ESP32/ESP32-P4 archives and M5Unified example
 - `tools/provision.py`: host provisioning tool for writing Wi-Fi/relay/pinned certificate, runtime options and optional auth token into device NVS over serial
 - `firmware/`: ESP32 application for M5Stack Basic (built outside the workspace)
 - `text-publisher/`: PC tool for publishing and subscribing to text tracks

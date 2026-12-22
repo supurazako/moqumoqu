@@ -1,0 +1,35 @@
+[package]
+name = "moqumoqu-ffi-basic"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+
+[lib]
+name = "moqumoqu_ffi_basic"
+path = "../src/lib.rs"
+crate-type = ["staticlib"]
+test = false
+bench = false
+
+[features]
+default = []
+tab5 = []
+
+[profile.release]
+opt-level = "s"
+
+[patch.crates-io]
+esp-idf-svc = { git = "https://github.com/esp-rs/esp-idf.git", rev = "6d804b1ffbba33272542c4395177097f6ef0082d" }
+
+[dependencies]
+esp-idf-svc = { version = "0.53", default-features = false, features = ["std", "critical-section", "embassy-time-driver", "embassy-sync"] }
+embassy-time = { version = "0.5", features = ["generic-queue-8"] }
+moqumoqu-client = { path = "../../moqumoqu-client" }
+moqumoqu-esp = { path = "../../moqumoqu-esp" }
+noq = { version = "1.5.0", default-features = false, features = ["runtime-tokio", "rustls"] }
+tokio = { version = "1", features = ["macros", "rt", "net", "sync", "time"] }
+
+[build-dependencies]
+embuild = "0.33.5"
+
+[workspace]

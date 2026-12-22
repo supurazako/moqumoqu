@@ -14,7 +14,9 @@
 - [x] Compare Basic and Tab5 with the same C++ probe (latency, queue
   overflow, heap and stack headroom).
 - [x] Compare Rust-only and C++-led probes on Basic and Tab5.
-- [ ] Package an Arduino library that works without a Rust toolchain.
+- [x] Package an Arduino library that works without a Rust toolchain.
+  (Prebuilt ESP32/ESP32-P4 archives, M5Unified example; Arduino CLI clean
+  build and Basic/Tab5 hardware checks.)
 - [ ] Extend visual programming support to Basic.
 
 Plans may change. What would you build with MOQT on M5Stack?

@@ -1,0 +1,3 @@
+# Match the Arduino-ESP32 3.3.x FreeRTOS tick rate so Rust timeouts and
+# delays use the same tick conversion as the Arduino core.
+CONFIG_FREERTOS_HZ=1000

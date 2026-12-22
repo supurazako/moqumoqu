@@ -8,7 +8,7 @@ esp-idf-svc = { version = "0.53", default-features = false, features = ["std", "
 log = "0.4"
 moqumoqu-provision = { path = "../moqumoqu-provision" }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
-rustls-rustcrypto = { git = "https://github.com/n0-computer/rustls-rustcrypto.git", branch = "feature-flag-algorithms-v0.0.2", version = "0.0.2-alpha", default-features = false, features = ["std", "p256"] }
+rustls-rustcrypto = { git = "https://github.com/n0-computer/rustls-rustcrypto.git", rev = "dac85e6417fade379267579b32068f4e3df9681f", version = "0.0.2-alpha", default-features = false, features = ["std", "p256"] }
 moqumoqu-client = { path = "../moqumoqu-client" }
 noq = { version = "1.5.0", default-features = false, features = ["runtime-tokio", "rustls"] }
 embedded-graphics = "0.8"

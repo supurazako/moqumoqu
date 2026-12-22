@@ -337,6 +337,53 @@ clean shutdown, free heap was 182,184 bytes and the main task had 9,512
 bytes of stack headroom. Headroom at the reconnect transition is now the
 tightest constraint; a longer soak and the same test on Tab5 remain.
 
+## Arduino library packaging (2026-12-23)
+
+The public repository now contains `moqumoqu-ffi/` (the shared C ABI and
+archive build script) and `arduino/Moqumoqu/` (the Arduino library with
+precompiled `esp32` and `esp32p4` archives, `TextNotify` example and setup
+instructions). `moqumoqu-ffi/build-archives.sh` builds the archives with
+ESP-IDF **v5.5.7**, `esp-idf-svc` 0.53.0 at git rev `6d804b1f` (which sets
+`wifi_task_stack_size`), and a pinned `libc` 0.2.191 in the lock files.
+Arduino-ESP32 **3.3.13** and M5Unified/M5GFX **0.3.1** were used for the
+clean Arduino CLI builds; no Cargo invocation is needed to build a sketch.
+
+Issues found and fixed for Arduino:
+
+- Arduino-ESP32 3.3.13 ships an ESP-IDF 5.5 update where
+  `wifi_init_config_t` has `wifi_task_stack_size` before `magic`. An archive
+  built against IDF 5.5.3 left that field zero and failed with
+  `wifi:create wifi task: failed to create task` on Basic. Rebuilding with
+  IDF 5.5.7 and the fixed `esp-idf-svc` resolved the ABI mismatch.
+- Tab5's Arduino core initializes ESP-Hosted lazily from its WiFi library.
+  The library calls Arduino's `hostedInitWiFi()` before opening the Rust
+  session, which starts the SDIO link to the C6.
+- Arduino-ESP32 precompiles the legacy I2C driver with a constructor that
+  aborts when the new I2C driver is linked. Unused legacy I2C references from
+  the Rust archive are resolved by small compatibility stubs so the legacy
+  object is not pulled in; M5Unified keeps using the new I2C driver.
+- On Basic, a 48-55 KB Arduino loop task stack left too little heap for the
+  session and UI thread. The library now runs the connect handshake on a
+  temporary 48 KB thread, frees it, and runs the steady-state Tokio loop on a
+  32 KB runtime thread while the normal 8 KB Arduino loop task handles
+  M5Unified callbacks.
+
+Hardware checks on the final Arduino library:
+
+- Basic: compiled to 2,840,298 bytes with the 16 MB / Huge APP partition
+  option; initial NVS provisioning over UART0 succeeded with
+  `tools/provision.py`; a PC message was received (`Moqumoqu received 13
+  bytes`) and the display/tone callback path ran without a panic.
+- Tab5: compiled to 2,871,866 bytes with the default partition; a PC message
+  was received (`Moqumoqu received 13 bytes`) without a panic.
+- Both boards were restored to their original app+NVS images with matching
+  SHA-256 after testing.
+
+Arduino CLI 1.6.1 was used for the clean builds. Arduino IDE, PlatformIO,
+the Tab5 provisioning path and a GitHub release package are still to be
+checked. Physical screen/tone confirmation was done earlier with the
+ESP-IDF M5Unified probe, not re-observed for the Arduino example.
+
 ## Two separate milestones
 
 1. **C++ application on ESP-IDF.** Use one ESP-IDF 5.5.3 CMake project,
