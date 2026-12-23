@@ -17,6 +17,6 @@
 - [x] Package an Arduino library that works without a Rust toolchain.
   (Prebuilt ESP32/ESP32-P4 archives, M5Unified example; Arduino CLI clean
   build and Basic/Tab5 hardware checks.)
-- [ ] Extend visual programming support to Basic.
+- [x] Extend visual programming support to Basic (text/clear via host bridge).
 
 Plans may change. What would you build with MOQT on M5Stack?

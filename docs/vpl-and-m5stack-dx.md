@@ -62,17 +62,17 @@ VPLs can reuse the same bridge/device surface.
   screen, wait, repeat) that connects to the bridge over WebSocket and runs a
   simple block interpreter in the browser. Blockly is loaded from unpkg.com
   for now, so loading the page needs network access.
-- `firmware-tab5-vpl` in the demo repository: Tab5 agent that connects with
-  the existing NVS config, subscribes to `moqumoqu/vpl`, and renders `text`
-  or `clear` on the existing Tab5 display. Verified on the connected Tab5:
-  host bridge -> relay -> device delivered and logged `text`/`clear`
-  commands, and the Blockly page was checked headlessly in Firefox.
+- `firmware-tab5-vpl` and `firmware-vpl` (Basic) in the demo repository:
+  agents that connect with the existing NVS config, subscribe to
+  `moqumoqu/vpl`, and render `text` or `clear` on the board display. Tab5 was
+  verified with the host bridge and the Blockly page; Basic was verified on
+  hardware with the host bridge delivering `text Hello Basic` and `clear`.
 
 This is deliberately a thin vertical slice, not the reusable library yet:
 
-- Only Tab5 agent is implemented so far; the Basic agent is still to do.
-- Only text/clear commands exist; no color/shape/audio/input events or
-  device-to-VPL events yet.
+- Tab5 and Basic agents are implemented; device-to-VPL events (for example
+  Basic Button A, Tab5 touch, connection status) are still to do.
+- Only text/clear commands exist; no color/shape/audio/input events yet.
 - Bridge and agent now use the shared high-level MOQT session API
   (`Session::connect` + `publish_track` in the bridge;
   `Session::connect_with_limits` + `subscribe` in the Tab5 agent). The API
@@ -294,10 +294,10 @@ expose tokens, TLS, NVS, raw sockets, byte buffers or QUIC streams directly.
    M5Stack developer even if VPL never happens.
 2. **Sketch the board/capability abstraction for Basic and Tab5 only** based
    on that API; keep board C shims and media code outside the core library.
-3. **Extend the first host-bridge slice**: add a Basic agent, device-to-VPL
-   events (button/touch/error), and a small capability command set
-   (text/color/shape/sound). Keep the WebSocket command protocol generic
-   enough for a Scratch-compatible extension and other VPL front ends.
+3. **Extend the first host-bridge slice**: Basic agent text/clear is done;
+   next add device-to-VPL events (button/touch/error), and a small capability
+   command set (text/color/shape/sound). Keep the WebSocket command protocol
+   generic enough for a Scratch-compatible extension and other VPL front ends.
 4. Revisit standalone/dynamic loading only after answering: is standalone
    operation required, and is compile/flash per change acceptable for the
    first VPL release?
@@ -305,6 +305,9 @@ expose tokens, TLS, NVS, raw sockets, byte buffers or QUIC streams directly.
 Decisions adopted so far:
 
 - First VPL prototype uses Blockly; official Scratch is not required now.
+- Internal presentation feedback suggested UIFlow/UiFlow2 as a desirable
+  frontend; evaluate how MOQT blocks or an extension can be exposed to
+  UIFlow after the host-bridge and device-event slice.
 - First execution model is PC/browser + local bridge (device stays a generic
   agent, no VM on Basic).
 - Supported hardware remains Basic + Tab5 only for now.

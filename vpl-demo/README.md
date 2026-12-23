@@ -69,10 +69,17 @@ is back. The Tab5 agent renders a disconnected state and retries after its
 session ends; an abruptly lost relay can take up to the QUIC idle timeout
 (~30s) to be noticed.
 
+The Basic agent is built the same way from the demo repository:
+
+```sh
+(cd firmware && cargo build --bin firmware-vpl)
+# flash target/xtensa-esp32-espidf/debug/firmware-vpl as the Basic app image
+```
+
 Start the bridge before the device so the `moqumoqu/vpl` track exists; the
 device subscribes with NextObject and retries every 2 seconds. Wait for the
 device monitor to show `Subscribed to VPL track`, then press **Run** in the
 Blockly page (or send commands over a WebSocket client). The agent logs
-`VPL command: ...` and renders `text <message>` / `clear` on the Tab5
-display. Restore the normal `firmware-tab5` binary afterwards to return to
-Bad Apple playback.
+`VPL command: ...` and renders `text <message>` / `clear` on the board
+display. Restore the normal `firmware-tab5` / Basic firmware afterwards to
+return to Bad Apple playback.

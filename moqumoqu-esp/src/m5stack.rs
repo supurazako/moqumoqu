@@ -96,6 +96,11 @@ impl TextSession {
                 .await?,
         ))
     }
+
+    /// Wait until the underlying relay session disconnects.
+    pub async fn wait_disconnected(&self) -> noq::ConnectionError {
+        self.0.wait_disconnected().await
+    }
 }
 pub struct TextTrack(Subscription);
 impl TextTrack {
