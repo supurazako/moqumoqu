@@ -8,14 +8,11 @@
 - `moqumoqu-config-generator.html`: local browser page that creates
   `MoqumoquConfig.h` for the `TextNotifyConfig` example. It runs entirely in
   the browser and does not upload credentials.
-- `open-config-generator.command`: macOS launcher for the HTML generator
-  (double-click in Finder). On other systems open the HTML file directly in a
-  browser.
 
 Typical flow:
 
 ```sh
-cd ~/Documents/Arduino/libraries/Moqumoqu/tools
+cd <sketchbook>/libraries/Moqumoqu/tools
 ./make-relay-cert.sh 192.168.0.182 ~/moqumoqu-relay
 ```
 

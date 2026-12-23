@@ -15,6 +15,15 @@ toolchain.
 The archive for each MCU is in `src/{build.mcu}` (`src/esp32` and
 `src/esp32p4`), as required by the Arduino library specification.
 
+The paths below use `<sketchbook>` for the Arduino sketchbook folder
+configured in Arduino IDE Preferences. Common defaults:
+
+| OS | Sketchbook folder |
+|---|---|
+| macOS | `~/Documents/Arduino` |
+| Windows | `%USERPROFILE%\Documents\Arduino` |
+| Linux | `~/Arduino` |
+
 ## Install and build
 
 1. Install the ESP32 board package **3.3.13** and the **M5Unified 0.3.1**
@@ -51,7 +60,7 @@ and most Linux systems). No Python or Serial Monitor commands are required.
    certificate). The helper ships inside the installed library:
 
    ```sh
-   cd ~/Documents/Arduino/libraries/Moqumoqu/tools
+   cd <sketchbook>/libraries/Moqumoqu/tools
    ./make-relay-cert.sh 192.168.0.182 ~/moqumoqu-relay
    ```
 
@@ -66,14 +75,13 @@ and most Linux systems). No Python or Serial Monitor commands are required.
    `relay/README.md` or `demo/README.md`).
 
 2. **Generate `MoqumoquConfig.h` in a browser.** Open
-   `~/Documents/Arduino/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
-   directly in a browser. On macOS you can double-click
-   `open-config-generator.command` in the same folder. Fill in the Wi-Fi
-   SSID/password and relay address, select `relay-cert.der` (or a PEM
-   certificate), and save the downloaded `MoqumoquConfig.h` into:
+   `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
+   directly in any browser. Fill in the Wi-Fi SSID/password and relay
+   address, select `relay-cert.der` (or a PEM certificate), and save the
+   downloaded `MoqumoquConfig.h` into:
 
    ```text
-   ~/Documents/Arduino/libraries/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
+   <sketchbook>/libraries/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
    ```
 
    The page runs locally and does not upload anything. Do not commit the
