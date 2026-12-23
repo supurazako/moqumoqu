@@ -22,7 +22,10 @@
 <h1>Moqumoqu USB provisioning</h1>
 <p class="note">Uses the Web Serial API (Chrome/Edge/Opera on desktop). Credentials and the
 certificate are sent directly over USB to the board and are not uploaded anywhere.
-This page writes the same NVS configuration as <code>tools/provision.py</code>.</p>
+The relay certificate is fetched automatically from
+<code>http://&lt;relay&gt;/relay-cert.der</code>, so you do not need to find or copy
+a certificate file. This page writes the same NVS configuration as
+<code>tools/provision.py</code>.</p>
 
 <label for="ssid">Wi-Fi SSID</label>
 <input id="ssid" autocomplete="off" placeholder="miyamoto_2G">
@@ -33,11 +36,10 @@ This page writes the same NVS configuration as <code>tools/provision.py</code>.<
 <label for="relay">Relay address (host:port)</label>
 <input id="relay" autocomplete="off" value="192.168.0.182:14434">
 
-<label for="cert">Relay certificate (DER or PEM)</label>
-<input id="cert" type="file" accept=".der,.pem,.crt,.cer,.bin">
-
 <details>
   <summary>Advanced</summary>
+  <label for="cert">Relay certificate file (optional; fetched from relay if empty)</label>
+  <input id="cert" type="file" accept=".der,.pem,.crt,.cer,.bin">
   <label for="auth_token">Auth token (optional, managed relay)</label>
   <input id="auth_token" autocomplete="off">
 </details>
@@ -77,12 +79,32 @@ function decodePem(text) {
   return der;
 }
 
-async function readCertificate(file) {
-  const raw = new Uint8Array(await file.arrayBuffer());
+function parseCertificate(raw) {
   const text = new TextDecoder().decode(raw);
   const der = text.includes("-----BEGIN CERTIFICATE-----") ? decodePem(text) : raw;
   if (!der.length || der[0] !== 0x30) throw new Error("Certificate is not a DER sequence");
   return der;
+}
+
+async function readCertificate(file) {
+  return parseCertificate(new Uint8Array(await file.arrayBuffer()));
+}
+
+function certUrlFor(relay) {
+  const url = new URL("http://" + relay);
+  return url.protocol + "//" + url.host + "/relay-cert.der";
+}
+
+async function fetchCertificate(relay) {
+  const url = certUrlFor(relay);
+  let response;
+  try {
+    response = await fetch(url, { cache: "no-store" });
+  } catch (error) {
+    throw new Error("Could not reach " + url + " (" + error.message + "). Check that the relay is running and reachable from this computer.");
+  }
+  if (!response.ok) throw new Error("Relay returned HTTP " + response.status + " for " + url);
+  return parseCertificate(new Uint8Array(await response.arrayBuffer()));
 }
 
 function toHex(der) {
@@ -173,10 +195,10 @@ provisionBtn.addEventListener("click", async () => {
     const file = document.getElementById("cert").files[0];
     if (!ssid) throw new Error("SSID is required");
     if (!relay) throw new Error("Relay address is required");
-    if (!file) throw new Error("Select the relay certificate file");
     if (/\s/.test(relay)) throw new Error("Relay address must not contain whitespace");
     if (authToken && !/^[!-~]+$/.test(authToken)) throw new Error("Auth token must be visible ASCII without spaces");
-    const der = await readCertificate(file);
+    statusEl.textContent = file ? "Reading certificate file..." : "Fetching certificate from relay...";
+    const der = file ? await readCertificate(file) : await fetchCertificate(relay);
     const commands = buildCommands(ssid, password, relay, der, authToken);
 
     logEl.textContent = "";

@@ -8,7 +8,7 @@ moqumoqu = { path = "../moqumoqu" }
 noq = "1.5.0"
 rustls = { version = "0.23", features = ["ring"] }
 rcgen = "0.14.12"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync", "signal", "io-util"] }
 bytes = "1"
 log = "0.4"
 env_logger = "0.11"

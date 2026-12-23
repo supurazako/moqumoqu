@@ -19,7 +19,9 @@
 </head>
 <body>
 <h1>MoqumoquConfig.h generator</h1>
-<p class="note">This page runs locally in your browser. It does not upload files or credentials anywhere.
+<p class="note">This page runs locally in your browser. It fetches the relay certificate
+automatically from <code>http://&lt;relay&gt;/relay-cert.der</code>, so you do not need
+to find or copy a certificate file. It does not upload credentials anywhere.
 The generated header contains secrets: do not commit it.</p>
 
 <label for="ssid">Wi-Fi SSID</label>
@@ -31,8 +33,11 @@ The generated header contains secrets: do not commit it.</p>
 <label for="relay">Relay address (host:port)</label>
 <input id="relay" autocomplete="off" value="192.168.0.182:14434">
 
-<label for="cert">Relay certificate (DER or PEM)</label>
-<input id="cert" type="file" accept=".der,.pem,.crt,.cer,.bin">
+<details>
+  <summary>Advanced: use a certificate file instead of fetching it</summary>
+  <label for="cert">Relay certificate (DER or PEM)</label>
+  <input id="cert" type="file" accept=".der,.pem,.crt,.cer,.bin">
+</details>
 
 <button id="generate" type="button">Generate MoqumoquConfig.h</button>
 <div id="status" role="status"></div>
@@ -63,12 +68,32 @@ function decodePem(text) {
   return der;
 }
 
-async function readCertificate(file) {
-  const raw = new Uint8Array(await file.arrayBuffer());
+function parseCertificate(raw) {
   const text = new TextDecoder().decode(raw);
   const der = text.includes("-----BEGIN CERTIFICATE-----") ? decodePem(text) : raw;
   if (!der.length || der[0] !== 0x30) throw new Error("Certificate is not a DER sequence");
   return der;
+}
+
+async function readCertificate(file) {
+  return parseCertificate(new Uint8Array(await file.arrayBuffer()));
+}
+
+function certUrlFor(relay) {
+  const url = new URL("http://" + relay);
+  return url.protocol + "//" + url.host + "/relay-cert.der";
+}
+
+async function fetchCertificate(relay) {
+  const url = certUrlFor(relay);
+  let response;
+  try {
+    response = await fetch(url, { cache: "no-store" });
+  } catch (error) {
+    throw new Error("Could not reach " + url + " (" + error.message + "). Check that the relay is running and reachable from this computer.");
+  }
+  if (!response.ok) throw new Error("Relay returned HTTP " + response.status + " for " + url);
+  return parseCertificate(new Uint8Array(await response.arrayBuffer()));
 }
 
 function buildHeader(ssid, password, relay, der) {
@@ -111,8 +136,8 @@ document.getElementById("generate").addEventListener("click", async () => {
     const file = document.getElementById("cert").files[0];
     if (!ssid) throw new Error("SSID is required");
     if (!relay) throw new Error("Relay address is required");
-    if (!file) throw new Error("Select the relay certificate file");
-    const der = await readCertificate(file);
+    statusEl.textContent = file ? "Reading certificate file..." : "Fetching certificate from relay...";
+    const der = file ? await readCertificate(file) : await fetchCertificate(relay);
     const header = buildHeader(ssid, password, relay, der);
     previewEl.textContent = header;
     previewEl.style.display = "block";

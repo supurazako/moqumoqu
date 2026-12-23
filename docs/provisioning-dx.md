@@ -60,11 +60,14 @@ options are:
   the browser generator and relay binary are the cross-platform tools.
 - Added `arduino/Moqumoqu/tools/provision.html`, a Chrome/Edge Web Serial
   page for NVS provisioning without Python or a serial terminal.
+- The relay serves its public certificate over HTTP on the same port
+  (`GET /relay-cert.der`); both browser tools fetch it automatically from the
+  relay address, so beginners no longer select or copy certificate files.
 - Kept NVS provisioning and `TextNotify` as the production path.
 
 ## Next steps
 
 - Try the config-header example on Basic/Tab5 hardware.
-- Prototype a captive-portal or Web Serial provisioner for Wi-Fi/relay and
-  certificate-file setup without recompiling the sketch.
+- Prototype a captive-portal or Web Serial provisioner for Wi-Fi/relay setup
+  without recompiling the sketch (Web Serial is already available).
 - Revisit UIFlow/M5Burner-style setup if UIFlow integration becomes a goal.

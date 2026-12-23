@@ -41,6 +41,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut key_file = None;
     let mut identity_dir = None;
     let mut cert_ip = None;
+    let mut cert_http = None;
+    let mut no_cert_http = false;
     let mut auth_file = None;
     let mut upstream_addrs = Vec::new();
     let mut upstream_cert_file = None;
@@ -63,6 +65,15 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 ));
             }
             "--cert-ip" => cert_ip = Some(args.next().ok_or("--cert-ip needs a value")?),
+            "--cert-http" => {
+                cert_http = Some(
+                    args.next()
+                        .ok_or("--cert-http needs an addr:port")?
+                        .parse()
+                        .map_err(|_| "--cert-http needs an addr:port")?,
+                );
+            }
+            "--no-cert-http" => no_cert_http = true,
             "--auth-file" => auth_file = Some(args.next().ok_or("--auth-file needs a value")?),
             "--upstream" => {
                 upstream_addrs.push(
@@ -179,6 +190,13 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     let certs: Vec<CertificateDer<'static>> =
         CertificateDer::pem_file_iter(&cert_file)?.collect::<Result<_, _>>()?;
+    let cert_der = Arc::new(
+        certs
+            .first()
+            .ok_or("relay certificate file contains no certificate")?
+            .as_ref()
+            .to_vec(),
+    );
     let key = PrivateKeyDer::from_pem_file(&key_file)?;
     let mut tls = rustls::ServerConfig::builder()
         .with_no_client_auth()
@@ -191,12 +209,41 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let quic = noq::crypto::rustls::QuicServerConfig::try_from(tls)?;
     let server_config = noq::ServerConfig::with_crypto(Arc::new(quic));
     let endpoint = noq::Endpoint::server(server_config, bind_addr)?;
+    let local_addr = endpoint.local_addr()?;
     log::info!(
         "relay listening on {} (ALPN {}, max sessions {})",
-        endpoint.local_addr()?,
+        local_addr,
         String::from_utf8_lossy(moqumoqu::ALPN),
         max_sessions
     );
+    if !no_cert_http {
+        let http_addr =
+            cert_http.unwrap_or_else(|| SocketAddr::new(bind_addr.ip(), local_addr.port()));
+        match tokio::net::TcpListener::bind(http_addr).await {
+            Ok(listener) => {
+                log::info!(
+                    "certificate HTTP on {} (GET /relay-cert.der)",
+                    listener.local_addr()?
+                );
+                let display_ip = if http_addr.ip().is_unspecified() {
+                    detect_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+                } else {
+                    http_addr.ip()
+                };
+                log::info!(
+                    "certificate download URL: http://{}:{}/relay-cert.der",
+                    display_ip,
+                    http_addr.port()
+                );
+                tokio::spawn(serve_cert_http(listener, cert_der));
+            }
+            Err(error) => {
+                log::warn!(
+                    "certificate HTTP listener on {http_addr} failed: {error} (pass --cert-http <addr:port> or --no-cert-http)"
+                );
+            }
+        }
+    }
 
     let state = Arc::new(tokio::sync::RwLock::new(state::RelayState::new()));
     {
@@ -311,9 +358,7 @@ fn spawn_auth_reload(path: PathBuf, state: state::Shared) {
             let new_policy = match policy::AuthPolicy::load(&path) {
                 Ok(policy) => Arc::new(policy),
                 Err(error) => {
-                    log::warn!(
-                        "auth policy reload failed: {error}; keeping existing policy"
-                    );
+                    log::warn!("auth policy reload failed: {error}; keeping existing policy");
                     continue;
                 }
             };
@@ -350,6 +395,42 @@ fn spawn_auth_reload(path: PathBuf, state: state::Shared) {
 fn spawn_auth_reload(path: PathBuf, state: state::Shared) {
     let _ = (path, state);
     log::warn!("SIGHUP auth policy reload is only supported on Unix");
+}
+
+async fn serve_cert_http(listener: tokio::net::TcpListener, der: Arc<Vec<u8>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    loop {
+        let Ok((mut stream, _peer)) = listener.accept().await else {
+            break;
+        };
+        let der = der.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1024];
+            let read =
+                tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
+                    .await;
+            let Ok(Ok(n)) = read else {
+                return;
+            };
+            let request = String::from_utf8_lossy(&buf[..n]);
+            let mut parts = request.lines().next().unwrap_or("").split_whitespace();
+            let method = parts.next().unwrap_or("");
+            let path = parts.next().unwrap_or("");
+            let (status, content_type, body): (&str, &str, &[u8]) = match (method, path) {
+                ("GET", "/relay-cert.der") => ("200 OK", "application/pkix-cert", der.as_slice()),
+                ("OPTIONS", _) => ("204 No Content", "text/plain", b""),
+                _ => ("404 Not Found", "text/plain", b"not found\n"),
+            };
+            let header = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes()).await;
+            let _ = stream.write_all(body).await;
+            let _ = stream.shutdown().await;
+        });
+    }
 }
 
 async fn shutdown_signal() {
@@ -452,11 +533,7 @@ fn detect_local_ip() -> Option<IpAddr> {
     socket.local_addr().ok().map(|addr| addr.ip())
 }
 
-fn write_identity_file(
-    path: &Path,
-    contents: &[u8],
-    private: bool,
-) -> std::io::Result<()> {
+fn write_identity_file(path: &Path, contents: &[u8], private: bool) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -475,6 +552,7 @@ fn print_usage() {
     eprintln!(
         "usage: relay [--cert-file <pem> --key-file <pem> | --identity-dir <dir>] \
          [--cert-ip <ip>] [--bind <addr:port>] \
+         [--cert-http <addr:port>] [--no-cert-http] \
          [--auth-file <path>] [--upstream <addr:port>]... --upstream-cert-file <der> \
          [--upstream-authority <name>] [--publish-upstream] \
          [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>] \

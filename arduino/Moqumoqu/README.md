@@ -53,8 +53,8 @@ arduino-cli compile --fqbn 'esp32:esp32:m5stack_tab5' \
 
 ### Development quick start: generated config header
 
-This path needs only Arduino IDE, a browser, and `openssl` (built into macOS
-and most Linux systems). No Python or Serial Monitor commands are required.
+This path needs only Arduino IDE and a browser. No Python, openssl, certificate
+files or Serial Monitor commands are required.
 
 1. **Start the relay with an auto-generated identity** (skip if you already
    have a relay certificate). The relay is a Rust binary from this
@@ -71,24 +71,29 @@ and most Linux systems). No Python or Serial Monitor commands are required.
 
    - `~/moqumoqu-relay/relay-key.pem` (keep private; used by the relay)
    - `~/moqumoqu-relay/relay-cert.pem` (used by the relay)
-   - `~/moqumoqu-relay/relay-cert.der` (the pin you select below)
+   - `~/moqumoqu-relay/relay-cert.der` (also served over HTTP for setup)
 
+   The relay also serves the public certificate on the same port over TCP:
+   `http://<relay-address>/relay-cert.der`. The browser tools fetch it
+   automatically, so you never need to find or copy `relay-cert.der`.
    Running `relay --bind 0.0.0.0:14434` without `--identity-dir` uses
    `./relay-identity` by default. Existing `--cert-file`/`--key-file` options
-   continue to work.
+   continue to work; use `--cert-http <addr:port>` to change the certificate
+   HTTP address or `--no-cert-http` to disable it.
 
 2. **Generate `MoqumoquConfig.h` in a browser.** Open
    `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
    directly in any browser. Fill in the Wi-Fi SSID/password and relay
-   address, select `relay-cert.der` (or a PEM certificate), and save the
+   address; the page fetches the relay certificate automatically. Save the
    downloaded `MoqumoquConfig.h` into:
 
    ```text
    <sketchbook>/libraries/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
    ```
 
-   The page runs locally and does not upload anything. Do not commit the
-   generated header; it contains secrets.
+   The page runs locally and does not upload anything. If the relay cannot be
+   reached, the Advanced section still allows selecting a certificate file.
+   Do not commit the generated header; it contains secrets.
 
 3. **Upload the example.** Restart Arduino IDE, open
    `File > Examples > Moqumoqu > TextNotifyConfig`, select the Basic board
@@ -119,11 +124,13 @@ The easiest cross-platform way is the browser provisioner:
    Chrome/Edge/Opera on desktop (Web Serial API).
 2. Reset the board with a sketch that waits in provisioning mode (or an
    empty NVS) so it prints `MOQUMOQU_PROVISION_READY`.
-3. Fill in SSID/password/relay, select the relay certificate (DER or PEM),
-   click **Connect USB & Provision**, and choose the board's serial port.
+3. Fill in SSID/password/relay; the page fetches the relay certificate
+   automatically. Click **Connect USB & Provision** and choose the board's
+   serial port.
 
 The page sends the same commands as `tools/provision.py` directly over USB
-and does not upload credentials anywhere. If the browser blocks Web Serial on
+and does not upload credentials anywhere. An optional certificate file can
+still be selected under Advanced if the relay is not reachable. If the browser blocks Web Serial on
 `file://`, serve the library folder from localhost or HTTPS.
 
 For automation/CLI, from the repository root:

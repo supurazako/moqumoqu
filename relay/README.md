@@ -26,6 +26,12 @@ SAN when the bind address is `0.0.0.0` and automatic detection is not right.
 Explicit `--cert-file`/`--key-file` paths are still supported (and are also
 generated if both files are missing).
 
+The relay also serves the public certificate over plain HTTP on the same
+port over TCP (`GET /relay-cert.der`, with CORS enabled) so browser setup
+tools can fetch it from the relay address. Use `--cert-http <addr:port>` to
+bind a different TCP address or `--no-cert-http` to disable it. The private
+key is never served.
+
 ## Scoped token authorization
 
 Pass `--auth-file <path>` to enable application-layer authorization. Without
