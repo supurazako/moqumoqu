@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moqumoqu USB provisioning</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 820px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.4rem; }
+  label { display: block; margin: 0.8rem 0 0.2rem; font-weight: 600; }
+  input, select { width: 100%; box-sizing: border-box; padding: 0.5rem; font: inherit; }
+  button { margin-top: 1.2rem; margin-right: 0.5rem; padding: 0.6rem 1rem; font: inherit; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .note { background: #f4f4f4; border-left: 4px solid #777; padding: 0.7rem 0.9rem; }
+  #status { margin-top: 1rem; font-weight: 600; white-space: pre-wrap; }
+  #log { background: #111; color: #eee; padding: 1rem; overflow: auto; height: 18rem; white-space: pre-wrap; display: none; }
+  details { margin-top: 1rem; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Moqumoqu USB provisioning</h1>
+<p class="note">Uses the Web Serial API (Chrome/Edge/Opera on desktop). Credentials and the
+certificate are sent directly over USB to the board and are not uploaded anywhere.
+This page writes the same NVS configuration as <code>tools/provision.py</code>.</p>
+
+<label for="ssid">Wi-Fi SSID</label>
+<input id="ssid" autocomplete="off" placeholder="miyamoto_2G">
+
+<label for="password">Wi-Fi password</label>
+<input id="password" autocomplete="off" placeholder="password">
+
+<label for="relay">Relay address (host:port)</label>
+<input id="relay" autocomplete="off" value="192.168.0.182:14434">
+
+<label for="cert">Relay certificate (DER or PEM)</label>
+<input id="cert" type="file" accept=".der,.pem,.crt,.cer,.bin">
+
+<details>
+  <summary>Advanced</summary>
+  <label for="auth_token">Auth token (optional, managed relay)</label>
+  <input id="auth_token" autocomplete="off">
+</details>
+
+<button id="provision" type="button">Connect USB &amp; Provision</button>
+<button id="disconnect" type="button" disabled>Disconnect</button>
+<div id="status" role="status"></div>
+<pre id="log"></pre>
+
+<script>
+const statusEl = document.getElementById("status");
+const logEl = document.getElementById("log");
+const provisionBtn = document.getElementById("provision");
+const disconnectBtn = document.getElementById("disconnect");
+
+let port = null;
+let reader = null;
+let writer = null;
+let readLoopPromise = null;
+let rxBuffer = "";
+const decoder = new TextDecoder();
+
+function appendLog(text) {
+  logEl.hidden = false;
+  logEl.textContent += text;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function decodePem(text) {
+  const base64 = text
+    .replace(/-----BEGIN CERTIFICATE-----/g, "")
+    .replace(/-----END CERTIFICATE-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(base64);
+  const der = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) der[i] = binary.charCodeAt(i);
+  return der;
+}
+
+async function readCertificate(file) {
+  const raw = new Uint8Array(await file.arrayBuffer());
+  const text = new TextDecoder().decode(raw);
+  const der = text.includes("-----BEGIN CERTIFICATE-----") ? decodePem(text) : raw;
+  if (!der.length || der[0] !== 0x30) throw new Error("Certificate is not a DER sequence");
+  return der;
+}
+
+function toHex(der) {
+  let out = "";
+  for (const byte of der) out += byte.toString(16).padStart(2, "0");
+  return out;
+}
+
+function buildCommands(ssid, password, relay, der, authToken) {
+  const certHex = toHex(der);
+  return [
+    [`set ssid ${ssid}`, "MOQUMOQU_OK ssid set"],
+    [`set password ${password}`, "MOQUMOQU_OK password set"],
+    [`set relay ${relay}`, "MOQUMOQU_OK relay set"],
+    [`set cert ${certHex}`, "MOQUMOQU_OK cert set"],
+    ["set delivery_mode subgroup", "MOQUMOQU_OK delivery_mode set"],
+    ["set audio_only 0", "MOQUMOQU_OK audio_only set"],
+    ["set video_filter next", "MOQUMOQU_OK video_filter set"],
+    [authToken ? `set auth_token ${authToken}` : "set auth_token", "MOQUMOQU_OK auth_token set"],
+    ["commit", "MOQUMOQU_COMMITTED"],
+  ];
+}
+
+async function readLoop() {
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const text = decoder.decode(value, { stream: true });
+      rxBuffer += text;
+      appendLog(text);
+    }
+  } catch (error) {
+    if (port) appendLog("\n[read error: " + error.message + "]\n");
+  }
+}
+
+async function waitFor(expected, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (rxBuffer.includes(expected)) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("timed out waiting for: " + expected);
+}
+
+async function sendLine(line, expected, timeoutMs = 5000) {
+  rxBuffer = "";
+  const payload = new TextEncoder().encode(line + "\n");
+  await writer.write(payload);
+  await waitFor(expected, timeoutMs);
+}
+
+async function closePort() {
+  try { if (reader) await reader.cancel(); } catch (_) {}
+  try { if (reader) reader.releaseLock(); } catch (_) {}
+  try { if (writer) writer.releaseLock(); } catch (_) {}
+  try { if (port) await port.close(); } catch (_) {}
+  reader = null;
+  writer = null;
+  port = null;
+  readLoopPromise = null;
+  disconnectBtn.disabled = true;
+}
+
+async function connectPort() {
+  if (!("serial" in navigator)) {
+    throw new Error("Web Serial is not available. Use Chrome/Edge/Opera on desktop, and open this page via https:// or localhost if the browser blocks file://.");
+  }
+  port = await navigator.serial.requestPort();
+  await port.open({ baudRate: 115200 });
+  reader = port.readable.getReader();
+  writer = port.writable.getWriter();
+  rxBuffer = "";
+  readLoopPromise = readLoop();
+  disconnectBtn.disabled = false;
+}
+
+provisionBtn.addEventListener("click", async () => {
+  provisionBtn.disabled = true;
+  statusEl.textContent = "Connecting...";
+  try {
+    const ssid = document.getElementById("ssid").value;
+    const password = document.getElementById("password").value;
+    const relay = document.getElementById("relay").value.trim();
+    const authToken = document.getElementById("auth_token").value.trim();
+    const file = document.getElementById("cert").files[0];
+    if (!ssid) throw new Error("SSID is required");
+    if (!relay) throw new Error("Relay address is required");
+    if (!file) throw new Error("Select the relay certificate file");
+    if (/\s/.test(relay)) throw new Error("Relay address must not contain whitespace");
+    if (authToken && !/^[!-~]+$/.test(authToken)) throw new Error("Auth token must be visible ASCII without spaces");
+    const der = await readCertificate(file);
+    const commands = buildCommands(ssid, password, relay, der, authToken);
+
+    logEl.textContent = "";
+    await connectPort();
+    statusEl.textContent = "Checking provisioning mode...";
+    await sendLine("status", "MOQUMOQU_OK status", 5000);
+
+    for (let i = 0; i < commands.length; i++) {
+      const [line, expected] = commands[i];
+      statusEl.textContent = `Sending command ${i + 1}/${commands.length}...`;
+      await sendLine(line, expected, i === commands.length - 1 ? 10000 : 5000);
+    }
+    statusEl.textContent = "Provisioning committed. The device will now connect.";
+  } catch (error) {
+    statusEl.textContent = "Error: " + error.message;
+  } finally {
+    provisionBtn.disabled = false;
+  }
+});
+
+disconnectBtn.addEventListener("click", async () => {
+  statusEl.textContent = "Disconnecting...";
+  await closePort();
+  statusEl.textContent = "Disconnected.";
+});
+</script>
+</body>
+</html>

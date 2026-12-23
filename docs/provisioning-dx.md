@@ -58,6 +58,8 @@ options are:
   Linux.
 - Removed the macOS-only `.command` launcher and shell certificate helper;
   the browser generator and relay binary are the cross-platform tools.
+- Added `arduino/Moqumoqu/tools/provision.html`, a Chrome/Edge Web Serial
+  page for NVS provisioning without Python or a serial terminal.
 - Kept NVS provisioning and `TextNotify` as the production path.
 
 ## Next steps

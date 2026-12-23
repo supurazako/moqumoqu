@@ -111,8 +111,22 @@ but it compiles secrets into the firmware, so use it for development only.
 
 The `TextNotify` example loads Wi-Fi credentials, the relay address and the
 pinned relay certificate from the `moqumoqu` NVS namespace, the same
-namespace used by the ESP-IDF firmware. Provision NVS over USB serial before
-first use, for example from the repository root:
+namespace used by the ESP-IDF firmware.
+
+The easiest cross-platform way is the browser provisioner:
+
+1. Open `<sketchbook>/libraries/Moqumoqu/tools/provision.html` in
+   Chrome/Edge/Opera on desktop (Web Serial API).
+2. Reset the board with a sketch that waits in provisioning mode (or an
+   empty NVS) so it prints `MOQUMOQU_PROVISION_READY`.
+3. Fill in SSID/password/relay, select the relay certificate (DER or PEM),
+   click **Connect USB & Provision**, and choose the board's serial port.
+
+The page sends the same commands as `tools/provision.py` directly over USB
+and does not upload credentials anywhere. If the browser blocks Web Serial on
+`file://`, serve the library folder from localhost or HTTPS.
+
+For automation/CLI, from the repository root:
 
 ```sh
 python3 tools/provision.py --port /dev/ttyACM0 --env-file firmware/.env

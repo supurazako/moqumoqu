@@ -3,6 +3,9 @@
 - `moqumoqu-config-generator.html`: local browser page that creates
   `MoqumoquConfig.h` for the `TextNotifyConfig` example. It runs entirely in
   the browser and does not upload credentials.
+- `provision.html`: browser Web Serial provisioner for the NVS-based
+  `TextNotify` path. Sends the same Wi-Fi/relay/certificate commands as
+  `tools/provision.py` over USB without Python.
 
 Typical flow:
 
