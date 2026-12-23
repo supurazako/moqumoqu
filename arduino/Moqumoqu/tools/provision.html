@@ -317,7 +317,11 @@ provisionBtn.addEventListener("click", async () => {
     }
     statusEl.textContent = "Provisioning committed. The device will now connect.";
   } catch (error) {
-    statusEl.textContent = "Error: " + error.message;
+    let message = error.message;
+    if (message.includes("timed out waiting for: MOQUMOQU_OK status")) {
+      message += "\nThe board did not answer the provisioning console. Upload the TextNotify example, and to re-provision a board that already has settings, hold button A while resetting it until the display shows \"USB provisioning mode\".";
+    }
+    statusEl.textContent = "Error: " + message;
   } finally {
     provisionBtn.disabled = false;
   }

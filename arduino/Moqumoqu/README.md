@@ -51,93 +51,66 @@ arduino-cli compile --fqbn 'esp32:esp32:m5stack_tab5' \
 
 ## Provisioning Wi-Fi and relay settings
 
-### Development quick start: generated sketch
+### Start the relay
 
-This path needs only Arduino IDE and a browser. No Python, openssl, certificate
-files or Serial Monitor commands are required.
-
-1. **Start the relay with an auto-generated identity** (skip if you already
-   have a relay certificate). The relay is a Rust binary from this
-   repository (`cargo build -p relay` or a release build). Point it at a
-   directory; if no certificate exists there, it creates the key,
-   certificate and DER pin automatically:
-
-   ```sh
-   relay --bind 0.0.0.0:14434 --identity-dir ~/moqumoqu-relay
-   ```
-
-   Use the LAN IP that the board can reach. If the relay detects the wrong
-   address, add `--cert-ip 192.168.1.100`. The generated files are:
-
-   - `~/moqumoqu-relay/relay-key.pem` (keep private; used by the relay)
-   - `~/moqumoqu-relay/relay-cert.pem` (used by the relay)
-   - `~/moqumoqu-relay/relay-cert.der` (also served over HTTP for setup)
-
-   The relay also serves the public certificate on the same port over TCP:
-   `http://<relay-address>/relay-cert.der`, and prints a setup code derived
-   from the certificate fingerprint at startup, for example:
-
-   ```text
-   certificate setup code: 4F2A9-C1D7B
-   ```
-
-   Browser tools fetch the certificate over localhost when the relay runs on
-   the same computer. When the relay runs on another computer, enter this
-   setup code so the tool can verify the certificate it fetched. Running
-   `relay --bind 0.0.0.0:14434` without `--identity-dir` uses
-   `./relay-identity` by default. Existing `--cert-file`/`--key-file` options
-   continue to work; use `--cert-http <addr:port>` to change the certificate
-   HTTP address or `--no-cert-http` to disable it.
-
-2. **Generate a ready-to-upload sketch in a browser.** Open
-   `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
-   directly in any browser. Fill in the Wi-Fi SSID/password and relay
-   address. If the relay is on the same computer, the certificate is fetched
-   over localhost automatically. If the relay is on another computer, enter
-   the setup code printed in the relay's startup log. Click **Generate &
-   Download Sketch** to download `TextNotifyConfig.ino`.
-
-   The page runs locally and does not upload anything. If the relay cannot be
-   reached, the Advanced section still allows selecting a certificate file.
-   The generated sketch contains secrets: do not commit or share it.
-
-3. **Upload the sketch.** Open the downloaded `TextNotifyConfig.ino` in
-   Arduino IDE. If Arduino IDE asks to create a sketch folder and move the
-   file, accept. Select the Basic board options and upload. No file copying
-   into the library folder or IDE restart is needed.
-
-A command-line generator is also available for automation from the
-repository root:
+The relay is a Rust binary from this repository (`cargo build -p relay` or a
+release build). Point it at a directory; if no certificate exists there, it
+creates the key, certificate and DER pin automatically:
 
 ```sh
-python3 tools/make_arduino_config.py --env-file firmware/.env \
-  --out arduino/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
+relay --bind 0.0.0.0:14434 --identity-dir ~/moqumoqu-relay
 ```
 
-This matches the `arduino_secrets.h` pattern used by many Arduino examples,
-but it compiles secrets into the firmware, so use it for development only.
+Use the LAN IP that the board can reach. If the relay detects the wrong
+address, add `--cert-ip 192.168.1.100`. The generated files are:
 
-### NVS provisioning (recommended for field devices)
+- `~/moqumoqu-relay/relay-key.pem` (keep private; used by the relay)
+- `~/moqumoqu-relay/relay-cert.pem` (used by the relay)
+- `~/moqumoqu-relay/relay-cert.der` (also served over HTTP for setup)
+
+The relay serves the public certificate on the same port over TCP:
+`http://<relay-address>/relay-cert.der`, and prints a setup code derived from
+the certificate fingerprint at startup, for example:
+
+```text
+certificate setup code: 4F2A9-C1D7B
+```
+
+Browser tools fetch the certificate over localhost when the relay runs on the
+same computer. When the relay runs on another computer, enter this setup code
+so the tool can verify the certificate it fetched. Running
+`relay --bind 0.0.0.0:14434` without `--identity-dir` uses
+`./relay-identity` by default. Existing `--cert-file`/`--key-file` options
+continue to work; use `--cert-http <addr:port>` to change the certificate
+HTTP address or `--no-cert-http` to disable it.
+
+### Web Serial NVS provisioning (recommended)
 
 The `TextNotify` example loads Wi-Fi credentials, the relay address and the
-pinned relay certificate from the `moqumoqu` NVS namespace, the same
-namespace used by the ESP-IDF firmware.
+pinned relay certificate from the `moqumoqu` NVS namespace. Upload the sketch
+once; changing Wi-Fi or relay settings later only needs USB provisioning, not
+a rebuild.
 
-The easiest cross-platform way is the browser provisioner:
-
-1. Open `<sketchbook>/libraries/Moqumoqu/tools/provision.html` in
+1. Install the library, open `File > Examples > Moqumoqu > TextNotify` in
+   Arduino IDE, select the Basic board options, and upload it.
+2. Open `<sketchbook>/libraries/Moqumoqu/tools/provision.html` in
    Chrome/Edge/Opera on desktop (Web Serial API).
-2. Reset the board with a sketch that waits in provisioning mode (or an
-   empty NVS) so it prints `MOQUMOQU_PROVISION_READY`.
 3. Fill in SSID/password/relay. If the relay is on the same computer, the
    certificate is fetched over localhost; if it is on another computer, enter
-   the setup code printed in the relay's startup log. Click **Connect USB &
-   Provision** and choose the board's serial port.
+   the setup code printed in the relay's startup log.
+4. Click **Connect USB & Provision** and choose the board's serial port.
+   - A fresh board with empty NVS waits in provisioning mode and prints
+     `MOQUMOQU_PROVISION_READY`.
+   - To re-provision a board that already has settings, hold button A while
+     resetting/powering it until the display shows `USB provisioning mode`.
+     The `TextNotify` example calls `Moqumoqu::erase_config()`, which erases
+     only the `moqumoqu` NVS namespace, then waits in provisioning mode.
 
 The page sends the same commands as `tools/provision.py` directly over USB
 and does not upload credentials anywhere. An optional certificate file can
-still be selected under Advanced if the relay is not reachable. If the browser blocks Web Serial on
-`file://`, serve the library folder from localhost or HTTPS.
+still be selected under Advanced if the relay is not reachable. If the browser
+blocks Web Serial on `file://`, serve the library folder from localhost or
+HTTPS.
 
 For automation/CLI, from the repository root:
 
@@ -151,6 +124,30 @@ Serial/JTAG at 115200 baud on Tab5. On Basic, call `moq.begin()` before
 when NVS is empty. On Tab5, `begin()` configures Arduino `Serial` with a
 16 KB RX buffer and uses it for provisioning input/output. Once provisioning
 commits, the library connects and runs normally.
+
+### Alternative: generated self-contained sketch
+
+For development sketches that should not use NVS, the browser generator
+creates a ready-to-upload sketch with settings compiled in:
+
+1. Open `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
+   directly in any browser.
+2. Fill in SSID/password/relay (and the setup code when the relay is on
+   another computer). The page verifies the fetched certificate before using
+   it. Advanced allows selecting a certificate file if the relay is not
+   reachable.
+3. Click **Generate & Download Sketch**, open the downloaded
+   `TextNotifyConfig.ino` in Arduino IDE (accept the sketch-folder prompt),
+   select the Basic board options, and upload.
+
+The page runs locally and does not upload anything. The generated sketch
+contains secrets: do not commit or share it. A command-line generator is also
+available for automation from the repository root:
+
+```sh
+python3 tools/make_arduino_config.py --env-file firmware/.env \
+  --out arduino/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
+```
 
 ## API
 

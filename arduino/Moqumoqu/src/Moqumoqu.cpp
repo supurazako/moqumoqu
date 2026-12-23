@@ -1,6 +1,9 @@
 #include <Arduino.h>
 #include <cstring>
+#include "esp_err.h"
 #include "esp_pthread.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "Moqumoqu.h"
 
 // Connect needs roughly 44 KB of stack for the TLS/QUIC handshake on Basic.
@@ -45,6 +48,23 @@ static bool moq_platform_init() {
 #else
     return true;
 #endif
+}
+
+bool Moqumoqu::erase_config() {
+    esp_err_t err = nvs_flash_init();
+    if (err != ESP_OK && err != ESP_ERR_NVS_NO_FREE_PAGES) {
+        return false;
+    }
+    nvs_handle_t handle = 0;
+    if (nvs_open("moqumoqu", NVS_READWRITE, &handle) != ESP_OK) {
+        return false;
+    }
+    err = nvs_erase_all(handle);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err == ESP_OK;
 }
 
 bool Moqumoqu::begin() {

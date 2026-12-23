@@ -20,6 +20,9 @@ public:
 
     bool begin();
     bool begin(const MoqConfig &config);
+    // Erase the stored Wi-Fi/relay/certificate configuration from NVS so the
+    // next begin() enters USB provisioning mode. Call before begin().
+    static bool erase_config();
     bool subscribe(const char *ns, const char *track, MessageCallback callback = nullptr);
     bool publish_track(const char *ns, const char *track);
     bool publish(const char *text);

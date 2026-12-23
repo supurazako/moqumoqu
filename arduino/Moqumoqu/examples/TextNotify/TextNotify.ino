@@ -16,8 +16,18 @@ static void onMessage(const uint8_t *data, size_t length) {
 
 void setup() {
     M5.begin();
+    M5.update();
     M5.Display.setTextSize(2);
-    M5.Display.println("MOQT Arduino");
+    if (M5.BtnA.isPressed()) {
+        if (Moqumoqu::erase_config()) {
+            M5.Display.println("NVS cleared");
+            M5.Display.println("USB provisioning mode");
+        } else {
+            M5.Display.println("NVS erase failed");
+        }
+    } else {
+        M5.Display.println("MOQT Arduino");
+    }
     // Call begin() before Serial.begin(): if NVS is empty, begin() uses the
     // board's provisioning console (UART0 on Basic, USB Serial/JTAG on Tab5).
     if (!moq.begin()) {
@@ -27,6 +37,7 @@ void setup() {
         return;
     }
     Serial.begin(115200);
+    M5.Display.println("Connected");
     if (!moq.subscribe("demo", "message", onMessage)) {
         Serial.println("Moqumoqu subscribe failed");
         return;

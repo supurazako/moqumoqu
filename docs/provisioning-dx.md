@@ -60,6 +60,10 @@ options are:
   the browser generator and relay binary are the cross-platform tools.
 - Added `arduino/Moqumoqu/tools/provision.html`, a Chrome/Edge Web Serial
   page for NVS provisioning without Python or a serial terminal.
+- Made Web Serial NVS provisioning the recommended onboarding path and added
+  `Moqumoqu::erase_config()` plus a button-A hold trigger in `TextNotify` so
+  an already-provisioned board can re-enter provisioning mode without
+  erasing the whole flash.
 - The relay serves its public certificate over HTTP on the same port
   (`GET /relay-cert.der`) and logs a short setup code derived from the
   certificate's SHA-256 fingerprint. Browser tools fetch the certificate over
@@ -67,7 +71,8 @@ options are:
   setup code and verify the fetched certificate against it before use. This
   avoids unauthenticated remote certificate delivery while keeping certificate
   files out of the beginner flow.
-- Kept NVS provisioning and `TextNotify` as the production path.
+- Kept NVS provisioning and `TextNotify` as the primary path; the generated
+  self-contained sketch remains an alternative for development.
 
 ## Next steps
 
