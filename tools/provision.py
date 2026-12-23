@@ -8,7 +8,7 @@ serial provisioning mode and prints `MOQUMOQU_PROVISION_READY`.
 Examples:
   ./tools/provision.py --env-file firmware/.env
   ./tools/provision.py --port /dev/ttyACM0 --ssid home --password secret \
-      --relay 192.168.0.182:14434 --cert relay-identity/relay-cert.der
+      --relay 192.168.1.100:14434 --cert relay-identity/relay-cert.der
   ./tools/provision.py --env-file firmware/.env --reset
 
 `--reset` erases the NVS region (0x9000, 0x6000) through espflash before

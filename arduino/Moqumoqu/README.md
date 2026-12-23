@@ -67,7 +67,7 @@ files or Serial Monitor commands are required.
    ```
 
    Use the LAN IP that the board can reach. If the relay detects the wrong
-   address, add `--cert-ip 192.168.0.182`. The generated files are:
+   address, add `--cert-ip 192.168.1.100`. The generated files are:
 
    - `~/moqumoqu-relay/relay-key.pem` (keep private; used by the relay)
    - `~/moqumoqu-relay/relay-cert.pem` (used by the relay)
