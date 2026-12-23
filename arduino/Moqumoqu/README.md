@@ -51,7 +51,7 @@ arduino-cli compile --fqbn 'esp32:esp32:m5stack_tab5' \
 
 ## Provisioning Wi-Fi and relay settings
 
-### Development quick start: generated config header
+### Development quick start: generated sketch
 
 This path needs only Arduino IDE and a browser. No Python, openssl, certificate
 files or Serial Monitor commands are required.
@@ -89,27 +89,22 @@ files or Serial Monitor commands are required.
    continue to work; use `--cert-http <addr:port>` to change the certificate
    HTTP address or `--no-cert-http` to disable it.
 
-2. **Generate `MoqumoquConfig.h` in a browser.** Open
+2. **Generate a ready-to-upload sketch in a browser.** Open
    `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
    directly in any browser. Fill in the Wi-Fi SSID/password and relay
    address. If the relay is on the same computer, the certificate is fetched
    over localhost automatically. If the relay is on another computer, enter
-   the setup code printed in the relay's startup log. Save the downloaded
-   `MoqumoquConfig.h` into:
-
-   ```text
-   <sketchbook>/libraries/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
-   ```
+   the setup code printed in the relay's startup log. Click **Generate &
+   Download Sketch** to download `TextNotifyConfig.ino`.
 
    The page runs locally and does not upload anything. If the relay cannot be
    reached, the Advanced section still allows selecting a certificate file.
-   Do not commit the generated header; it contains secrets.
+   The generated sketch contains secrets: do not commit or share it.
 
-3. **Upload the example.** Restart Arduino IDE, open
-   `File > Examples > Moqumoqu > TextNotifyConfig`, select the Basic board
-   options, and upload. The sketch calls `moq.begin(config)` with an
-   in-memory `MoqConfig`; it needs no Serial Monitor provisioning and no NVS
-   setup.
+3. **Upload the sketch.** Open the downloaded `TextNotifyConfig.ino` in
+   Arduino IDE. If Arduino IDE asks to create a sketch folder and move the
+   file, accept. Select the Basic board options and upload. No file copying
+   into the library folder or IDE restart is needed.
 
 A command-line generator is also available for automation from the
 repository root:

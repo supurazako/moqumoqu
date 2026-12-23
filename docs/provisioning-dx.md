@@ -48,8 +48,8 @@ options are:
 - Added `tools/make_arduino_config.py` to generate `MoqumoquConfig.h` from a
   firmware `.env` file and certificate.
 - Added `arduino/Moqumoqu/tools/moqumoqu-config-generator.html`, a local
-  browser page that generates the same header from a form and certificate
-  file without Python or a command line.
+  browser page that generates a ready-to-upload `TextNotifyConfig.ino` sketch
+  from a form without Python or a command line.
 - Added the `TextNotifyConfig` Arduino example using the generated header.
 - Made relay identity generation cross-platform: `relay --identity-dir <dir>`
   (or the default `./relay-identity`) creates `relay-key.pem`,
