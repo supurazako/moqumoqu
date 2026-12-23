@@ -47,6 +47,9 @@ options are:
   `Moqumoqu::begin(const MoqConfig &)` to the Arduino wrapper.
 - Added `tools/make_arduino_config.py` to generate `MoqumoquConfig.h` from a
   firmware `.env` file and certificate.
+- Added `tools/moqumoqu-config-generator.html`, a local browser page that
+  generates the same header from a form and certificate file without Python
+  or a command line.
 - Added the `TextNotifyConfig` Arduino example using the generated header.
 - Kept NVS provisioning and `TextNotify` as the production path.
 

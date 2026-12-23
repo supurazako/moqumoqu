@@ -45,8 +45,14 @@ arduino-cli compile --fqbn 'esp32:esp32:m5stack_tab5' \
 ### Development quick start: generated config header
 
 For development sketches, the `TextNotifyConfig` example compiles Wi-Fi,
-relay and the pinned relay certificate into a generated header. Generate it
-from the repository root (the header is ignored by git; do not commit it):
+relay and the pinned relay certificate into a generated header. The easiest
+way without Python is to open `tools/moqumoqu-config-generator.html` in a
+browser, fill in the SSID/password/relay, select the relay certificate
+(DER or PEM), and save the downloaded `MoqumoquConfig.h` next to
+`TextNotifyConfig.ino`. The page runs locally and does not upload anything.
+
+A command-line generator is also available for automation (the generated
+header is ignored by git; do not commit it):
 
 ```sh
 python3 tools/make_arduino_config.py --env-file firmware/.env \
