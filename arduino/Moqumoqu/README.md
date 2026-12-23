@@ -44,26 +44,57 @@ arduino-cli compile --fqbn 'esp32:esp32:m5stack_tab5' \
 
 ### Development quick start: generated config header
 
-For development sketches, the `TextNotifyConfig` example compiles Wi-Fi,
-relay and the pinned relay certificate into a generated header. The easiest
-way without Python is to open `tools/moqumoqu-config-generator.html` in a
-browser, fill in the SSID/password/relay, select the relay certificate
-(DER or PEM), and save the downloaded `MoqumoquConfig.h` next to
-`TextNotifyConfig.ino`. The page runs locally and does not upload anything.
+This path needs only Arduino IDE, a browser, and `openssl` (built into macOS
+and most Linux systems). No Python or Serial Monitor commands are required.
 
-A command-line generator is also available for automation (the generated
-header is ignored by git; do not commit it):
+1. **Create a relay certificate** (skip if you already have a relay
+   certificate). The helper ships inside the installed library:
+
+   ```sh
+   cd ~/Documents/Arduino/libraries/Moqumoqu/tools
+   ./make-relay-cert.sh 192.168.0.182 ~/moqumoqu-relay
+   ```
+
+   Use the LAN IP that the board can reach. This writes:
+
+   - `~/moqumoqu-relay/relay-key.pem` (keep private; used by the relay)
+   - `~/moqumoqu-relay/relay-cert.pem` (used by the relay)
+   - `~/moqumoqu-relay/relay-cert.der` (the pin you select below)
+
+   Start the relay with `--cert-file ~/moqumoqu-relay/relay-cert.pem
+   --key-file ~/moqumoqu-relay/relay-key.pem` (see the repository's
+   `relay/README.md` or `demo/README.md`).
+
+2. **Generate `MoqumoquConfig.h` in a browser.** Open
+   `~/Documents/Arduino/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
+   directly in a browser. On macOS you can double-click
+   `open-config-generator.command` in the same folder. Fill in the Wi-Fi
+   SSID/password and relay address, select `relay-cert.der` (or a PEM
+   certificate), and save the downloaded `MoqumoquConfig.h` into:
+
+   ```text
+   ~/Documents/Arduino/libraries/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
+   ```
+
+   The page runs locally and does not upload anything. Do not commit the
+   generated header; it contains secrets.
+
+3. **Upload the example.** Restart Arduino IDE, open
+   `File > Examples > Moqumoqu > TextNotifyConfig`, select the Basic board
+   options, and upload. The sketch calls `moq.begin(config)` with an
+   in-memory `MoqConfig`; it needs no Serial Monitor provisioning and no NVS
+   setup.
+
+A command-line generator is also available for automation from the
+repository root:
 
 ```sh
 python3 tools/make_arduino_config.py --env-file firmware/.env \
   --out arduino/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
 ```
 
-Then open `File > Examples > Moqumoqu > TextNotifyConfig` and upload. The
-sketch calls `moq.begin(config)` with an in-memory `MoqConfig`; it needs no
-Serial Monitor provisioning and no NVS setup. This matches the
-`arduino_secrets.h` pattern used by many Arduino examples, but it compiles
-secrets into the firmware, so use it for development only.
+This matches the `arduino_secrets.h` pattern used by many Arduino examples,
+but it compiles secrets into the firmware, so use it for development only.
 
 ### NVS provisioning (recommended for field devices)
 
