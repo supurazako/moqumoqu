@@ -19,10 +19,12 @@
 </head>
 <body>
 <h1>MoqumoquConfig.h generator</h1>
-<p class="note">This page runs locally in your browser. It fetches the relay certificate
-automatically from <code>http://&lt;relay&gt;/relay-cert.der</code>, so you do not need
-to find or copy a certificate file. It does not upload credentials anywhere.
-The generated header contains secrets: do not commit it.</p>
+<p class="note">This page runs locally in your browser. If the relay is on this computer,
+the certificate is fetched over localhost. If the relay is on another computer,
+enter the setup code printed in the relay's startup log; the page verifies the
+fetched certificate against that code before using it. No certificate file
+selection is needed. It does not upload credentials anywhere. The generated
+header contains secrets: do not commit it.</p>
 
 <label for="ssid">Wi-Fi SSID</label>
 <input id="ssid" autocomplete="off" placeholder="miyamoto_2G">
@@ -32,6 +34,9 @@ The generated header contains secrets: do not commit it.</p>
 
 <label for="relay">Relay address (host:port)</label>
 <input id="relay" autocomplete="off" value="192.168.0.182:14434">
+
+<label for="setup_code">Relay setup code (only if relay is on another computer)</label>
+<input id="setup_code" autocomplete="off" placeholder="XXXXX-XXXXX">
 
 <details>
   <summary>Advanced: use a certificate file instead of fetching it</summary>
@@ -79,21 +84,120 @@ async function readCertificate(file) {
   return parseCertificate(new Uint8Array(await file.arrayBuffer()));
 }
 
-function certUrlFor(relay) {
+function sha256(bytes) {
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  [h0, h1, h2, h3, h4, h5, h6, h7].forEach((value, i) => outView.setUint32(i * 4, value, false));
+  return out;
+}
+
+function setupCodeFor(der) {
+  const digest = sha256(der);
+  let hex = "";
+  for (let i = 0; i < 5; i++) hex += digest[i].toString(16).padStart(2, "0");
+  hex = hex.toUpperCase();
+  return hex.slice(0, 5) + "-" + hex.slice(5);
+}
+
+function normalizeSetupCode(value) {
+  return value.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+}
+
+function verifySetupCode(der, expected) {
+  const want = normalizeSetupCode(expected);
+  if (!/^[0-9A-F]{10}$/.test(want)) {
+    throw new Error("Setup code must be 10 hexadecimal characters (for example 4F2A9-C1D7B)");
+  }
+  if (normalizeSetupCode(setupCodeFor(der)) !== want) {
+    throw new Error("Setup code does not match the certificate served by the relay. Refusing to use it.");
+  }
+}
+
+function parseRelayUrl(relay) {
   const url = new URL("http://" + relay);
+  if (!url.hostname) throw new Error("Relay address must be host:port");
+  return url;
+}
+
+function certUrlFor(relay) {
+  const url = parseRelayUrl(relay);
   return url.protocol + "//" + url.host + "/relay-cert.der";
 }
 
-async function fetchCertificate(relay) {
-  const url = certUrlFor(relay);
+function isLoopbackHost(hostname) {
+  const host = hostname.toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+async function fetchCertFrom(url) {
   let response;
   try {
     response = await fetch(url, { cache: "no-store" });
   } catch (error) {
-    throw new Error("Could not reach " + url + " (" + error.message + "). Check that the relay is running and reachable from this computer.");
+    throw new Error("Could not reach " + url + " (" + error.message + ").");
   }
   if (!response.ok) throw new Error("Relay returned HTTP " + response.status + " for " + url);
   return parseCertificate(new Uint8Array(await response.arrayBuffer()));
+}
+
+async function fetchCertificate(relay, setupCode) {
+  const relayUrl = parseRelayUrl(relay);
+  const remoteUrl = relayUrl.protocol + "//" + relayUrl.host + "/relay-cert.der";
+  const loopbackUrl = "http://127.0.0.1:" + (relayUrl.port || "80") + "/relay-cert.der";
+  const code = (setupCode || "").trim();
+  if (isLoopbackHost(relayUrl.hostname)) return fetchCertFrom(remoteUrl);
+  if (code) {
+    const der = await fetchCertFrom(remoteUrl);
+    verifySetupCode(der, code);
+    return der;
+  }
+  try {
+    return await fetchCertFrom(loopbackUrl);
+  } catch (localError) {
+    throw new Error("Relay " + relayUrl.host + " is on another computer (or not reachable locally). Enter the setup code printed in the relay's startup log, or select a certificate file under Advanced. (" + localError.message + ")");
+  }
 }
 
 function buildHeader(ssid, password, relay, der) {
@@ -133,11 +237,12 @@ document.getElementById("generate").addEventListener("click", async () => {
     const ssid = document.getElementById("ssid").value;
     const password = document.getElementById("password").value;
     const relay = document.getElementById("relay").value.trim();
+    const setupCode = document.getElementById("setup_code").value.trim();
     const file = document.getElementById("cert").files[0];
     if (!ssid) throw new Error("SSID is required");
     if (!relay) throw new Error("Relay address is required");
     statusEl.textContent = file ? "Reading certificate file..." : "Fetching certificate from relay...";
-    const der = file ? await readCertificate(file) : await fetchCertificate(relay);
+    const der = file ? await readCertificate(file) : await fetchCertificate(relay, setupCode);
     const header = buildHeader(ssid, password, relay, der);
     previewEl.textContent = header;
     previewEl.style.display = "block";

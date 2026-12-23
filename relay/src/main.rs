@@ -219,6 +219,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     if !no_cert_http {
         let http_addr =
             cert_http.unwrap_or_else(|| SocketAddr::new(bind_addr.ip(), local_addr.port()));
+        log::info!(
+            "certificate setup code: {} (compare this in browser setup tools when the relay is on another computer)",
+            setup_code(&cert_der)
+        );
         match tokio::net::TcpListener::bind(http_addr).await {
             Ok(listener) => {
                 log::info!(
@@ -397,6 +401,17 @@ fn spawn_auth_reload(path: PathBuf, state: state::Shared) {
     log::warn!("SIGHUP auth policy reload is only supported on Unix");
 }
 
+fn setup_code(der: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(der);
+    let hex: String = digest[..5]
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    format!("{}-{}", &hex[..5], &hex[5..])
+}
+
 async fn serve_cert_http(listener: tokio::net::TcpListener, der: Arc<Vec<u8>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -423,7 +438,7 @@ async fn serve_cert_http(listener: tokio::net::TcpListener, der: Arc<Vec<u8>>) {
                 _ => ("404 Not Found", "text/plain", b"not found\n"),
             };
             let header = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Private-Network: true\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             let _ = stream.write_all(header.as_bytes()).await;

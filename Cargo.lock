@@ -1446,6 +1446,7 @@ dependencies = [
  "noq",
  "rcgen",
  "rustls",
+ "sha2",
  "tokio",
 ]
 

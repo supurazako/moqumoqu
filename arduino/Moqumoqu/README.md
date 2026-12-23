@@ -74,9 +74,17 @@ files or Serial Monitor commands are required.
    - `~/moqumoqu-relay/relay-cert.der` (also served over HTTP for setup)
 
    The relay also serves the public certificate on the same port over TCP:
-   `http://<relay-address>/relay-cert.der`. The browser tools fetch it
-   automatically, so you never need to find or copy `relay-cert.der`.
-   Running `relay --bind 0.0.0.0:14434` without `--identity-dir` uses
+   `http://<relay-address>/relay-cert.der`, and prints a setup code derived
+   from the certificate fingerprint at startup, for example:
+
+   ```text
+   certificate setup code: 4F2A9-C1D7B
+   ```
+
+   Browser tools fetch the certificate over localhost when the relay runs on
+   the same computer. When the relay runs on another computer, enter this
+   setup code so the tool can verify the certificate it fetched. Running
+   `relay --bind 0.0.0.0:14434` without `--identity-dir` uses
    `./relay-identity` by default. Existing `--cert-file`/`--key-file` options
    continue to work; use `--cert-http <addr:port>` to change the certificate
    HTTP address or `--no-cert-http` to disable it.
@@ -84,8 +92,10 @@ files or Serial Monitor commands are required.
 2. **Generate `MoqumoquConfig.h` in a browser.** Open
    `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
    directly in any browser. Fill in the Wi-Fi SSID/password and relay
-   address; the page fetches the relay certificate automatically. Save the
-   downloaded `MoqumoquConfig.h` into:
+   address. If the relay is on the same computer, the certificate is fetched
+   over localhost automatically. If the relay is on another computer, enter
+   the setup code printed in the relay's startup log. Save the downloaded
+   `MoqumoquConfig.h` into:
 
    ```text
    <sketchbook>/libraries/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
@@ -124,9 +134,10 @@ The easiest cross-platform way is the browser provisioner:
    Chrome/Edge/Opera on desktop (Web Serial API).
 2. Reset the board with a sketch that waits in provisioning mode (or an
    empty NVS) so it prints `MOQUMOQU_PROVISION_READY`.
-3. Fill in SSID/password/relay; the page fetches the relay certificate
-   automatically. Click **Connect USB & Provision** and choose the board's
-   serial port.
+3. Fill in SSID/password/relay. If the relay is on the same computer, the
+   certificate is fetched over localhost; if it is on another computer, enter
+   the setup code printed in the relay's startup log. Click **Connect USB &
+   Provision** and choose the board's serial port.
 
 The page sends the same commands as `tools/provision.py` directly over USB
 and does not upload credentials anywhere. An optional certificate file can

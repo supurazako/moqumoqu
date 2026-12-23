@@ -28,9 +28,13 @@ generated if both files are missing).
 
 The relay also serves the public certificate over plain HTTP on the same
 port over TCP (`GET /relay-cert.der`, with CORS enabled) so browser setup
-tools can fetch it from the relay address. Use `--cert-http <addr:port>` to
-bind a different TCP address or `--no-cert-http` to disable it. The private
-key is never served.
+tools can fetch it from the relay address. At startup it logs a setup code
+derived from the certificate's SHA-256 fingerprint (for example
+`certificate setup code: 4F2A9-C1D7B`); browser tools on another computer
+require this code and verify the fetched certificate against it before use,
+while tools on the same computer can fetch over localhost. Use
+`--cert-http <addr:port>` to bind a different TCP address or `--no-cert-http`
+to disable it. The private key is never served.
 
 ## Scoped token authorization
 
