@@ -1,0 +1,80 @@
+# UIFlow integration investigation
+
+Status: research note (2026-12-23). Internal presentation feedback suggested
+UIFlow/UiFlow2 as a desirable frontend for the M5Stack work. This note records
+how UIFlow2 is built and the realistic integration options for Moqumoqu.
+
+## How UIFlow2 works
+
+- UIFlow2 is M5Stack's web Blockly IDE (`uiflow2.m5stack.com`). Blocks generate
+  MicroPython and the program is pushed to the device over USB or Wi-Fi.
+- The device must run the official UIFlow2 firmware, installed with M5Burner.
+  UIFlow2 supports M5Stack Basic and Tab5; Tab5 has its own ESP32-P4 firmware
+  image. Wi-Fi is configured while burning with M5Burner or in the device
+  settings.
+- User programs run from `/flash`; project files/resources are managed by the
+  IDE file manager, and `/flash/apps` can hold additional Python files.
+- UIFlow2 custom blocks use the `.m5b2` format, created/exported with the
+  UIFlow2 Block Designer and imported into a project via Extension -> Import.
+  A custom block calls a Python wrapper module; that module must exist on the
+  device filesystem or be frozen into the firmware.
+- UIFlow1's `.m5b` custom block format is different and does not work in
+  UIFlow2.
+- M5Burner can also burn/share user custom firmware, and UIFlow2 firmware is
+  built from the open `m5stack/uiflow-micropython` repository (MicroPython +
+  board files + filesystem images).
+
+Sources:
+- [UIFlow2 Web IDE](https://docs.m5stack.com/en/uiflow2/uiflow_web)
+- [UIFlow2 layout](https://docs.m5stack.com/en/uiflow2/uiflow2_layout)
+- [UIFlow2 Basic quick start](https://docs.m5stack.com/en/uiflow2/m5core/program)
+- [UIFlow2 Tab5 quick start](https://docs.m5stack.com/en/uiflow2/Tab5/program)
+- [UIFlow2 file management](https://docs.m5stack.com/en/uiflow2/projects/file_manager)
+- [UIFlow2 resource files and paths](https://uiflow-micropython.readthedocs.io/en/latest/quick-reference/resource-files.html)
+- [UIFlow2 custom blocks example/notes](https://github.com/tuhde/Periph/wiki/UIFlow-2)
+- [m5stack/uiflow-micropython](https://github.com/m5stack/uiflow-micropython)
+
+## Integration options
+
+| Option | How it works | Basic/Tab5 fit | Effort | Main risk |
+|---|---|---|---|---|
+| Host bridge + UIFlow2 custom blocks | UIFlow program sends `text`/`clear` over LAN to a PC bridge; bridge publishes MOQT via existing `vpl-bridge`/session API | Good: no MOQT on device, existing Rust bridge/relay | Medium | Needs a UIFlow-friendly transport (HTTP/WebSocket) and wrapper Python file on device |
+| Custom UIFlow2 firmware with native MOQT module | Build `uiflow-micropython` with a frozen Python wrapper and C/Rust module for TLS/QUIC/MOQT | Possible, but Basic RAM/toolchain integration is tight | High | MicroPython/IDF build, native module ABI, firmware distribution and maintenance |
+| MicroPython-only MOQT | Implement QUIC/TLS/MOQT in Python on device | Poor on Basic | Very high | Memory/CPU and crypto implementation |
+| UIFlow block -> generated Arduino/C++ | Blocks generate an Arduino sketch using `Moqumoqu.h` | Good | Medium | Not UIFlow runtime; requires Arduino build/flash loop |
+
+## Recommendation
+
+Start with **host bridge + UIFlow2 custom blocks**:
+
+1. Add a small, documented HTTP (or WebSocket, if UIFlow2 has usable client
+   blocks) endpoint to the existing host bridge for `text` and `clear`.
+   The device stays on UIFlow2 firmware and only needs Wi-Fi.
+2. Create a UIFlow2 custom block group (`.m5b2`) for `connect`, `text`,
+   `clear` and later `on button`/status events. The Python wrapper can use
+   UIFlow2's network/socket support and a tiny request format.
+3. Distribute the `.m5b2` file and Python wrapper together; document the
+   Extension -> Import step and whether the wrapper needs to be uploaded to
+   `/flash/apps` or included in a custom firmware later.
+4. Only if standalone UIFlow operation becomes a hard requirement, evaluate
+   building a custom `uiflow-micropython` image with a frozen native MOQT
+   module. Do not start with a MicroPython QUIC implementation.
+
+## Open questions
+
+- Which network APIs are available in UIFlow2 on Basic and Tab5: HTTP client,
+  WebSocket client, raw TCP sockets, or only high-level cloud blocks?
+- How should the custom block wrapper be distributed without asking users to
+  manually upload Python files through WebTerminal?
+- Do we need to support UIFlow2 at all for standalone use, or is UIFlow2 as a
+  frontend to a PC relay/bridge enough for the first release?
+- UIFlow2 firmware replaces the Arduino/ESP-IDF application; testing on
+  borrowed boards must back up and restore the full flash image.
+
+## Suggested first spike
+
+- Add `POST /command` (or similar) to `vpl-bridge` that accepts `text ...` and
+  `clear`, plus a `GET /events` or WebSocket stream for status if needed.
+- Create one `.m5b2` block that sends an HTTP request from Basic/Tab5 running
+  UIFlow2 to the PC bridge and verify that `text Hello` appears on the device
+  and `vpl-bridge` publishes to `moqumoqu/vpl`.

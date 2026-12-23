@@ -320,3 +320,5 @@ Remaining open questions:
   connection/error status, or audio completion?
 - Is standalone device operation eventually required once the host-connected
   experience is validated?
+- How should UIFlow2 be integrated (host-bridge custom blocks vs custom
+  UIFlow2 firmware)? See [UIFlow integration investigation](uiflow-integration.md).
