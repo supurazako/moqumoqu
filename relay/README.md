@@ -14,11 +14,17 @@ This is **not** yet a fully conformant relay. See
 ```sh
 cargo build -p relay
 
+# Auto-generate relay-key.pem, relay-cert.pem and relay-cert.der on first run
 RUST_LOG=info cargo run -p relay -- \
-  --bind 127.0.0.1:14434 \
-  --cert-file ~/moqumoqu-relay/relay-cert.pem \
-  --key-file ~/moqumoqu-relay/relay-key.pem
+  --bind 0.0.0.0:14434 \
+  --identity-dir ~/moqumoqu-relay
 ```
+
+If the identity files already exist, they are reused. The default identity
+directory is `./relay-identity`; pass `--cert-ip <lan-ip>` to choose the IP
+SAN when the bind address is `0.0.0.0` and automatic detection is not right.
+Explicit `--cert-file`/`--key-file` paths are still supported (and are also
+generated if both files are missing).
 
 ## Scoped token authorization
 

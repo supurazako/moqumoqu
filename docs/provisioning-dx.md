@@ -50,11 +50,14 @@ options are:
 - Added `arduino/Moqumoqu/tools/moqumoqu-config-generator.html`, a local
   browser page that generates the same header from a form and certificate
   file without Python or a command line.
-- Added `arduino/Moqumoqu/tools/make-relay-cert.sh` for macOS/Linux users to
-  create the relay key/certificate and the DER pin used by the generator.
-- Added `arduino/Moqumoqu/tools/open-config-generator.command` as a macOS
-  Finder launcher for the HTML page.
 - Added the `TextNotifyConfig` Arduino example using the generated header.
+- Made relay identity generation cross-platform: `relay --identity-dir <dir>`
+  (or the default `./relay-identity`) creates `relay-key.pem`,
+  `relay-cert.pem` and `relay-cert.der` with `rcgen` when missing. This
+  removes the openssl/shell dependency for beginners on macOS, Windows and
+  Linux.
+- Removed the macOS-only `.command` launcher and shell certificate helper;
+  the browser generator and relay binary are the cross-platform tools.
 - Kept NVS provisioning and `TextNotify` as the production path.
 
 ## Next steps

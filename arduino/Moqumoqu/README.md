@@ -56,23 +56,26 @@ arduino-cli compile --fqbn 'esp32:esp32:m5stack_tab5' \
 This path needs only Arduino IDE, a browser, and `openssl` (built into macOS
 and most Linux systems). No Python or Serial Monitor commands are required.
 
-1. **Create a relay certificate** (skip if you already have a relay
-   certificate). The helper ships inside the installed library:
+1. **Start the relay with an auto-generated identity** (skip if you already
+   have a relay certificate). The relay is a Rust binary from this
+   repository (`cargo build -p relay` or a release build). Point it at a
+   directory; if no certificate exists there, it creates the key,
+   certificate and DER pin automatically:
 
    ```sh
-   cd <sketchbook>/libraries/Moqumoqu/tools
-   ./make-relay-cert.sh 192.168.0.182 ~/moqumoqu-relay
+   relay --bind 0.0.0.0:14434 --identity-dir ~/moqumoqu-relay
    ```
 
-   Use the LAN IP that the board can reach. This writes:
+   Use the LAN IP that the board can reach. If the relay detects the wrong
+   address, add `--cert-ip 192.168.0.182`. The generated files are:
 
    - `~/moqumoqu-relay/relay-key.pem` (keep private; used by the relay)
    - `~/moqumoqu-relay/relay-cert.pem` (used by the relay)
    - `~/moqumoqu-relay/relay-cert.der` (the pin you select below)
 
-   Start the relay with `--cert-file ~/moqumoqu-relay/relay-cert.pem
-   --key-file ~/moqumoqu-relay/relay-key.pem` (see the repository's
-   `relay/README.md` or `demo/README.md`).
+   Running `relay --bind 0.0.0.0:14434` without `--identity-dir` uses
+   `./relay-identity` by default. Existing `--cert-file`/`--key-file` options
+   continue to work.
 
 2. **Generate `MoqumoquConfig.h` in a browser.** Open
    `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`

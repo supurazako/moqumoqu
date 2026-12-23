@@ -11,8 +11,8 @@ mod state;
 mod upstream;
 
 use std::error::Error;
-use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustls::pki_types::pem::PemObject;
@@ -39,6 +39,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut bind = "0.0.0.0:14434".to_string();
     let mut cert_file = None;
     let mut key_file = None;
+    let mut identity_dir = None;
+    let mut cert_ip = None;
     let mut auth_file = None;
     let mut upstream_addrs = Vec::new();
     let mut upstream_cert_file = None;
@@ -55,6 +57,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             "--bind" => bind = args.next().ok_or("--bind needs a value")?,
             "--cert-file" => cert_file = Some(args.next().ok_or("--cert-file needs a value")?),
             "--key-file" => key_file = Some(args.next().ok_or("--key-file needs a value")?),
+            "--identity-dir" => {
+                identity_dir = Some(PathBuf::from(
+                    args.next().ok_or("--identity-dir needs a value")?,
+                ));
+            }
+            "--cert-ip" => cert_ip = Some(args.next().ok_or("--cert-ip needs a value")?),
             "--auth-file" => auth_file = Some(args.next().ok_or("--auth-file needs a value")?),
             "--upstream" => {
                 upstream_addrs.push(
@@ -107,8 +115,21 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             other => return Err(format!("unknown argument: {other}").into()),
         }
     }
-    let cert_file = cert_file.ok_or("--cert-file is required")?;
-    let key_file = key_file.ok_or("--key-file is required")?;
+    let bind_addr: SocketAddr = bind.parse()?;
+    let identity_dir = identity_dir.or_else(|| {
+        if cert_file.is_none() && key_file.is_none() {
+            Some(PathBuf::from("relay-identity"))
+        } else {
+            None
+        }
+    });
+    let (cert_file, key_file, _cert_der_file) = resolve_identity(
+        cert_file.map(PathBuf::from),
+        key_file.map(PathBuf::from),
+        identity_dir,
+        cert_ip.as_deref(),
+        bind_addr,
+    )?;
     let auth_policy = match auth_file.as_deref() {
         Some(path) => Some(Arc::new(
             policy::AuthPolicy::load(std::path::Path::new(path))
@@ -169,7 +190,6 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     let quic = noq::crypto::rustls::QuicServerConfig::try_from(tls)?;
     let server_config = noq::ServerConfig::with_crypto(Arc::new(quic));
-    let bind_addr: SocketAddr = bind.parse()?;
     let endpoint = noq::Endpoint::server(server_config, bind_addr)?;
     log::info!(
         "relay listening on {} (ALPN {}, max sessions {})",
@@ -352,9 +372,109 @@ fn upstream_client_config(
     Ok(noq::ClientConfig::new(Arc::new(quic)))
 }
 
+fn resolve_identity(
+    cert_file: Option<PathBuf>,
+    key_file: Option<PathBuf>,
+    identity_dir: Option<PathBuf>,
+    cert_ip: Option<&str>,
+    bind_addr: SocketAddr,
+) -> Result<(PathBuf, PathBuf, Option<PathBuf>), Box<dyn Error + Send + Sync>> {
+    let (cert_path, key_path, der_path) = match (cert_file, key_file, identity_dir) {
+        (Some(cert), Some(key), _) => (cert, key, None),
+        (None, None, Some(dir)) => (
+            dir.join("relay-cert.pem"),
+            dir.join("relay-key.pem"),
+            Some(dir.join("relay-cert.der")),
+        ),
+        (Some(_), None, _) | (None, Some(_), _) => {
+            return Err("--cert-file and --key-file must be provided together".into());
+        }
+        (None, None, None) => {
+            return Err("--cert-file/--key-file or --identity-dir is required".into());
+        }
+    };
+    let cert_exists = cert_path.exists();
+    let key_exists = key_path.exists();
+    if cert_exists && key_exists {
+        let der_path = der_path.or_else(|| Some(cert_path.with_extension("der")));
+        if let Some(der_path) = der_path.as_ref() {
+            if !der_path.exists() {
+                let certs: Vec<CertificateDer<'static>> =
+                    CertificateDer::pem_file_iter(&cert_path)?.collect::<Result<_, _>>()?;
+                let first = certs
+                    .first()
+                    .ok_or("relay certificate file contains no certificate")?;
+                write_identity_file(der_path, first.as_ref(), false)?;
+            }
+        }
+        return Ok((cert_path, key_path, der_path));
+    }
+    if cert_exists || key_exists {
+        return Err(format!(
+            "incomplete relay identity: both {} and {} must exist",
+            cert_path.display(),
+            key_path.display()
+        )
+        .into());
+    }
+    let ip = if let Some(value) = cert_ip {
+        value
+            .parse::<IpAddr>()
+            .map_err(|_| format!("invalid --cert-ip: {value}"))?
+    } else if !bind_addr.ip().is_unspecified() {
+        bind_addr.ip()
+    } else {
+        detect_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    };
+    let names = vec!["localhost".to_string(), ip.to_string()];
+    let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(names)?;
+    write_identity_file(&key_path, signing_key.serialize_pem().as_bytes(), true)?;
+    write_identity_file(&cert_path, cert.pem().as_bytes(), false)?;
+    let der_path = der_path.or_else(|| Some(cert_path.with_extension("der")));
+    if let Some(der_path) = der_path.as_ref() {
+        write_identity_file(der_path, cert.der().as_ref(), false)?;
+    }
+    log::info!(
+        "generated relay identity: {} and {} (SAN DNS:localhost, IP:{})",
+        key_path.display(),
+        cert_path.display(),
+        ip
+    );
+    if let Some(der_path) = der_path.as_ref() {
+        log::info!("device pin certificate: {}", der_path.display());
+    }
+    Ok((cert_path, key_path, der_path))
+}
+
+fn detect_local_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    socket.local_addr().ok().map(|addr| addr.ip())
+}
+
+fn write_identity_file(
+    path: &Path,
+    contents: &[u8],
+    private: bool,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, contents)?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 fn print_usage() {
     eprintln!(
-        "usage: relay --cert-file <pem> --key-file <pem> [--bind <addr:port>] \
+        "usage: relay [--cert-file <pem> --key-file <pem> | --identity-dir <dir>] \
+         [--cert-ip <ip>] [--bind <addr:port>] \
          [--auth-file <path>] [--upstream <addr:port>]... --upstream-cert-file <der> \
          [--upstream-authority <name>] [--publish-upstream] \
          [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>] \
