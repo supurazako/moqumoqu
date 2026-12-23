@@ -2,3 +2,5 @@ target/
 __pycache__/
 *.pyc
 .embuild/
+
+arduino/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h

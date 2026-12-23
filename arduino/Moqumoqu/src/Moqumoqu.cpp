@@ -65,6 +65,32 @@ bool Moqumoqu::begin() {
         return false;
     }
     client_ = opened;
+    return start_runtime();
+}
+
+bool Moqumoqu::begin(const MoqConfig &config) {
+    if (client_) {
+        return true;
+    }
+    if (!moq_platform_init()) {
+        return false;
+    }
+    MoqClient *opened = nullptr;
+    esp_pthread_cfg_t cfg = esp_pthread_get_default_config();
+    cfg.stack_size = OPEN_STACK_SIZE;
+    cfg.thread_name = "moq_open";
+    esp_pthread_set_cfg(&cfg);
+    std::thread opener([&opened, &config]() { opened = moq_open_config(&config); });
+    opener.join();
+    if (!opened) {
+        return false;
+    }
+    client_ = opened;
+    return start_runtime();
+}
+
+bool Moqumoqu::start_runtime() {
+    esp_pthread_cfg_t cfg = esp_pthread_get_default_config();
     cfg.stack_size = RUNTIME_STACK_SIZE;
     cfg.thread_name = "moq_rt";
     esp_pthread_set_cfg(&cfg);

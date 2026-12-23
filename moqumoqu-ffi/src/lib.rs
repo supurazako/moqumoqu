@@ -7,10 +7,11 @@
 //! thread, so display and button callbacks never run inside the runtime.
 use esp_idf_svc::io::vfs::MountedEventfs;
 use moqumoqu_client::session::{Session, Subscription, TrackPublisher};
-use moqumoqu_esp::{m5stack::Result, Device};
+use moqumoqu_esp::{m5stack::Result, provisioning::DeviceConfig, Device};
 use std::{
     collections::VecDeque,
     ffi::{c_char, CStr},
+    net::SocketAddr,
     ptr,
     sync::{
         atomic::{AtomicBool, AtomicI32, Ordering},
@@ -166,6 +167,10 @@ fn open() -> Result<MoqClient> {
         Device::start_configured(peripherals.modem, config)?
     };
 
+    finish_open(device)
+}
+
+fn finish_open(device: Device) -> Result<MoqClient> {
     let eventfs = MountedEventfs::mount(1)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -434,6 +439,78 @@ pub unsafe extern "C" fn moq_open() -> *mut MoqClient {
             ptr::null_mut()
         }
     }
+}
+
+/// In-memory configuration for development sketches. Strings must be valid
+/// UTF-8 NUL-terminated C strings; `cert_der` must point to `cert_len` bytes.
+#[repr(C)]
+pub struct MoqConfig {
+    pub ssid: *const c_char,
+    pub password: *const c_char,
+    pub relay: *const c_char,
+    pub cert_der: *const u8,
+    pub cert_len: usize,
+}
+
+/// # Safety
+/// `config` and all referenced buffers must be valid for the duration of the
+/// call. Returns null on invalid or failed configuration.
+#[no_mangle]
+pub unsafe extern "C" fn moq_open_config(config: *const MoqConfig) -> *mut MoqClient {
+    if config.is_null() {
+        return ptr::null_mut();
+    }
+    let config = &*config;
+    let (Some(ssid), Some(password), Some(relay)) = (
+        c_bytes(config.ssid),
+        c_bytes(config.password),
+        c_bytes(config.relay),
+    ) else {
+        return ptr::null_mut();
+    };
+    if config.cert_len != 0 && config.cert_der.is_null() {
+        return ptr::null_mut();
+    }
+    let (Ok(ssid), Ok(password), Ok(relay)) = (
+        std::str::from_utf8(ssid),
+        std::str::from_utf8(password),
+        std::str::from_utf8(relay),
+    ) else {
+        println!("MOQ error: configuration is not UTF-8");
+        return ptr::null_mut();
+    };
+    let Ok(relay) = relay.parse::<SocketAddr>() else {
+        println!("MOQ error: invalid relay address");
+        return ptr::null_mut();
+    };
+    let cert_der = if config.cert_len == 0 {
+        Vec::new()
+    } else {
+        std::slice::from_raw_parts(config.cert_der, config.cert_len).to_vec()
+    };
+    let config = match DeviceConfig::new(ssid, password, relay, cert_der) {
+        Ok(config) => config,
+        Err(error) => {
+            println!("MOQ error: invalid configuration: {error}");
+            return ptr::null_mut();
+        }
+    };
+    match open_configured(config) {
+        Ok(client) => Box::into_raw(Box::new(client)),
+        Err(error) => {
+            println!("MOQ error: {error}");
+            ptr::null_mut()
+        }
+    }
+}
+
+fn open_configured(config: DeviceConfig) -> Result<MoqClient> {
+    use esp_idf_svc::hal::peripherals::Peripherals;
+    esp_idf_svc::sys::link_patches();
+    esp_idf_svc::sys::restore_posix_stdio_fds();
+    let peripherals = Peripherals::take()?;
+    let device = Device::start_configured(peripherals.modem, config)?;
+    finish_open(device)
 }
 
 /// # Safety

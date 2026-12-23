@@ -7,10 +7,20 @@ extern "C" {
 #endif
 typedef struct MoqClient MoqClient;
 enum { MOQ_OK = 0, MOQ_IDLE = 0, MOQ_MESSAGE = 1, MOQ_ERROR = -1, MOQ_TOO_SMALL = -2, MOQ_OVERFLOW = -3 };
+typedef struct {
+    const char *ssid;
+    const char *password;
+    const char *relay;
+    const uint8_t *cert_der;
+    size_t cert_len;
+} MoqConfig;
 // Open Wi-Fi and one pinned MOQT session on the main task. Call `moq_run` on
 // the main task after starting the C++ application loop in another thread.
 // Close the handle with `moq_close` after `moq_run` returns.
 MoqClient *moq_open(void);
+// Open with an in-memory configuration instead of NVS provisioning.
+// Intended for development sketches; keep production credentials in NVS.
+MoqClient *moq_open_config(const MoqConfig *config);
 // Run Tokio continuously on the main task until `moq_stop` is called.
 int moq_run(MoqClient *client);
 // Stop `moq_run` from the application loop.

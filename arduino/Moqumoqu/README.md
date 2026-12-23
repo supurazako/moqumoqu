@@ -42,10 +42,29 @@ arduino-cli compile --fqbn 'esp32:esp32:m5stack_tab5' \
 
 ## Provisioning Wi-Fi and relay settings
 
-The library loads Wi-Fi credentials, the relay address and the pinned relay
-certificate from the `moqumoqu` NVS namespace, the same namespace used by the
-ESP-IDF firmware. Provision NVS over USB serial before first use, for example
-from the repository root:
+### Development quick start: generated config header
+
+For development sketches, the `TextNotifyConfig` example compiles Wi-Fi,
+relay and the pinned relay certificate into a generated header. Generate it
+from the repository root (the header is ignored by git; do not commit it):
+
+```sh
+python3 tools/make_arduino_config.py --env-file firmware/.env \
+  --out arduino/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
+```
+
+Then open `File > Examples > Moqumoqu > TextNotifyConfig` and upload. The
+sketch calls `moq.begin(config)` with an in-memory `MoqConfig`; it needs no
+Serial Monitor provisioning and no NVS setup. This matches the
+`arduino_secrets.h` pattern used by many Arduino examples, but it compiles
+secrets into the firmware, so use it for development only.
+
+### NVS provisioning (recommended for field devices)
+
+The `TextNotify` example loads Wi-Fi credentials, the relay address and the
+pinned relay certificate from the `moqumoqu` NVS namespace, the same
+namespace used by the ESP-IDF firmware. Provision NVS over USB serial before
+first use, for example from the repository root:
 
 ```sh
 python3 tools/provision.py --port /dev/ttyACM0 --env-file firmware/.env

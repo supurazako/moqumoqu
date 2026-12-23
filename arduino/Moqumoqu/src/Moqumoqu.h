@@ -19,6 +19,7 @@ public:
     Moqumoqu &operator=(const Moqumoqu &) = delete;
 
     bool begin();
+    bool begin(const MoqConfig &config);
     bool subscribe(const char *ns, const char *track, MessageCallback callback = nullptr);
     bool publish_track(const char *ns, const char *track);
     bool publish(const char *text);
@@ -29,6 +30,7 @@ public:
     void close();
 
 private:
+    bool start_runtime();
     MoqClient *client_ = nullptr;
     MessageCallback callback_ = nullptr;
     std::thread runtime_;
