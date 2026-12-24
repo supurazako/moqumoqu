@@ -115,6 +115,18 @@ class Moqumoqu:
         result = self._post("/poll", {"namespace": namespace, "track": track})
         return "\n".join(result.get("messages", []))
 
+    def event(self, name: str = "button_a"):
+        """
+        label:
+            en: '%1 send event %2'
+        params:
+            name:
+                name: name
+                type: str
+                default: 'button_a'
+        """
+        self._post("/event", {"name": name})
+
     def status(self) -> str:
         """
         label:

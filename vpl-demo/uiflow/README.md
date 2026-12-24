@@ -12,12 +12,14 @@ vpl-bridge on PC (POST http://<pc-ip>:9002/command)
 relay -> subscriber (host text-publisher or M5Stack VPL agent)
 ```
 
-There are two Basic samples:
+There are three Basic samples:
 
 - `moqumoqu_vpl_basic.m5f2`: built-in HTTP Request blocks send VPL `text`/`clear`
   commands (`POST /command`).
 - `moqumoqu_moqt_basic.m5f2`: custom **Moqumoqu** blocks publish and subscribe
   MOQT tracks through the bridge (`POST /publish`, `/subscribe`, `/poll`).
+- `moqumoqu_vpl_event_basic.m5f2`: buttons A/B/C send `button_a`/`button_b`/
+  `button_c` events to the bridge for the Blockly `when device event` blocks.
 
 The custom block package is `Moqumoqu.m5b2` plus the device-side wrapper
 `Moqumoqu.py`. Blocks provided:
@@ -27,6 +29,8 @@ The custom block package is `Moqumoqu.m5b2` plus the device-side wrapper
 - `subscribe namespace <ns> track <track>` — start receiving that track
 - `receive namespace <ns> track <track>` — return queued messages joined by
   newlines (empty string when none)
+- `send event <name>` — send a device event to the bridge (`POST /event`),
+  delivered to Blockly pages as `event:<name>`
 - `bridge status` — return `connected` or `disconnected`
 
 ## PC side
@@ -113,6 +117,25 @@ open **Custom** at the bottom-left, click **+** → **AddFile**, select
      --server 127.0.0.1:14434 \
      --cert ~/moqumoqu-relay-cert.der \
      --namespace demo --track chat
+   ```
+
+For the event sample:
+
+1. Load `moqumoqu_vpl_event_basic.m5f2`, edit the `connect bridge` host to the
+   PC's LAN IP, and Run Always.
+2. Open the Blockly page from `vpl-demo/` (the bridge WebSocket is
+   `ws://127.0.0.1:9001`). It includes a default
+   `when device event button_a -> show text "Button A pressed"` stack.
+3. Press Basic button A. The bridge receives `POST /event`, broadcasts
+   `event:button_a` to the browser, and the Blockly handler publishes
+   `text Button A pressed` on `moqumoqu/vpl`.
+4. Watch the browser footer and/or run a subscriber on `moqumoqu/vpl`:
+
+   ```sh
+   cargo run -p text-publisher -- subscribe \
+     --server 127.0.0.1:14434 \
+     --cert ~/moqumoqu-relay-cert.der \
+     --namespace moqumoqu --track vpl
    ```
 
 Notes:

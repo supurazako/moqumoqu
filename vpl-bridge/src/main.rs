@@ -26,7 +26,7 @@ use moqumoqu_client::{
     ClientProfile,
 };
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio_tungstenite::{accept_async, tungstenite::Message as WsMessage};
 
 const MAX_COMMAND_BYTES: usize = 1024;
@@ -59,6 +59,7 @@ struct BridgeState {
 struct Bridge {
     default_target: Target,
     state: AsyncMutex<BridgeState>,
+    events: broadcast::Sender<String>,
 }
 
 impl Default for Bridge {
@@ -69,6 +70,7 @@ impl Default for Bridge {
 
 impl Bridge {
     fn new(default_target: Target) -> Self {
+        let (events, _) = broadcast::channel(32);
         Self {
             default_target,
             state: AsyncMutex::new(BridgeState {
@@ -76,7 +78,16 @@ impl Bridge {
                 publishers: HashMap::new(),
                 subscriptions: HashMap::new(),
             }),
+            events,
         }
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<String> {
+        self.events.subscribe()
+    }
+
+    fn send_event(&self, name: &str) -> usize {
+        self.events.send(format!("event:{name}")).unwrap_or(0)
     }
 
     async fn set_session(&self, session: Arc<Session>) -> Result<(), String> {
@@ -277,22 +288,41 @@ async fn serve_websocket(
                 }
             };
             let (mut tx, mut rx) = ws.split();
-            while let Some(frame) = rx.next().await {
-                let text = match frame {
-                    Ok(WsMessage::Text(text)) => text,
-                    Ok(WsMessage::Close(_)) | Err(_) => break,
-                    Ok(_) => continue,
-                };
-                let response = match validate_command(text.as_str()) {
-                    Ok(command) => match bridge.publish(command.as_bytes()).await {
-                        Ok(group) => format!("ok group {group}: {command}"),
-                        Err(error) => format!("error: {error}"),
-                    },
-                    Err(error) => format!("error: {error}"),
-                };
-                log::info!("{response}");
-                if tx.send(WsMessage::Text(response.into())).await.is_err() {
-                    break;
+            let mut events = bridge.subscribe_events();
+            loop {
+                tokio::select! {
+                    frame = rx.next() => {
+                        let Some(frame) = frame else {
+                            break;
+                        };
+                        let text = match frame {
+                            Ok(WsMessage::Text(text)) => text,
+                            Ok(WsMessage::Close(_)) | Err(_) => break,
+                            Ok(_) => continue,
+                        };
+                        let response = match validate_command(text.as_str()) {
+                            Ok(command) => match bridge.publish(command.as_bytes()).await {
+                                Ok(group) => format!("ok group {group}: {command}"),
+                                Err(error) => format!("error: {error}"),
+                            },
+                            Err(error) => format!("error: {error}"),
+                        };
+                        log::info!("{response}");
+                        if tx.send(WsMessage::Text(response.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    event = events.recv() => {
+                        match event {
+                            Ok(text) => {
+                                if tx.send(WsMessage::Text(text.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
                 }
             }
             log::info!("WebSocket client disconnected: {peer}");
@@ -398,7 +428,7 @@ async fn handle_http_request(
         ("GET", "/") => (
             200,
             TEXT,
-            "Moqumoqu VPL/MOQT bridge\nPOST /command, /publish, /subscribe, /poll\n"
+            "Moqumoqu VPL/MOQT bridge\nPOST /command, /publish, /subscribe, /poll, /event\n"
                 .to_string(),
         ),
         ("GET", "/health") => (200, TEXT, "ok\n".to_string()),
@@ -423,6 +453,26 @@ async fn handle_http_request(
                 },
                 Err(error) => (400, TEXT, format!("error: {error}\n")),
             }
+        }
+        ("POST", "/event") => {
+            let value = match parse_json_object(body) {
+                Ok(value) => value,
+                Err(error) => return (400, JSON, json_error(error)),
+            };
+            let name = match value.get("name") {
+                Some(serde_json::Value::String(name)) => name,
+                _ => return (400, JSON, json_error("JSON body needs a string `name` field")),
+            };
+            if let Err(error) = validate_name("event", name) {
+                return (400, JSON, json_error(error));
+            }
+            let delivered = bridge.send_event(name);
+            (
+                200,
+                JSON,
+                serde_json::json!({"ok": true, "name": name, "delivered": delivered})
+                    .to_string(),
+            )
         }
         ("POST", "/publish") => {
             let value = match parse_json_object(body) {
@@ -782,6 +832,33 @@ mod tests {
         let (status, _, _) =
             handle_http_request("POST", "/command", "text/plain", b"text hello", &bridge).await;
         assert_eq!(status, 503);
+    }
+
+    #[tokio::test]
+    async fn http_event_broadcasts_to_websocket_clients() {
+        let bridge = Bridge::default();
+        let mut events = bridge.subscribe_events();
+        let (status, content_type, body) = handle_http_request(
+            "POST",
+            "/event",
+            "application/json",
+            br#"{"name":"button_a"}"#,
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(content_type, "application/json");
+        assert!(body.contains("button_a"));
+        assert_eq!(events.recv().await.unwrap(), "event:button_a");
+        let (status, _, _) = handle_http_request(
+            "POST",
+            "/event",
+            "application/json",
+            br#"{"name":""}"#,
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 400);
     }
 
     #[tokio::test]

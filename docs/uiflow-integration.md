@@ -101,10 +101,15 @@ Start with **host bridge + UIFlow2 custom blocks**:
   - `POST /subscribe` JSON `{"namespace":"demo","track":"chat"}`
   - `POST /poll` JSON `{"namespace":"demo","track":"chat"}` returning queued
     messages
+  - `POST /event` JSON `{"name":"button_a"}` broadcasting `event:button_a`
+    to connected WebSocket clients
   - `GET /status` and `GET /health`
 - [`vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2`](../vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2)
   demonstrates the custom blocks: button A publishes, button B receives and
   displays a message, button C shows bridge status.
+- [`vpl-demo/uiflow/moqumoqu_vpl_event_basic.m5f2`](../vpl-demo/uiflow/moqumoqu_vpl_event_basic.m5f2)
+  sends device events (`send event` block) on buttons A/B/C; the Blockly page's
+  `when device event` hat block handles them.
 - In the current UIFlow2 UI custom blocks are imported from the bottom-left
   **Custom** panel (`+` → **AddFile** → `.m5b2` → Confirm), not an
   "Extension" menu.

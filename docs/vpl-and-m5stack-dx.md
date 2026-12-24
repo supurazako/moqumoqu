@@ -72,7 +72,11 @@ This is deliberately a thin vertical slice, not the reusable library yet:
 
 - Tab5 and Basic agents are implemented; device-to-VPL events (for example
   Basic Button A, Tab5 touch, connection status) are still to do.
-- Only text/clear commands exist; no color/shape/audio/input events yet.
+- Only text/clear commands exist; no color/shape/audio events yet.
+- Device-to-VPL events are implemented for the host bridge/UIFlow2 path:
+  `POST /event` broadcasts to Blockly WebSocket clients and the Blockly page
+  has `when device event` hat blocks; the UIFlow2 custom block has
+  `send event`. Basic buttons A/B/C are wired in the event sample.
 - `vpl-bridge` also exposes `POST http://<pc>:9002/command` (plain text or
   JSON `{"command":...}`) and `GET /health` / `GET /status` for UIFlow2 on
   Basic/Tab5; see `vpl-demo/uiflow/` and `docs/uiflow-integration.md`.

@@ -10,6 +10,11 @@ vpl-bridge (host, existing MOQT client)
         |  MOQT PUBLISH on moqumoqu/vpl
         v
 relay -> M5Stack Tab5 VPL agent (subscribes and renders text)
+
+M5Stack Basic (UIFlow2) -- HTTP POST /event --> vpl-bridge
+        |  WebSocket broadcast: event:<name>
+        v
+Blockly page: "when device event <name>" blocks
 ```
 
 The browser page uses Blockly from unpkg.com, so the first prototype needs
@@ -20,11 +25,29 @@ network access to load the editor. The bridge exposes a local WebSocket on
   `{"command":"text ..."}` / `{"command":"clear"}`
 - `POST /publish` JSON `{"namespace":"demo","track":"chat","text":"..."}`
 - `POST /subscribe` / `POST /poll` JSON `{"namespace":"demo","track":"chat"}`
+- `POST /event` JSON `{"name":"button_a"}` broadcasts `event:button_a` to
+  connected WebSocket clients
 - `GET /health` and `GET /status`
 
 Use `--http-bind <addr:port>` to change the HTTP address. See
 [`uiflow/README.md`](uiflow/README.md) for the UIFlow2 Basic sample projects
 and the `Moqumoqu.m5b2` custom block package.
+
+### Device-to-VPL events
+
+The Blockly page has a `when device event %1` hat block. A device can trigger
+it with the UIFlow2 `send event` block (`POST /event`):
+
+1. Start the relay and `vpl-bridge`, then serve/open this page (for example
+   `python3 -m http.server 8000 --directory vpl-demo` and open
+   <http://127.0.0.1:8000/>).
+2. Run `uiflow/moqumoqu_vpl_event_basic.m5f2` on Basic (edit the
+   `connect bridge` host to the PC's LAN IP). Buttons A/B/C send
+   `button_a`/`button_b`/`button_c`.
+3. Press button A. The browser's default `when device event button_a` handler
+   runs `show text "Button A pressed"`, which publishes on `moqumoqu/vpl`.
+   The browser footer shows the bridge reply; a host subscriber on
+   `moqumoqu/vpl` (or a VPL agent firmware) receives `text Button A pressed`.
 
 ## Run
 

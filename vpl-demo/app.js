@@ -70,6 +70,16 @@
       colour: 120,
       tooltip: "Repeat the blocks inside",
     },
+    {
+      type: "vpl_on_event",
+      message0: "when device event %1",
+      args0: [
+        { type: "field_input", name: "EVENT", text: "button_a" },
+      ],
+      nextStatement: null,
+      colour: 330,
+      tooltip: "Run the blocks below when the device sends this event",
+    },
   ];
   Blockly.common.defineBlocksWithJsonArray(blockDefinitions);
 
@@ -80,6 +90,7 @@
       { kind: "block", type: "vpl_clear" },
       { kind: "block", type: "vpl_wait" },
       { kind: "block", type: "vpl_repeat" },
+      { kind: "block", type: "vpl_on_event" },
     ],
   };
 
@@ -104,11 +115,22 @@
     hello.nextConnection.connect(wait.previousConnection);
     wait.nextConnection.connect(clear.previousConnection);
     hello.moveBy(40, 40);
+
+    const onEvent = workspace.newBlock("vpl_on_event");
+    onEvent.initSvg();
+    onEvent.render();
+    const eventText = workspace.newBlock("vpl_show_text");
+    eventText.setFieldValue("Button A pressed", "TEXT");
+    eventText.initSvg();
+    eventText.render();
+    onEvent.nextConnection.connect(eventText.previousConnection);
+    onEvent.moveBy(40, 260);
   }
   addInitialBlocks();
 
   let socket = null;
   let pendingAck = null;
+  let eventQueue = Promise.resolve();
 
   function setConnection(text, ok) {
     connectionLabel.textContent = "bridge: " + text;
@@ -121,6 +143,16 @@
     socket.onopen = () => setConnection("connected", true);
     socket.onmessage = (event) => {
       const text = String(event.data);
+      if (text.startsWith("event:")) {
+        const name = text.slice("event:".length);
+        messageLabel.textContent = "event: " + name;
+        eventQueue = eventQueue
+          .then(() => handleDeviceEvent(name))
+          .catch((error) => {
+            messageLabel.textContent = "Error: " + error.message;
+          });
+        return;
+      }
       if (!pendingAck) {
         messageLabel.textContent = text;
         return;
@@ -214,6 +246,23 @@
     }
   }
 
+  async function handleDeviceEvent(name) {
+    const handlers = workspace.getTopBlocks(true).filter(
+      (block) =>
+        block.type === "vpl_on_event" &&
+        String(block.getFieldValue("EVENT") || "").trim() === name
+    );
+    if (handlers.length === 0) {
+      messageLabel.textContent = "No handler for event: " + name;
+      return;
+    }
+    stopRequested = false;
+    for (const handler of handlers) {
+      await runBlock(handler.getNextBlock());
+    }
+    messageLabel.textContent = "Event handled: " + name;
+  }
+
   async function runWorkspace() {
     if (running) {
       return;
@@ -227,6 +276,9 @@
       for (const block of workspace.getTopBlocks(true)) {
         if (stopRequested) {
           break;
+        }
+        if (block.type === "vpl_on_event") {
+          continue;
         }
         await runBlock(block);
       }
