@@ -255,6 +255,22 @@ async function waitFor(expected, timeoutMs) {
   throw new Error("timed out waiting for: " + expected);
 }
 
+async function waitForBoardStatus(timeoutMs = 10000) {
+  // Opening a serial port can reset the board, so retry `status` until the
+  // provisioning console has booted and answers.
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (rxBuffer.includes("MOQUMOQU_OK status")) return;
+    await writer.write(new TextEncoder().encode("status\n"));
+    const nextTry = Date.now() + 600;
+    while (Date.now() < nextTry && Date.now() < deadline) {
+      if (rxBuffer.includes("MOQUMOQU_OK status")) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  throw new Error("timed out waiting for: MOQUMOQU_OK status");
+}
+
 async function sendLine(line, expected, timeoutMs = 5000) {
   rxBuffer = "";
   const payload = new TextEncoder().encode(line + "\n");
@@ -316,8 +332,8 @@ provisionBtn.addEventListener("click", async () => {
 
     logEl.textContent = "";
     await connectPort();
-    statusEl.textContent = "Checking provisioning mode...";
-    await sendLine("status", "MOQUMOQU_OK status", 5000);
+    statusEl.textContent = "Waiting for provisioning console...";
+    await waitForBoardStatus(10000);
 
     for (let i = 0; i < commands.length; i++) {
       const [line, expected] = commands[i];
