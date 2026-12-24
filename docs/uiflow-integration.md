@@ -131,6 +131,9 @@ Start with **host bridge + UIFlow2 custom blocks**:
 - [`vpl-demo/uiflow/moqumoqu_vpl_event_basic.m5f2`](../vpl-demo/uiflow/moqumoqu_vpl_event_basic.m5f2)
   sends device events (`send event` block) on buttons A/B/C; the Blockly page's
   `when device event` hat block handles them.
+- [`vpl-demo/uiflow/moqumoqu_vpl_event_tab5.m5f2`](../vpl-demo/uiflow/moqumoqu_vpl_event_tab5.m5f2)
+  sends a `status` event at setup and edge-triggered `touch` events with
+  `x,y` values from the Tab5 touchscreen.
 - In the current UIFlow2 UI custom blocks are imported from the bottom-left
   **Custom** panel (`+` → **AddFile** → `.m5b2` → Confirm), not an
   "Extension" menu.

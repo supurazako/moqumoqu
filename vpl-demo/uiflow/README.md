@@ -12,7 +12,7 @@ vpl-bridge on PC (POST http://<pc-ip>:9002/command)
 relay -> subscriber (host text-publisher or M5Stack VPL agent)
 ```
 
-There are three Basic samples:
+There are three Basic samples and one Tab5 sample:
 
 - `moqumoqu_vpl_basic.m5f2`: built-in HTTP Request blocks send VPL `text`/`clear`
   commands (`POST /command`).
@@ -21,6 +21,9 @@ There are three Basic samples:
 - `moqumoqu_vpl_event_basic.m5f2`: buttons A/B/C send `button_a`/`button_b`/
   `button_c` events with value `1` to the bridge for the Blockly
   `when device event` blocks.
+- `moqumoqu_vpl_event_tab5.m5f2` (Tab5): setup sends a `status` event with
+  the bridge status; touching the screen sends a `touch` event whose value is
+  `x,y` (edge-triggered once per touch).
 
 The custom block package is `Moqumoqu.m5b2` plus the device-side wrapper
 `Moqumoqu.py`. Blocks provided:
@@ -123,7 +126,22 @@ open **Custom** at the bottom-left, click **+** → **AddFile**, select
      --namespace demo --track chat
    ```
 
-For the event sample:
+For the Tab5 event sample:
+
+1. Flash the official UIFlow2 Tab5 firmware (WebBurner, or the
+   `uiflow-*-esp32p4-16mb-tab5-*.bin` asset from
+   <https://github.com/m5stack/uiflow-micropython/releases>) and configure
+   Wi-Fi on the device or during burning. Back up the full Tab5 flash first if
+   the board is borrowed.
+2. Load `moqumoqu_vpl_event_tab5.m5f2` in UIFlow2, change the
+   `connect bridge` host to the PC's LAN IP, and Run Always.
+3. Setup sends `status` with the bridge status (`event:status=connected` on
+   `moqumoqu/vpl-events`). Touch the Tab5 screen: the bridge receives
+   `event:touch=<x>,<y>` and the Blockly page's default
+   `when device event touch` handler publishes `text Tab5 touch` and the
+   coordinates on `moqumoqu/vpl`.
+
+For the Basic event sample:
 
 1. Load `moqumoqu_vpl_event_basic.m5f2`, edit the `connect bridge` host to the
    PC's LAN IP, and Run Always.

@@ -140,6 +140,21 @@
     onEvent.nextConnection.connect(eventText.previousConnection);
     eventText.nextConnection.connect(eventValue.previousConnection);
     onEvent.moveBy(40, 260);
+
+    const onTouch = workspace.newBlock("vpl_on_event");
+    onTouch.setFieldValue("touch", "EVENT");
+    onTouch.initSvg();
+    onTouch.render();
+    const touchText = workspace.newBlock("vpl_show_text");
+    touchText.setFieldValue("Tab5 touch", "TEXT");
+    touchText.initSvg();
+    touchText.render();
+    const touchValue = workspace.newBlock("vpl_show_event_value");
+    touchValue.initSvg();
+    touchValue.render();
+    onTouch.nextConnection.connect(touchText.previousConnection);
+    touchText.nextConnection.connect(touchValue.previousConnection);
+    onTouch.moveBy(40, 520);
   }
   addInitialBlocks();
 
