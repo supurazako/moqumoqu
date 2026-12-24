@@ -136,3 +136,14 @@ WebBurner and ran `moqumoqu_vpl_basic.m5f2`. Pressing button A sent HTTP POST
 `text Hello UIFlow` to `vpl-bridge`; the bridge published it on
 `moqumoqu/vpl` and a host subscriber received it. Button B sent `clear`,
 which was also received.
+
+The MOQT custom-block sample (`moqumoqu_moqt_basic.m5f2`) was also validated
+on Basic: setup published `boot from UIFlow` and subscribed to `demo/chat`;
+button A published `Hello MOQT from UIFlow`, button B polled and displayed
+the received message, and button C showed `connected`.
+
+Bidirectional event validation: Basic ran `moqumoqu_vpl_event_basic.m5f2` and
+sent `POST /event {"name":"button_a"}`. The bridge broadcast
+`event:button_a` to the Blockly page, its `when device event button_a` block
+ran `show text "Button A pressed"`, and the host subscriber received
+`text Button A pressed` on `moqumoqu/vpl`.
