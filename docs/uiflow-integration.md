@@ -12,14 +12,20 @@ how UIFlow2 is built and the realistic integration options for Moqumoqu.
   M5Burner Desktop or the newer WebBurner (<https://burner.m5stack.com/>;
   M5Burner Desktop is being retired).
   UIFlow2 supports M5Stack Basic and Tab5; Tab5 has its own ESP32-P4 firmware
-  image. Wi-Fi is configured while burning with M5Burner or in the device
-  settings.
+  image. Wi-Fi is configured while burning with WebBurner/M5Burner or in the
+  device settings.
 - User programs run from `/flash`; project files/resources are managed by the
   IDE file manager, and `/flash/apps` can hold additional Python files.
-- UIFlow2 custom blocks use the `.m5b2` format, created/exported with the
-  UIFlow2 Block Designer and imported into a project via Extension -> Import.
-  A custom block calls a Python wrapper module; that module must exist on the
-  device filesystem or be frozen into the firmware.
+- UIFlow2 custom blocks use the `.m5b2` format (Block Designer `alpha2`).
+  In the current UI they are imported from the bottom-left **Custom** panel
+  (`+` → **AddFile** → `.m5b2` → Confirm). A project must be saved before
+  custom blocks can be added. A `.m5f2` project can embed the custom
+  definition in `customList` so opening the project restores the blocks.
+- A custom block normally imports a Python wrapper module from the device
+  filesystem. Moqumoqu's blocks instead inject the wrapper class inline via
+  the block's multi-line import code, so no separate `.py` upload is needed
+  (the readable `Moqumoqu.py` remains in the repository for Block Designer
+  use).
 - UIFlow1's `.m5b` custom block format is different and does not work in
   UIFlow2.
 - M5Burner can also burn/share user custom firmware, and UIFlow2 firmware is
@@ -40,7 +46,7 @@ Sources:
 
 | Option | How it works | Basic/Tab5 fit | Effort | Main risk |
 |---|---|---|---|---|
-| Host bridge + UIFlow2 custom blocks | UIFlow program sends `text`/`clear` over LAN to a PC bridge; bridge publishes MOQT via existing `vpl-bridge`/session API | Good: no MOQT on device, existing Rust bridge/relay | Medium | Needs a UIFlow-friendly transport (HTTP/WebSocket) and wrapper Python file on device |
+| Host bridge + UIFlow2 custom blocks | UIFlow program sends HTTP commands/events over LAN to a PC bridge; bridge publishes/subscribes MOQT via existing `vpl-bridge`/session API | Good: no MOQT on device, existing Rust bridge/relay | Implemented (experimental) | UIFlow `alpha2` custom-block format may change; bridge HTTP is unauthenticated LAN demo |
 | Custom UIFlow2 firmware with native MOQT module | Build `uiflow-micropython` with a frozen Python wrapper and C/Rust module for TLS/QUIC/MOQT | Possible, but Basic RAM/toolchain integration is tight | High | MicroPython/IDF build, native module ABI, firmware distribution and maintenance |
 | MicroPython-only MOQT | Implement QUIC/TLS/MOQT in Python on device | Poor on Basic | Very high | Memory/CPU and crypto implementation |
 | UIFlow block -> generated Arduino/C++ | Blocks generate an Arduino sketch using `Moqumoqu.h` | Good | Medium | Not UIFlow runtime; requires Arduino build/flash loop |
@@ -52,15 +58,27 @@ Start with **host bridge + UIFlow2 custom blocks**:
 1. Add a small, documented HTTP (or WebSocket, if UIFlow2 has usable client
    blocks) endpoint to the existing host bridge for `text` and `clear`.
    The device stays on UIFlow2 firmware and only needs Wi-Fi.
-2. Create a UIFlow2 custom block group (`.m5b2`) for `connect`, `text`,
-   `clear` and later `on button`/status events. The Python wrapper can use
-   UIFlow2's network/socket support and a tiny request format.
-3. Distribute the `.m5b2` file and Python wrapper together; document the
-   Extension -> Import step and whether the wrapper needs to be uploaded to
-   `/flash/apps` or included in a custom firmware later.
+2. ~~Create a UIFlow2 custom block group (`.m5b2`) for `connect`, `text`,
+   `clear` and later `on button`/status events.~~ Implemented as
+   `vpl-demo/uiflow/Moqumoqu.m5b2` with `connect`, `publish`, `subscribe`,
+   `receive`, `send event`, and `status` blocks (wrapper inlined into
+   generated code).
+3. Distribute the `.m5b2` and sample `.m5f2` projects together; document the
+   Custom panel import/save order. No device-side Python upload is required
+   for Moqumoqu's blocks.
 4. Only if standalone UIFlow operation becomes a hard requirement, evaluate
    building a custom `uiflow-micropython` image with a frozen native MOQT
    module. Do not start with a MicroPython QUIC implementation.
+
+## Security and scope notes
+
+- `vpl-bridge` HTTP/WebSocket endpoints are unauthenticated local-demo
+  conveniences. Bind them to a trusted LAN only.
+- UIFlow2 custom blocks use the experimental `alpha2` `.m5b2` format; they are
+  generated mechanically from the annotated wrapper and should be re-exported
+  from the Block Designer if M5Stack changes the format.
+- The device does not speak QUIC/MOQT directly in this integration; the PC
+  bridge holds the pinned MOQT session.
 
 ## Open questions
 

@@ -149,14 +149,35 @@ creates a ready-to-upload sketch with settings compiled in:
    `TextNotifyConfig.ino` in Arduino IDE (accept the sketch-folder prompt),
    select the Basic board options, and upload.
 
+The legacy header-based sketch is kept in `extras/TextNotifyConfig/` (outside
+the Examples menu so it does not appear broken before its header is generated);
+open it manually if you use `tools/make_arduino_config.py`.
+
 The page runs locally and does not upload anything. The generated sketch
 contains secrets: do not commit or share it. A command-line generator is also
 available for automation from the repository root:
 
 ```sh
 python3 tools/make_arduino_config.py --env-file firmware/.env \
-  --out arduino/Moqumoqu/examples/TextNotifyConfig/MoqumoquConfig.h
+  --out arduino/Moqumoqu/extras/TextNotifyConfig/MoqumoquConfig.h
 ```
+
+## Security and deployment scope
+
+This library is intended for local/LAN demos and development unless you add
+deployment-specific hardening:
+
+- Wi-Fi credentials, relay address and certificate are stored in NVS and are
+  **not encrypted**. No eFuse, Flash Encryption or NVS encryption operations
+  are performed by the library or tools (important for borrowed boards).
+- The relay's setup HTTP listener serves only the public certificate and
+  browser setup pages, but browser tools on another computer rely on the
+  printed setup code for authentication. Use `--no-cert-http` to disable it.
+- The relay accepts anonymous clients unless `--auth-file` is configured;
+  managed deployments should enable scoped bearer tokens.
+- The self-signed relay certificate is pinned; its validity period is not
+  checked, so the device does not need a synchronized clock.
+- Keep NVS configuration and generated config headers out of version control.
 
 ## API
 
@@ -207,3 +228,8 @@ This requires the esp-rs `esp` Rust toolchain, Cargo, and the ESP-IDF tools
 that `embuild` installs on first run. The script rebuilds both archives and
 copies them into `arduino/Moqumoqu/src/esp32/libmoqumoqu.a` and
 `arduino/Moqumoqu/src/esp32p4/libmoqumoqu.a`.
+
+## License
+
+Licensed under either of MIT or Apache License, Version 2.0 at your option
+(`MIT OR Apache-2.0`). See `LICENSE-MIT` and `LICENSE-APACHE` in this folder.

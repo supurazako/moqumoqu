@@ -1,127 +1,174 @@
 # moqumoqu
 
-## Goal
+MOQT draft-22 over QUIC for M5Stack Basic (ESP32) and Tab5 (ESP32-P4),
+including a reusable Rust client core, an Arduino C++ library, a local demo
+relay, serial/Web Serial provisioning, and host-connected VPL/UIFlow2
+prototypes.
 
-Run a publisher and a subscriber on M5Stack Basic (ESP32).
+Supported hardware is deliberately limited to **M5Stack Basic** and
+**M5Stack Tab5** for now.
 
-A relay may be implemented as part of this project, but using an existing relay
-implementation is also an option if time or effort is limited.
+## Quick start
 
-See the [M5Stack roadmap](docs/m5stack-roadmap.md) for working prototypes and planned features.
+### Arduino library
+
+See [arduino/Moqumoqu/README.md](arduino/Moqumoqu/README.md).
+
+- Install `arduino/Moqumoqu` as an Arduino library (prebuilt ESP32 and
+  ESP32-P4 archives are included; no Rust toolchain is needed for sketches).
+- Upload the `TextNotify` example once, then provision Wi-Fi, relay address
+  and pinned relay certificate over USB with `tools/provision.html`
+  (Chrome/Edge Web Serial). Hold button A while resetting to clear stored
+  settings and re-enter provisioning mode.
+- For development without NVS, `tools/moqumoqu-config-generator.html`
+  generates a self-contained sketch. Keep credentials in NVS for field
+  devices.
+- Supported stack: Arduino-ESP32 3.3.13, M5Unified/M5GFX 0.3.1, archives
+  built with ESP-IDF v5.5.7.
+
+### Relay and host tools
+
+The in-repository demo relay can create its own identity, key and certificate
+on first run and serves the public certificate over HTTP for browser setup:
+
+```sh
+cargo build -p relay -p vpl-bridge -p text-publisher
+
+RUST_LOG=info ./target/debug/relay \
+  --bind 0.0.0.0:14434 \
+  --identity-dir ~/moqumoqu-relay
+```
+
+The relay logs a short setup code derived from the certificate fingerprint;
+browser setup tools on another computer require that code, while tools on the
+same computer can fetch the certificate over localhost. Explicit
+`--cert-file`/`--key-file` options are still supported.
+
+Text publish/subscribe tools:
+
+```sh
+./target/debug/text-publisher publish \
+  --server 127.0.0.1:14434 --cert ~/moqumoqu-relay-cert.der \
+  --namespace demo --track message
+
+./target/debug/text-publisher subscribe \
+  --server 127.0.0.1:14434 --cert ~/moqumoqu-relay-cert.der \
+  --namespace demo --track message
+```
+
+### VPL / UIFlow2 host bridge
+
+`vpl-bridge` publishes WebSocket/HTTP commands and device events to MOQT:
+
+- WebSocket `ws://127.0.0.1:9001`: browser VPL commands (`text ...` / `clear`)
+- HTTP `0.0.0.0:9002`:
+  - `POST /command` — VPL `text ...` / `clear`
+  - `POST /publish`, `/subscribe`, `/poll` — MOQT publish/subscribe over HTTP
+  - `POST /event` — device event, broadcast to WebSocket clients and
+    published on `moqumoqu/vpl-events`
+  - `GET /health`, `/status`
+
+See [vpl-demo/README.md](vpl-demo/README.md) and
+[vpl-demo/uiflow/README.md](vpl-demo/uiflow/README.md) for the Blockly page,
+UIFlow2 custom blocks (`Moqumoqu.m5b2`), and Basic samples. UIFlow2 custom
+blocks are experimental (`alpha2` format) and the HTTP bridge is a local
+demo convenience.
 
 ## Layout
 
-- `moqumoqu/`: the MOQT draft-22 implementation
-- `moqumoqu-client/`: reusable MOQT client foundation over raw QUIC with explicit `LocalPinned` (default), `Managed` (pinned + bearer token) and feature-gated `InsecureDev` security profiles, endpoint bootstrap, control-message framing, subgroup/object stream decoding, and a high-level `session` API (`Session`, `TrackPublisher`, `Subscription`) with request routing, bounded queues and QUIC keep-alive
-- `moqumoqu-provision/`: dependency-free runtime device config validation and serial provisioning protocol
-- [moqumoqu-esp](moqumoqu-esp/README.md): M5Stack device startup, Wi-Fi and pinned MOQT sessions (built with the firmware outside the host workspace)
-- `moqumoqu-ffi/`: shared C ABI and build script for the Basic/Tab5 Rust static archives
-- [arduino/Moqumoqu](arduino/Moqumoqu/README.md): Arduino library with prebuilt ESP32/ESP32-P4 archives and M5Unified example
-- `tools/provision.py`: host provisioning tool for writing Wi-Fi/relay/pinned certificate, runtime options and optional auth token into device NVS over serial
-- `firmware/`: ESP32 application for M5Stack Basic (built outside the workspace)
-- `text-publisher/`: PC tool for publishing and subscribing to text tracks
-- `quic-probe/`: small QUIC connectivity probe
-- `interop-client/`: TAP test client for the MoQ interop runner, with a local
-  relay runner (`run-local.sh`)
-- `fuzz/`: out-of-workspace cargo-fuzz/libFuzzer targets for protocol parsers,
-  relay auth policy and provisioning/NVS decoding
-- `vpl-bridge/`: local WebSocket -> MOQT bridge for the first host-connected VPL prototype
-- `vpl-demo/`: Blockly prototype page that sends text/clear commands to `vpl-bridge`
-
-## Demo
-
-See `demo/README.md` for the repeatable text demo (relay, certificate setup,
-firmware configuration, and the PC subscriber).
+- `moqumoqu/`: MOQT draft-22 wire codecs, control messages, streams and
+  datagrams
+- `moqumoqu-client/`: reusable client foundation over QUIC with `LocalPinned`
+  (default), `Managed` (pinned + bearer token) and feature-gated `InsecureDev`
+  profiles, endpoint bootstrap, and the high-level `session` API (`Session`,
+  `TrackPublisher`, `Subscription`) with request routing, bounded queues and
+  QUIC keep-alive
+- `moqumoqu-provision/`: dependency-free runtime config validation and serial
+  provisioning protocol
+- `moqumoqu-esp/`: M5Stack device startup, Wi-Fi and pinned MOQT sessions
+  (built with firmware outside the host workspace)
+- `moqumoqu-ffi/`: shared C ABI and archive build script for Basic/Tab5
+- `arduino/Moqumoqu/`: Arduino library, prebuilt archives, examples and
+  browser provisioning/config tools
+- `relay/`: local demo relay with cache, FETCH, discovery, federation,
+  authorization policy and certificate setup helpers
+- `tools/`: provisioning/config helper scripts and tests
+- `firmware/`: Basic ESP-IDF text application (outside the host workspace)
+- `text-publisher/`: PC text track publish/subscribe tool
+- `vpl-bridge/`, `vpl-demo/`: host bridge, Blockly VPL page and UIFlow2
+  samples
+- `quic-probe/`, `interop-client/`, `fuzz/`: connectivity, interop and fuzz
+  tools
+- `webtransport-gateway/`: host-only experimental WebTransport gateway
 
 ## Status
 
-MOQT draft-22 over raw QUIC. This is a non-relay endpoint subset (draft-22
-Section 1.6), not a relay; relay conformance is the external relay's
-responsibility. The library covers the control plane used by the demo, subgroup streams, publisher/subscriber priority, Location and Range
+MOQT draft-22 over raw QUIC. The client core covers the control plane,
+subgroup/object streams, publisher/subscriber priority, Location and Range
 Filters, object datagrams, cached FETCH, fill fetch streams, namespace/track
 discovery, delivery timeouts, padding, authorization-token framing and
-caching, publisher-side FETCH, and LOC timestamp properties. The M5Stack Basic demo in this repository publishes and
-subscribes to a text track; the separate video demo adds video, telemetry,
-control, benchmark tracks, and a cache-join FETCH.
+caching, publisher-side FETCH, and LOC timestamp properties.
 
-See [COMPATIBILITY.md](COMPATIBILITY.md) for the feature matrix against the
-MOQtail reference client and the parity plan, and
-[docs/security-model.md](docs/security-model.md) for the threat model and
-security profiles. The [VPL and M5Stack library DX research](docs/vpl-and-m5stack-dx.md)
-records the proposed high-level API direction and visual-programming survey.
+The in-repo `relay/` is a demo relay (cache, TRACK_STATUS, FETCH/FETCH_OK,
+PUBLISH_DONE, discovery, Range Filters, fill, auth policy, federation and
+reconnect features). It passes the local interop cases but is **not**
+advertised as fully conformant; set `RELAY_BIN` to use an external relay.
+
+See [COMPATIBILITY.md](COMPATIBILITY.md), [CONFORMANCE.md](CONFORMANCE.md),
+[docs/security-model.md](docs/security-model.md),
+[docs/m5stack-cpp.md](docs/m5stack-cpp.md),
+[docs/provisioning-dx.md](docs/provisioning-dx.md),
+[docs/uiflow-integration.md](docs/uiflow-integration.md), and
+[docs/vpl-and-m5stack-dx.md](docs/vpl-and-m5stack-dx.md) for details.
 
 ## Tests
 
 ```sh
-cargo test --workspace                 # codec, provision, conformance, security, parser robustness, relay
-cargo test -p moqumoqu-client --features insecure-dev  # feature-gated InsecureDev profile test
+cargo test --workspace
+cargo test -p moqumoqu-client --features insecure-dev
 python3 -m unittest discover -s tools -p 'test_*.py'
-# Hardware-in-the-loop provisioning negative tests (erases NVS, reprovisions):
-# python3 tools/provision_hil_check.py --port /dev/ttyACM0 --env-file firmware/.env
-./interop-client/run-local.sh          # 9 TAP interop cases against the local relay
-# Optional coverage-guided fuzzing (nightly + cargo-fuzz; see fuzz/README.md):
-# cargo +nightly fuzz run moqt_parse -- -max_total_time=30
+./interop-client/run-local.sh
+# Optional: cargo +nightly fuzz run moqt_parse -- -max_total_time=30
 ```
 
-The draft-22 conformance, negative/security and deterministic parser tests are
-separate from the interop TAP cases; see [CONFORMANCE.md](CONFORMANCE.md) and
-`moqumoqu/tests/`. Fuzz targets live in [`fuzz/`](fuzz/README.md) outside the
-workspace so stable tests stay lightweight. Device/media performance tests
-live in the demo repository and are separate from Bad Apple playback tests.
+Arduino compilation checks (Basic and Tab5) are also run in CI; see
+[.github/workflows/ci.yml](.github/workflows/ci.yml).
 
-## Relay
+## Security and deployment scope
 
-The demo uses the in-repo relay by default; set `RELAY_BIN` to use an external
-MOQtail relay. The relay design is in [docs/relay-design.md](docs/relay-design.md)
-and the milestones are in [docs/relay-goal.md](docs/relay-goal.md). M7 is
-implemented in [`relay/`](relay/README.md) as a demo relay: cache, TRACK_STATUS,
-FETCH/FETCH_OK, PUBLISH_DONE, discovery, multiple publishers and subscribers,
-Range Filters, fill, auth framing, PUBLISH_STATE_NOTIFY, object and subgroup
-timeouts, future track announcements, Track Property Filters, held
-subscriptions, deduplication, namespace publishers, pull federation, M6
-publish federation, local-relay demo defaults, the M8 subgroup forwarding
-benchmark/fast path, M9 cache TTL/limits, M10 live video batching, M11
-multi-upstream failover and M12 upstream reconnect. The nine interop-client
-cases pass (see [`interop-client/README.md`](interop-client/README.md)), but
-transport extensions and full relay meshes remain, so it is **not** advertised
-as fully conformant.
+The default relay/setup/bridge configuration is intended for a **trusted local
+LAN and development/demo use**:
 
-Transport follow-up: [WebTransport and 0-RTT investigation](docs/transport-investigation.md).
-The host-only M13 WebTransport gateway spike is implemented in
-[`webtransport-gateway/`](webtransport-gateway/README.md); it is optional and
-does not change the relay or firmware. M14 adds an experimental native QUIC
-0-RTT path behind `--enable-0rtt`; M15 uses it for pull-subscription reconnect
-with a 1-RTT fallback, and M16 waits for authentication before applying 0-RTT
-requests, streams or datagrams.
+- The device pins a self-signed relay certificate and does not check its
+  validity period, so it does not need a synchronized clock.
+- The relay's setup HTTP listener serves the public certificate and browser
+  tools; remote browser tools require the printed setup code. Use
+  `--no-cert-http` to disable it.
+- The relay accepts anonymous clients unless `--auth-file` is configured.
+  Managed deployments should enable scoped tokens.
+- `vpl-bridge` HTTP and WebSocket endpoints have no authentication; bind them
+  only to a trusted network.
+- Device Wi-Fi/relay/certificate settings in NVS are **not encrypted**.
+  Flash/NVS encryption and eFuse changes are intentionally not performed,
+  especially on borrowed hardware.
+- UIFlow2 custom blocks use the experimental `alpha2` format and generated
+  code embeds the Python wrapper; treat them as a development integration.
 
-Measured envelope (M5Stack Basic, display and client threads running):
+Known technical limitations:
 
-| Object size | Publish time | Notes |
-|---|---|---|
-| up to 1 KiB | a few ms | recommended for interactive use |
-| 8 KiB | about 350 ms | limited by the QUIC send window |
-| 16 KiB | about 750 ms | free heap falls to about 11 KiB |
-| larger | rejected | received objects over 16 KiB are dropped with a log |
+- The relay is a demo implementation, not a fully conformant relay.
+- WebTransport/0-RTT support is an experimental host-only path behind
+  `--enable-0rtt`; it is not part of the Arduino device runtime.
+- Authorization tokens have a session cache and alias resolution; delivery
+  timeout enforcement covers the object send check, not the QUIC FIN/ack
+  timer.
+- The Basic text firmware uses one track and one object per subgroup stream.
+- SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, range filters, fill, padding and
+  latency reporting are exercised by host tools; the ESP32 text example uses
+  NextObject and parses but does not display properties.
 
-Known limitations:
+## License
 
-- The relay certificate is pinned and its validity period is not checked, so
-  the device does not need a synchronized clock.
-- The relay is an external implementation (MOQtail); no relay is included.
-- WebTransport and 0-RTT are not implemented. GOAWAY is handled by
-  reconnecting and reissuing FETCH/SUBSCRIBE, not by moving in-flight requests
-  to a new session.
-- Authorization Tokens have a session cache and alias resolution, and the
-  relay supports an opt-in scoped-token policy (`--auth-file`); without that
-  flag the local demo relay still accepts anonymous clients. Delivery-timeout
-  enforcement covers the object send check, not the QUIC FIN/ack timer.
-- SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS, range filters, fill, padding, and
-  latency reporting are exercised by the host tools; the ESP32 demo uses
-  NextObject and parses but does not display properties. The current MOQtail
-  relay does not understand PUBLISH_STATE_NOTIFY, so the publisher sends it
-  only with `--state-notify`.
-- The main text firmware uses one track (`moqumoqu/text`) and one object per
-  subgroup stream. The video demo uses several tracks and both subgroup and
-  datagram delivery.
-- The main text firmware starts one MOQT session at boot; the video demo
-  reconnects on failure.
+Licensed under either of MIT or Apache License, Version 2.0 at your option
+(`MIT OR Apache-2.0`). See [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE).

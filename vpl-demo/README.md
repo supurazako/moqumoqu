@@ -32,7 +32,11 @@ network access to load the editor. The bridge exposes a local WebSocket on
   `--event-track` overrides it)
 - `GET /health` and `GET /status`
 
-Use `--http-bind <addr:port>` to change the HTTP address. See
+Use `--http-bind <addr:port>` to change the HTTP address; the WebSocket
+listener defaults to `127.0.0.1:9001` and can be exposed with
+`--ws-bind 0.0.0.0:9001` when the browser is on another LAN machine. These
+HTTP/WebSocket endpoints are unauthenticated local-demo conveniences; use
+them only on a trusted LAN. See
 [`uiflow/README.md`](uiflow/README.md) for the UIFlow2 Basic sample projects
 and the `Moqumoqu.m5b2` custom block package.
 

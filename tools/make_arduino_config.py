@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate MoqumoquConfig.h for the TextNotifyConfig Arduino example.
+"""Generate MoqumoquConfig.h for extras/TextNotifyConfig.
 
 The generated header contains Wi-Fi credentials, relay address and the pinned
 relay certificate as C data. It is intended for development sketches; keep

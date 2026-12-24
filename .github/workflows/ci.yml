@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust tests
+        run: |
+          cargo test --workspace
+          cargo test -p moqumoqu-client --features insecure-dev
+      - name: Python tool tests
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+
+  arduino:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install arduino-cli
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh \
+            | BINDIR="$HOME/bin" sh
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: Cache Arduino packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-3.3.13-m5unified-0.3.1
+      - name: Install ESP32 core and M5Unified
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls \
+            https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.13
+          arduino-cli lib install "M5Unified@0.3.1" "M5GFX@0.3.1"
+      - name: Compile TextNotify for Basic
+        run: |
+          arduino-cli compile \
+            --fqbn 'esp32:esp32:m5stack_core:FlashSize=16M,PartitionScheme=huge_app' \
+            --libraries arduino \
+            arduino/Moqumoqu/examples/TextNotify
+      - name: Compile TextNotify for Tab5
+        run: |
+          arduino-cli compile \
+            --fqbn 'esp32:esp32:m5stack_tab5' \
+            --libraries arduino \
+            arduino/Moqumoqu/examples/TextNotify
