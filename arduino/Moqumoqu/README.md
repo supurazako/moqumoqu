@@ -93,8 +93,14 @@ a rebuild.
 
 1. Install the library, open `File > Examples > Moqumoqu > TextNotify` in
    Arduino IDE, select the Basic board options, and upload it.
-2. Open `<sketchbook>/libraries/Moqumoqu/tools/provision.html` in
-   Chrome/Edge/Opera on desktop (Web Serial API).
+2. Open the provisioner in Chrome/Edge/Opera on desktop (Web Serial API):
+   - **Relay on this computer:** open the `provisioner` URL printed by the
+     relay, for example `http://127.0.0.1:14434/provision`. The relay serves
+     the page itself.
+   - **Relay on another computer:** open
+     `<sketchbook>/libraries/Moqumoqu/tools/provision.html` locally. Browsers
+     only allow Web Serial on localhost, HTTPS or local files, not on a LAN
+     HTTP page.
 3. Fill in SSID/password/relay. If the relay is on the same computer, the
    certificate is fetched over localhost; if it is on another computer, enter
    the setup code printed in the relay's startup log.
@@ -130,8 +136,11 @@ commits, the library connects and runs normally.
 For development sketches that should not use NVS, the browser generator
 creates a ready-to-upload sketch with settings compiled in:
 
-1. Open `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
-   directly in any browser.
+1. Open the sketch generator in any browser: use
+   `http://127.0.0.1:14434/config-generator` when the relay runs on this
+   computer, or open
+   `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
+   directly.
 2. Fill in SSID/password/relay (and the setup code when the relay is on
    another computer). The page verifies the fetched certificate before using
    it. Advanced allows selecting a certificate file if the relay is not

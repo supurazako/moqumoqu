@@ -27,8 +27,10 @@ Explicit `--cert-file`/`--key-file` paths are still supported (and are also
 generated if both files are missing).
 
 The relay also serves the public certificate over plain HTTP on the same
-port over TCP (`GET /relay-cert.der`, with CORS enabled) so browser setup
-tools can fetch it from the relay address. At startup it logs a setup code
+port over TCP (`GET /relay-cert.der`, with CORS enabled) and hosts the browser
+setup pages (`GET /provision` and `GET /config-generator`) so browser setup
+tools can be opened from the relay's printed localhost URL without finding
+files in the Arduino library folder. At startup it logs a setup code
 derived from the certificate's SHA-256 fingerprint (for example
 `certificate setup code: 4F2A9-C1D7B`); browser tools on another computer
 require this code and verify the fetched certificate against it before use,

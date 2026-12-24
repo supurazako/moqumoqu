@@ -1,5 +1,24 @@
 # Moqumoqu Arduino tools
 
+## Opening the tools
+
+- **Relay running on this computer:** the relay serves these pages itself.
+  Open the printed URL, for example `http://127.0.0.1:14434/provision` or
+  `http://127.0.0.1:14434/config-generator` (Chrome/Edge/Opera for Web Serial).
+- **Relay on another computer:** open the files in this folder locally in
+  Chrome/Edge/Opera. Browsers only allow Web Serial on localhost, HTTPS or
+  local files, so the LAN relay URL cannot use Web Serial.
+
+  | OS | Example command |
+  |---|---|
+  | macOS | `open ~/Documents/Arduino/libraries/Moqumoqu/tools/provision.html` |
+  | Windows | `start %USERPROFILE%\Documents\Arduino\libraries\Moqumoqu\tools\provision.html` |
+  | Linux | `xdg-open ~/Arduino/libraries/Moqumoqu/tools/provision.html` |
+
+  If your Arduino sketchbook is in a custom location, use
+  `<sketchbook>/libraries/Moqumoqu/tools/provision.html`.
+
+
 - `moqumoqu-config-generator.html`: local browser page that creates a
   ready-to-upload `TextNotifyConfig.ino` sketch with the Wi-Fi/relay settings
   embedded. It fetches the relay certificate over localhost when the relay is

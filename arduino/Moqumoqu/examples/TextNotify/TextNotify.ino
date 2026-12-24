@@ -22,6 +22,7 @@ void setup() {
         if (Moqumoqu::erase_config()) {
             M5.Display.println("NVS cleared");
             M5.Display.println("USB provisioning mode");
+            M5.Display.println("tools/provision.html");
         } else {
             M5.Display.println("NVS erase failed");
         }

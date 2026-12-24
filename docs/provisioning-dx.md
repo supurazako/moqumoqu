@@ -64,6 +64,10 @@ options are:
   `Moqumoqu::erase_config()` plus a button-A hold trigger in `TextNotify` so
   an already-provisioned board can re-enter provisioning mode without
   erasing the whole flash.
+- The relay now serves the provisioner and sketch generator pages on its
+  setup HTTP listener and logs `http://127.0.0.1:<port>/provision`, so local
+  relay users can open the tools directly without locating the Arduino
+  library folder.
 - The relay serves its public certificate over HTTP on the same port
   (`GET /relay-cert.der`) and logs a short setup code derived from the
   certificate's SHA-256 fingerprint. Browser tools fetch the certificate over

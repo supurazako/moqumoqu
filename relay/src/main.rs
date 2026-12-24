@@ -239,6 +239,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     display_ip,
                     http_addr.port()
                 );
+                if http_addr.ip().is_unspecified() || http_addr.ip().is_loopback() {
+                    log::info!(
+                        "provisioner (open on this computer): http://127.0.0.1:{}/provision",
+                        http_addr.port()
+                    );
+                }
                 tokio::spawn(serve_cert_http(listener, cert_der));
             }
             Err(error) => {
@@ -412,6 +418,23 @@ fn setup_code(der: &[u8]) -> String {
     format!("{}-{}", &hex[..5], &hex[5..])
 }
 
+const PROVISION_HTML: &str =
+    include_str!("../../arduino/Moqumoqu/tools/provision.html");
+const CONFIG_GENERATOR_HTML: &str =
+    include_str!("../../arduino/Moqumoqu/tools/moqumoqu-config-generator.html");
+const TOOLS_INDEX_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Moqumoqu relay tools</title>
+<h1>Moqumoqu relay tools</h1>
+<ul>
+<li><a href="/provision">USB provisioner</a> (open on the relay computer)</li>
+<li><a href="/config-generator">Sketch generator</a></li>
+<li><a href="/relay-cert.der">Relay certificate (DER)</a></li>
+</ul>
+</html>
+"#;
+
 async fn serve_cert_http(listener: tokio::net::TcpListener, der: Arc<Vec<u8>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -432,8 +455,31 @@ async fn serve_cert_http(listener: tokio::net::TcpListener, der: Arc<Vec<u8>>) {
             let mut parts = request.lines().next().unwrap_or("").split_whitespace();
             let method = parts.next().unwrap_or("");
             let path = parts.next().unwrap_or("");
+            let path = path.split('?').next().unwrap_or("");
             let (status, content_type, body): (&str, &str, &[u8]) = match (method, path) {
-                ("GET", "/relay-cert.der") => ("200 OK", "application/pkix-cert", der.as_slice()),
+                ("GET", "/relay-cert.der") => {
+                    ("200 OK", "application/pkix-cert", der.as_slice())
+                }
+                ("GET", "/provision" | "/provision.html") => (
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    PROVISION_HTML.as_bytes(),
+                ),
+                (
+                    "GET",
+                    "/config-generator"
+                    | "/config-generator.html"
+                    | "/moqumoqu-config-generator.html",
+                ) => (
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    CONFIG_GENERATOR_HTML.as_bytes(),
+                ),
+                ("GET", "/") => (
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    TOOLS_INDEX_HTML.as_bytes(),
+                ),
                 ("OPTIONS", _) => ("204 No Content", "text/plain", b""),
                 _ => ("404 Not Found", "text/plain", b"not found\n"),
             };
