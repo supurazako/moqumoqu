@@ -73,23 +73,24 @@ cargo run -p text-publisher -- subscribe \
 
 For the MOQT custom-block sample:
 
-1. Load `moqumoqu_moqt_basic.m5f2` **first** (File Operations → Import Project).
-   UIFlow2 keeps custom block definitions per project, and importing a project
-   after adding blocks can discard them.
-2. **Save the project first.** UIFlow2 requires a saved project before custom
-   block definitions can be added.
-3. In UIFlow2 click **Custom** at the bottom-left, click **+**, choose
-   **AddFile**, select `Moqumoqu.m5b2`, and confirm. (There is no separate
-   "Extension" menu in the current UI.)
-4. Save the project again so the custom block definitions persist.
-5. Upload `Moqumoqu.py` to the device's `/flash/libs/` directory using the
+1. Load `moqumoqu_moqt_basic.m5f2` (File Operations → Import Project). Its
+   `customList` embeds the Moqumoqu block definition, so the blocks load
+   together with the project. (Opening a `.m5f2` that references custom blocks
+   without embedding their definitions drops those blocks.)
+2. Upload `Moqumoqu.py` to the device's `/flash/libs/` directory using the
    device file manager (the folder icon in the lower-left/WebTerminal area:
    navigate to `/flash/libs` and use **Send File to Here**). Importing a
-   `.m5b2` does not automatically upload its Python wrapper.
-6. Edit the `connect bridge` block so `192.168.1.100:9002` points to the PC's
+   `.m5b2` or opening a project does not automatically upload the Python
+   wrapper to the device.
+3. Edit the `connect bridge` block so `192.168.1.100:9002` points to the PC's
    LAN IP.
-7. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
+4. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
    on `demo/chat` (creating the track), and subscribes to `demo/chat`.
+
+To use the blocks in a new project (not the bundled sample), UIFlow2 requires
+a saved project before custom definitions can be added: save the project,
+open **Custom** at the bottom-left, click **+** → **AddFile**, select
+`Moqumoqu.m5b2`, confirm, and save again.
    - Button A publishes `Hello MOQT from UIFlow` and shows `published`.
    - Button B polls `demo/chat` and shows the received message in the label.
    - Button C shows the bridge connection status.
