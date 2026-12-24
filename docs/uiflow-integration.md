@@ -105,8 +105,11 @@ Start with **host bridge + UIFlow2 custom blocks**:
 - [`vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2`](../vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2)
   demonstrates the custom blocks: button A publishes, button B receives and
   displays a message, button C shows bridge status.
-- Importing a `.m5b2` does not automatically upload its Python wrapper;
-  `Moqumoqu.py` must be placed in `/flash/libs/` on the device.
+- In the current UIFlow2 UI custom blocks are imported from the bottom-left
+  **Custom** panel (`+` → **AddFile** → `.m5b2` → Confirm), not an
+  "Extension" menu. Importing a `.m5b2` does not automatically upload its
+  Python wrapper; `Moqumoqu.py` must be placed in `/flash/libs/` on the
+  device.
 
 Hardware validation (2026-12-24): M5Stack Basic was flashed with UIFlow2 via
 WebBurner and ran `moqumoqu_vpl_basic.m5f2`. Pressing button A sent HTTP POST

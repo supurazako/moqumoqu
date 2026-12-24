@@ -73,10 +73,13 @@ cargo run -p text-publisher -- subscribe \
 
 For the MOQT custom-block sample:
 
-1. In UIFlow2 use **Extension → Import** and select `Moqumoqu.m5b2`.
+1. In UIFlow2 click **Custom** at the bottom-left, click **+**, choose
+   **AddFile**, select `Moqumoqu.m5b2`, and confirm. (There is no separate
+   "Extension" menu in the current UI.)
 2. Upload `Moqumoqu.py` to the device's `/flash/libs/` directory using the
-   WebTerminal file manager. (Importing a `.m5b2` does not automatically
-   upload its Python wrapper.)
+   device file manager (the folder icon in the lower-left/WebTerminal area:
+   navigate to `/flash/libs` and use **Send File to Here**). Importing a
+   `.m5b2` does not automatically upload its Python wrapper.
 3. Load `moqumoqu_moqt_basic.m5f2` and edit the `connect bridge` block so
    `192.168.1.100:9002` points to the PC's LAN IP.
 4. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
