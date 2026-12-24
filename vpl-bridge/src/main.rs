@@ -12,6 +12,7 @@
 //! session is recreated automatically if the relay disconnects.
 
 use std::{
+    collections::{HashMap, VecDeque},
     error::Error,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -25,48 +26,157 @@ use moqumoqu_client::{
     ClientProfile,
 };
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_tungstenite::{accept_async, tungstenite::Message as WsMessage};
 
 const MAX_COMMAND_BYTES: usize = 1024;
+const MAX_PUBLISH_BYTES: usize = 4096;
 const MAX_HTTP_HEADER_BYTES: usize = 8192;
-const MAX_HTTP_BODY_BYTES: usize = MAX_COMMAND_BYTES + 64;
+const MAX_HTTP_BODY_BYTES: usize = MAX_PUBLISH_BYTES + 512;
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Target {
+    namespace: String,
+    track: String,
+}
+
+impl Target {
+    fn new(namespace: impl Into<String>, track: impl Into<String>) -> Self {
+        Self {
+            namespace: namespace.into(),
+            track: track.into(),
+        }
+    }
+}
+
+struct BridgeState {
+    session: Option<Arc<Session>>,
+    publishers: HashMap<Target, Arc<TrackPublisher>>,
+    subscriptions: HashMap<Target, Arc<Mutex<VecDeque<Vec<u8>>>>>,
+}
+
 struct Bridge {
-    publisher: Mutex<Option<Arc<TrackPublisher>>>,
+    default_target: Target,
+    state: AsyncMutex<BridgeState>,
+}
+
+impl Default for Bridge {
+    fn default() -> Self {
+        Self::new(Target::new("moqumoqu", "vpl"))
+    }
 }
 
 impl Bridge {
-    fn set_publisher(&self, publisher: Option<Arc<TrackPublisher>>) {
-        *self.publisher.lock().unwrap() = publisher;
-    }
-
-    fn is_connected(&self) -> bool {
-        self.publisher.lock().unwrap().is_some()
-    }
-
-    fn clear_publisher(&self, publisher: &Arc<TrackPublisher>) {
-        let mut current = self.publisher.lock().unwrap();
-        if current
-            .as_ref()
-            .is_some_and(|value| Arc::ptr_eq(value, publisher))
-        {
-            *current = None;
+    fn new(default_target: Target) -> Self {
+        Self {
+            default_target,
+            state: AsyncMutex::new(BridgeState {
+                session: None,
+                publishers: HashMap::new(),
+                subscriptions: HashMap::new(),
+            }),
         }
     }
 
-    async fn publish(&self, payload: &[u8]) -> Result<u64, String> {
-        let publisher = self
-            .publisher
-            .lock()
-            .unwrap()
+    async fn set_session(&self, session: Arc<Session>) -> Result<(), String> {
+        let namespace = [self.default_target.namespace.as_bytes()];
+        let publisher = session
+            .publish_track(&namespace, self.default_target.track.as_bytes())
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut state = self.state.lock().await;
+        state.session = Some(session);
+        state.publishers.clear();
+        state.subscriptions.clear();
+        state
+            .publishers
+            .insert(self.default_target.clone(), Arc::new(publisher));
+        Ok(())
+    }
+
+    async fn clear_session(&self) {
+        let mut state = self.state.lock().await;
+        state.session = None;
+        state.publishers.clear();
+        state.subscriptions.clear();
+    }
+
+    async fn is_connected(&self) -> bool {
+        self.state.lock().await.session.is_some()
+    }
+
+    async fn publisher_for(&self, target: &Target) -> Result<Arc<TrackPublisher>, String> {
+        let mut state = self.state.lock().await;
+        if let Some(publisher) = state.publishers.get(target) {
+            return Ok(publisher.clone());
+        }
+        let session = state
+            .session
             .clone()
             .ok_or_else(|| "relay not connected".to_string())?;
+        let namespace = [target.namespace.as_bytes()];
+        let publisher = session
+            .publish_track(&namespace, target.track.as_bytes())
+            .await
+            .map_err(|error| error.to_string())?;
+        let publisher = Arc::new(publisher);
+        state.publishers.insert(target.clone(), publisher.clone());
+        Ok(publisher)
+    }
+
+    async fn publish_to(&self, target: &Target, payload: &[u8]) -> Result<u64, String> {
+        let publisher = self.publisher_for(target).await?;
         publisher
             .publish_object(payload)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    async fn publish(&self, payload: &[u8]) -> Result<u64, String> {
+        let target = self.default_target.clone();
+        self.publish_to(&target, payload).await
+    }
+
+    async fn subscribe_to(&self, target: &Target) -> Result<(), String> {
+        let mut state = self.state.lock().await;
+        if state.subscriptions.contains_key(target) {
+            return Ok(());
+        }
+        let session = state
+            .session
+            .clone()
+            .ok_or_else(|| "relay not connected".to_string())?;
+        let namespace = [target.namespace.as_bytes()];
+        let mut subscription = session
+            .subscribe(&namespace, target.track.as_bytes())
+            .await
+            .map_err(|error| error.to_string())?;
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        state.subscriptions.insert(target.clone(), queue.clone());
+        tokio::spawn(async move {
+            while let Ok(object) = subscription.next_object().await {
+                let mut queue = queue.lock().unwrap();
+                if queue.len() >= 32 {
+                    queue.pop_front();
+                }
+                queue.push_back(object.payload);
+            }
+        });
+        Ok(())
+    }
+
+    async fn poll_from(&self, target: &Target) -> Result<Vec<Vec<u8>>, String> {
+        let queue = {
+            let state = self.state.lock().await;
+            state
+                .subscriptions
+                .get(target)
+                .cloned()
+                .ok_or_else(|| "not subscribed".to_string())?
+        };
+        let mut queue = queue.lock().unwrap();
+        Ok(queue.drain(..).collect())
     }
 }
 
@@ -94,6 +204,58 @@ fn validate_command(input: &str) -> Result<String, &'static str> {
         return Ok(line.to_string());
     }
     Err("unknown command (expected `text ...` or `clear`)")
+}
+
+fn validate_name(field: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    if value.len() > 255 {
+        return Err(format!("{field} is too long"));
+    }
+    if value
+        .bytes()
+        .any(|byte| byte == 0 || byte < 0x20 || byte == 0x7f)
+    {
+        return Err(format!("{field} contains control characters"));
+    }
+    Ok(())
+}
+
+fn parse_json_object(body: &[u8]) -> Result<serde_json::Value, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|error| format!("invalid JSON: {error}"))?;
+    if !value.is_object() {
+        return Err("JSON body must be an object".to_string());
+    }
+    Ok(value)
+}
+
+fn string_field(
+    value: &serde_json::Value,
+    name: &str,
+    default: &str,
+) -> Result<String, String> {
+    match value.get(name) {
+        None => Ok(default.to_string()),
+        Some(serde_json::Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(format!("{name} must be a string")),
+    }
+}
+
+fn target_from_json(
+    value: &serde_json::Value,
+    default: &Target,
+) -> Result<Target, String> {
+    let namespace = string_field(value, "namespace", &default.namespace)?;
+    let track = string_field(value, "track", &default.track)?;
+    validate_name("namespace", &namespace)?;
+    validate_name("track", &track)?;
+    Ok(Target::new(namespace, track))
+}
+
+fn json_error(error: impl Into<String>) -> String {
+    serde_json::json!({"ok": false, "error": error.into()}).to_string()
 }
 
 async fn serve_websocket(
@@ -229,16 +391,21 @@ async fn handle_http_request(
     content_type: &str,
     body: &[u8],
     bridge: &Bridge,
-) -> (u16, String) {
+) -> (u16, &'static str, String) {
+    const TEXT: &str = "text/plain; charset=utf-8";
+    const JSON: &str = "application/json";
     match (method, path) {
         ("GET", "/") => (
             200,
-            "Moqumoqu VPL bridge\nPOST /command with `text ...` or `clear`\n".to_string(),
+            TEXT,
+            "Moqumoqu VPL/MOQT bridge\nPOST /command, /publish, /subscribe, /poll\n"
+                .to_string(),
         ),
-        ("GET", "/health") => (200, "ok\n".to_string()),
+        ("GET", "/health") => (200, TEXT, "ok\n".to_string()),
         ("GET", "/status") => (
             200,
-            if bridge.is_connected() {
+            TEXT,
+            if bridge.is_connected().await {
                 "connected\n".to_string()
             } else {
                 "disconnected\n".to_string()
@@ -247,17 +414,96 @@ async fn handle_http_request(
         ("POST", "/command") => {
             let command = match extract_command_body(content_type, body) {
                 Ok(command) => command,
-                Err(error) => return (400, format!("error: {error}\n")),
+                Err(error) => return (400, TEXT, format!("error: {error}\n")),
             };
             match validate_command(&command) {
                 Ok(command) => match bridge.publish(command.as_bytes()).await {
-                    Ok(group) => (200, format!("ok group {group}: {command}\n")),
-                    Err(error) => (503, format!("error: {error}\n")),
+                    Ok(group) => (200, TEXT, format!("ok group {group}: {command}\n")),
+                    Err(error) => (503, TEXT, format!("error: {error}\n")),
                 },
-                Err(error) => (400, format!("error: {error}\n")),
+                Err(error) => (400, TEXT, format!("error: {error}\n")),
             }
         }
-        _ => (404, "not found\n".to_string()),
+        ("POST", "/publish") => {
+            let value = match parse_json_object(body) {
+                Ok(value) => value,
+                Err(error) => return (400, JSON, json_error(error)),
+            };
+            let target = match target_from_json(&value, &bridge.default_target) {
+                Ok(target) => target,
+                Err(error) => return (400, JSON, json_error(error)),
+            };
+            let text = match value.get("text") {
+                Some(serde_json::Value::String(text)) => text,
+                _ => return (400, JSON, json_error("JSON body needs a string `text` field")),
+            };
+            if text.len() > MAX_PUBLISH_BYTES {
+                return (400, JSON, json_error("text is too long"));
+            }
+            match bridge.publish_to(&target, text.as_bytes()).await {
+                Ok(group) => (
+                    200,
+                    JSON,
+                    serde_json::json!({
+                        "ok": true,
+                        "group": group,
+                        "namespace": target.namespace,
+                        "track": target.track,
+                        "bytes": text.len(),
+                    })
+                    .to_string(),
+                ),
+                Err(error) => (503, JSON, json_error(error)),
+            }
+        }
+        ("POST", "/subscribe") => {
+            let value = match parse_json_object(body) {
+                Ok(value) => value,
+                Err(error) => return (400, JSON, json_error(error)),
+            };
+            let target = match target_from_json(&value, &bridge.default_target) {
+                Ok(target) => target,
+                Err(error) => return (400, JSON, json_error(error)),
+            };
+            match bridge.subscribe_to(&target).await {
+                Ok(()) => (
+                    200,
+                    JSON,
+                    serde_json::json!({
+                        "ok": true,
+                        "namespace": target.namespace,
+                        "track": target.track,
+                    })
+                    .to_string(),
+                ),
+                Err(error) => (503, JSON, json_error(error)),
+            }
+        }
+        ("POST", "/poll") => {
+            let value = match parse_json_object(body) {
+                Ok(value) => value,
+                Err(error) => return (400, JSON, json_error(error)),
+            };
+            let target = match target_from_json(&value, &bridge.default_target) {
+                Ok(target) => target,
+                Err(error) => return (400, JSON, json_error(error)),
+            };
+            match bridge.poll_from(&target).await {
+                Ok(messages) => {
+                    let messages: Vec<String> = messages
+                        .iter()
+                        .map(|payload| String::from_utf8_lossy(payload).to_string())
+                        .collect();
+                    (
+                        200,
+                        JSON,
+                        serde_json::json!({"ok": true, "messages": messages}).to_string(),
+                    )
+                }
+                Err(error) => (503, JSON, json_error(error)),
+            }
+        }
+        _ => (404, TEXT, "not found\n".to_string()),
     }
 }
 
@@ -268,7 +514,7 @@ async fn handle_http_connection(
     use tokio::io::AsyncWriteExt;
 
     let (method, path, content_type, body) = read_http_request(stream).await?;
-    let (status, response_body) =
+    let (status, response_type, response_body) =
         handle_http_request(&method, &path, &content_type, &body, bridge).await;
     let reason = match status {
         200 => "OK",
@@ -280,7 +526,7 @@ async fn handle_http_connection(
     };
     log::info!("HTTP {method} {path} -> {status}: {}", response_body.trim());
     let response = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{response_body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {response_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{response_body}",
         response_body.len()
     );
     stream
@@ -297,7 +543,7 @@ async fn handle_http_connection(
 async fn serve_http(bind: SocketAddr, bridge: Arc<Bridge>) -> Result<(), Box<dyn Error + Send + Sync>> {
     let listener = TcpListener::bind(bind).await?;
     log::info!(
-        "VPL bridge HTTP listening on http://{bind} (POST /command with `text ...` or `clear`)"
+        "VPL bridge HTTP listening on http://{bind} (POST /command, /publish, /subscribe, /poll)"
     );
     loop {
         let (mut stream, peer) = listener.accept().await?;
@@ -328,9 +574,9 @@ struct RelayConfig {
     track: String,
 }
 
-async fn connect_publisher(
+async fn connect_session(
     config: &RelayConfig,
-) -> Result<(Session, TrackPublisher), Box<dyn Error + Send + Sync>> {
+) -> Result<Session, Box<dyn Error + Send + Sync>> {
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut transport = noq::TransportConfig::default();
@@ -354,34 +600,32 @@ async fn connect_publisher(
         handshake_timeout: Duration::from_secs(10),
     })
     .await?;
-    let publisher = session
-        .publish_track(&[config.namespace.as_bytes()], config.track.as_bytes())
-        .await?;
-    Ok((session, publisher))
+    Ok(session)
 }
 
 async fn run_relay_loop(config: RelayConfig, bridge: Arc<Bridge>) {
     loop {
-        match connect_publisher(&config).await {
-            Ok((session, publisher)) => {
-                log::info!(
-                    "publishing MOQT {}/{} to {} (auth token {})",
-                    config.namespace,
-                    config.track,
-                    config.relay,
-                    if config.auth_token.is_empty() {
-                        "unset"
-                    } else {
-                        "set"
-                    }
-                );
-                let publisher = Arc::new(publisher);
-                bridge.set_publisher(Some(publisher.clone()));
-                let reason = session.wait_disconnected().await;
-                bridge.clear_publisher(&publisher);
-                log::warn!("relay session ended: {reason}; reconnecting");
-                drop(publisher);
-                drop(session);
+        match connect_session(&config).await {
+            Ok(session) => {
+                let session = Arc::new(session);
+                if let Err(error) = bridge.set_session(session.clone()).await {
+                    log::warn!("relay session setup failed: {error}; retrying");
+                } else {
+                    log::info!(
+                        "MOQT bridge connected to {} (default track {}/{}, auth token {})",
+                        config.relay,
+                        config.namespace,
+                        config.track,
+                        if config.auth_token.is_empty() {
+                            "unset"
+                        } else {
+                            "set"
+                        }
+                    );
+                    let reason = session.wait_disconnected().await;
+                    bridge.clear_session().await;
+                    log::warn!("relay session ended: {reason}; reconnecting");
+                }
             }
             Err(error) => {
                 log::warn!("relay connect failed: {error}; retrying");
@@ -436,6 +680,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let ws_bind: SocketAddr = ws_bind.parse().map_err(|_| "invalid --ws-bind")?;
     let http_bind: SocketAddr = http_bind.parse().map_err(|_| "invalid --http-bind")?;
 
+    let bridge = Arc::new(Bridge::new(Target::new(namespace.clone(), track.clone())));
     let config = RelayConfig {
         relay,
         cert_der,
@@ -443,7 +688,6 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         namespace,
         track,
     };
-    let bridge = Arc::new(Bridge::default());
     tokio::spawn(run_relay_loop(config, bridge.clone()));
     let http_bridge = bridge.clone();
     tokio::spawn(async move {
@@ -484,6 +728,14 @@ mod tests {
             bridge.publish(b"text hello").await,
             Err("relay not connected".to_string())
         );
+        assert_eq!(
+            bridge.subscribe_to(&Target::new("demo", "chat")).await,
+            Err("relay not connected".to_string())
+        );
+        assert_eq!(
+            bridge.poll_from(&Target::new("demo", "chat")).await,
+            Err("not subscribed".to_string())
+        );
     }
 
     #[test]
@@ -500,14 +752,78 @@ mod tests {
         assert!(extract_command_body("text/plain", b"\xff").is_err());
     }
 
+    #[test]
+    fn validates_moqt_targets() {
+        let default = Target::new("moqumoqu", "vpl");
+        let value: serde_json::Value =
+            serde_json::from_str(r#"{"namespace":"demo","track":"chat"}"#).unwrap();
+        assert_eq!(target_from_json(&value, &default), Ok(Target::new("demo", "chat")));
+        let value: serde_json::Value = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(target_from_json(&value, &default), Ok(default.clone()));
+        let value: serde_json::Value = serde_json::from_str(r#"{"track":""}"#).unwrap();
+        assert!(target_from_json(&value, &default).is_err());
+        let value: serde_json::Value = serde_json::from_str(r#"{"track":5}"#).unwrap();
+        assert!(target_from_json(&value, &default).is_err());
+    }
+
     #[tokio::test]
     async fn http_command_validates_and_reports_relay_state() {
         let bridge = Bridge::default();
-        assert_eq!(handle_http_request("GET", "/health", "", b"", &bridge).await, (200, "ok\n".to_string()));
-        assert_eq!(handle_http_request("GET", "/status", "", b"", &bridge).await, (200, "disconnected\n".to_string()));
-        let (status, _) = handle_http_request("POST", "/command", "text/plain", b"unknown", &bridge).await;
+        assert_eq!(
+            handle_http_request("GET", "/health", "", b"", &bridge).await,
+            (200, "text/plain; charset=utf-8", "ok\n".to_string())
+        );
+        let (status, _, body) = handle_http_request("GET", "/status", "", b"", &bridge).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, "disconnected\n");
+        let (status, _, _) =
+            handle_http_request("POST", "/command", "text/plain", b"unknown", &bridge).await;
         assert_eq!(status, 400);
-        let (status, _) = handle_http_request("POST", "/command", "text/plain", b"text hello", &bridge).await;
+        let (status, _, _) =
+            handle_http_request("POST", "/command", "text/plain", b"text hello", &bridge).await;
+        assert_eq!(status, 503);
+    }
+
+    #[tokio::test]
+    async fn http_moqt_endpoints_validate_and_report_relay_state() {
+        let bridge = Bridge::default();
+        let (status, content_type, body) = handle_http_request(
+            "POST",
+            "/publish",
+            "application/json",
+            br#"{"namespace":"demo","track":"chat","text":"hello"}"#,
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(content_type, "application/json");
+        assert!(body.contains("relay not connected"));
+        let (status, _, _) = handle_http_request(
+            "POST",
+            "/publish",
+            "application/json",
+            br#"{"text":5}"#,
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 400);
+        let (status, _, _) = handle_http_request(
+            "POST",
+            "/subscribe",
+            "application/json",
+            br#"{"namespace":"demo","track":"chat"}"#,
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 503);
+        let (status, _, _) = handle_http_request(
+            "POST",
+            "/poll",
+            "application/json",
+            br#"{"namespace":"demo","track":"chat"}"#,
+            &bridge,
+        )
+        .await;
         assert_eq!(status, 503);
     }
 }

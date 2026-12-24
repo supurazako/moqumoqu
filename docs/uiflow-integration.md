@@ -89,10 +89,24 @@ Start with **host bridge + UIFlow2 custom blocks**:
   sends `text Hello UIFlow`, button B sends `clear`, and the label shows the
   response. Setup and test steps are in
   [`vpl-demo/uiflow/README.md`](../vpl-demo/uiflow/README.md).
-- The built-in HTTP Request block is enough for the first spike; `.m5b2`
-  custom blocks can wrap the same endpoint later. Importing a `.m5b2` does
-  not automatically upload its Python wrapper to the device, so that remains
-  a separate distribution step.
+- The built-in HTTP Request block is enough for the first spike. A custom
+  block package is now also included:
+  [`vpl-demo/uiflow/Moqumoqu.m5b2`](../vpl-demo/uiflow/Moqumoqu.m5b2) plus
+  the device wrapper [`Moqumoqu.py`](../vpl-demo/uiflow/Moqumoqu.py). Blocks:
+  `connect bridge`, `publish namespace/track/text`, `subscribe
+  namespace/track`, `receive namespace/track`, `bridge status`.
+- The bridge HTTP API now exposes MOQT-shaped endpoints in addition to VPL
+  `/command`:
+  - `POST /publish` JSON `{"namespace":"demo","track":"chat","text":"..."}`
+  - `POST /subscribe` JSON `{"namespace":"demo","track":"chat"}`
+  - `POST /poll` JSON `{"namespace":"demo","track":"chat"}` returning queued
+    messages
+  - `GET /status` and `GET /health`
+- [`vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2`](../vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2)
+  demonstrates the custom blocks: button A publishes, button B receives and
+  displays a message, button C shows bridge status.
+- Importing a `.m5b2` does not automatically upload its Python wrapper;
+  `Moqumoqu.py` must be placed in `/flash/libs/` on the device.
 
 Hardware validation (2026-12-24): M5Stack Basic was flashed with UIFlow2 via
 WebBurner and ran `moqumoqu_vpl_basic.m5f2`. Pressing button A sent HTTP POST

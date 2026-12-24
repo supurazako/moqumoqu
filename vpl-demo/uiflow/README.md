@@ -12,11 +12,22 @@ vpl-bridge on PC (POST http://<pc-ip>:9002/command)
 relay -> subscriber (host text-publisher or M5Stack VPL agent)
 ```
 
-`moqumoqu_vpl_basic.m5f2` is a UIFlow2 project for M5Stack Basic:
+There are two Basic samples:
 
-- Button A sends `text Hello UIFlow`
-- Button B sends `clear`
-- The label shows the bridge response
+- `moqumoqu_vpl_basic.m5f2`: built-in HTTP Request blocks send VPL `text`/`clear`
+  commands (`POST /command`).
+- `moqumoqu_moqt_basic.m5f2`: custom **Moqumoqu** blocks publish and subscribe
+  MOQT tracks through the bridge (`POST /publish`, `/subscribe`, `/poll`).
+
+The custom block package is `Moqumoqu.m5b2` plus the device-side wrapper
+`Moqumoqu.py`. Blocks provided:
+
+- `connect bridge <host> port <port>` — create a `moqumoqu_0` bridge client
+- `publish namespace <ns> track <track> text <text>` — publish a text object
+- `subscribe namespace <ns> track <track>` — start receiving that track
+- `receive namespace <ns> track <track>` — return queued messages joined by
+  newlines (empty string when none)
+- `bridge status` — return `connected` or `disconnected`
 
 ## PC side
 
@@ -54,21 +65,46 @@ cargo run -p text-publisher -- subscribe \
    connect Basic over USB, select the official UIFlow2 firmware for Basic,
    and enter the Wi-Fi SSID/password during burning. (M5Burner Desktop is
    being retired in favor of WebBurner.)
-3. Open <https://uiflow2.m5stack.com/>, load
-   `moqumoqu_vpl_basic.m5f2` (Open project), and edit both HTTP Request URL
-   blocks so `192.168.1.100:9002` points to the PC's LAN IP.
-4. Run the project on the Basic (USB or Wi-Fi) and make sure the UIFlow2
-   status bar shows Wi-Fi connected.
-5. Press button A. The bridge should log `HTTP POST /command -> 200` and the
-   subscriber should print `text Hello UIFlow`. Button B sends `clear`.
+3. Open <https://uiflow2.m5stack.com/> and connect Basic (USB WebTerminal or
+   the Access Code shown on screen).
+4. For the VPL sample: load `moqumoqu_vpl_basic.m5f2` and edit both HTTP
+   Request URL blocks so `192.168.1.100:9002` points to the PC's LAN IP.
+   Press button A for `text Hello UIFlow`; button B sends `clear`.
+
+For the MOQT custom-block sample:
+
+1. In UIFlow2 use **Extension → Import** and select `Moqumoqu.m5b2`.
+2. Upload `Moqumoqu.py` to the device's `/flash/libs/` directory using the
+   WebTerminal file manager. (Importing a `.m5b2` does not automatically
+   upload its Python wrapper.)
+3. Load `moqumoqu_moqt_basic.m5f2` and edit the `connect bridge` block so
+   `192.168.1.100:9002` points to the PC's LAN IP.
+4. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
+   on `demo/chat` (creating the track), and subscribes to `demo/chat`.
+   - Button A publishes `Hello MOQT from UIFlow` and shows `published`.
+   - Button B polls `demo/chat` and shows the received message in the label.
+   - Button C shows the bridge connection status.
+5. To watch from the PC, subscribe to `demo/chat` (after the track exists):
+
+   ```sh
+   cargo run -p text-publisher -- subscribe \
+     --server 127.0.0.1:14434 \
+     --cert ~/moqumoqu-relay-cert.der \
+     --namespace demo --track chat
+   ```
 
 Notes:
 
-- The bridge accepts plain-text bodies (`text ...` or `clear`) and JSON
-  `{"command":"text ..."}` / `{"command":"clear"}` bodies, so both the
-  UIFlow2 HTTP Request block and `requests2.post(..., data="text ...")` work.
+- `POST /command` accepts plain-text bodies (`text ...` or `clear`) and JSON
+  `{"command":"text ..."}` / `{"command":"clear"}` for the VPL samples.
+- `POST /publish` takes `{"namespace":"demo","track":"chat","text":"..."}`,
+  `POST /subscribe` takes `{"namespace":"demo","track":"chat"}`, and
+  `POST /poll` returns `{"ok":true,"messages":[...]}`.
+- The bridge keeps subscriptions and per-track publishers for the current
+  relay session; on relay reconnect they are cleared and re-created lazily by
+  the next publish/subscribe request.
+- The `.m5b2` was generated mechanically from the annotated `Moqumoqu.py`
+  wrapper using the documented alpha2 layout; if a UIFlow2 update changes
+  that format, re-export it from M5Stack's Block Designer.
 - This HTTP endpoint is a local demo convenience and has no authentication
   yet. Bind it to a trusted LAN only (`--http-bind`).
-- UIFlow2 custom blocks (`.m5b2`) can wrap the same endpoint later. Note that
-  importing a `.m5b2` file does not automatically upload its Python wrapper to
-  the device, so the first spike uses the built-in HTTP Request block instead.

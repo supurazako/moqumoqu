@@ -18,11 +18,13 @@ network access to load the editor. The bridge exposes a local WebSocket on
 
 - `POST /command` with plain text (`text ...` / `clear`) or JSON
   `{"command":"text ..."}` / `{"command":"clear"}`
+- `POST /publish` JSON `{"namespace":"demo","track":"chat","text":"..."}`
+- `POST /subscribe` / `POST /poll` JSON `{"namespace":"demo","track":"chat"}`
 - `GET /health` and `GET /status`
 
 Use `--http-bind <addr:port>` to change the HTTP address. See
-[`uiflow/README.md`](uiflow/README.md) for the UIFlow2 Basic sample project
-(`uiflow/moqumoqu_vpl_basic.m5f2`).
+[`uiflow/README.md`](uiflow/README.md) for the UIFlow2 Basic sample projects
+and the `Moqumoqu.m5b2` custom block package.
 
 ## Run
 
