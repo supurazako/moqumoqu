@@ -31,7 +31,10 @@ Future candidates:
 
 - [ ] Tab5 touch/status event sample and hardware validation.
 - [ ] Bridge authentication/bind hardening for non-local deployments.
-- [ ] Arduino Library Manager submission.
+- [ ] Arduino Library Manager submission (currently blocked: the registry
+  requires `library.properties` in the repository root; this repository keeps
+  the library under `arduino/Moqumoqu`, so a separate mirror repository or
+  root restructure would be needed).
 - [ ] Standalone VPL / board capability abstraction decision.
 
 Plans may change. What would you build with MOQT on M5Stack?
