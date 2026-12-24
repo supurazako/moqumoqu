@@ -87,6 +87,10 @@ For the MOQT custom-block sample:
    LAN IP.
 3. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
    on `demo/chat` (creating the track), and subscribes to `demo/chat`.
+   Start the relay and bridge before running the project, and rerun the
+   project (Run Always) if the relay or bridge is restarted: the bridge
+   clears its subscriptions on reconnect, so `receive`/`poll` would otherwise
+   return `503 not subscribed`.
 
 No `Moqumoqu.py` upload to the device is needed: the custom block's injected
 import code embeds the `Moqumoqu` wrapper class directly into the generated
