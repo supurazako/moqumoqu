@@ -58,21 +58,26 @@ struct BridgeState {
 
 struct Bridge {
     default_target: Target,
+    event_target: Target,
     state: AsyncMutex<BridgeState>,
     events: broadcast::Sender<String>,
 }
 
 impl Default for Bridge {
     fn default() -> Self {
-        Self::new(Target::new("moqumoqu", "vpl"))
+        Self::new(
+            Target::new("moqumoqu", "vpl"),
+            Target::new("moqumoqu", "vpl-events"),
+        )
     }
 }
 
 impl Bridge {
-    fn new(default_target: Target) -> Self {
+    fn new(default_target: Target, event_target: Target) -> Self {
         let (events, _) = broadcast::channel(32);
         Self {
             default_target,
+            event_target,
             state: AsyncMutex::new(BridgeState {
                 session: None,
                 publishers: HashMap::new(),
@@ -91,18 +96,22 @@ impl Bridge {
     }
 
     async fn set_session(&self, session: Arc<Session>) -> Result<(), String> {
-        let namespace = [self.default_target.namespace.as_bytes()];
-        let publisher = session
-            .publish_track(&namespace, self.default_target.track.as_bytes())
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut publishers = HashMap::new();
+        for target in [&self.default_target, &self.event_target] {
+            if publishers.contains_key(target) {
+                continue;
+            }
+            let namespace = [target.namespace.as_bytes()];
+            let publisher = session
+                .publish_track(&namespace, target.track.as_bytes())
+                .await
+                .map_err(|error| error.to_string())?;
+            publishers.insert(target.clone(), Arc::new(publisher));
+        }
         let mut state = self.state.lock().await;
         state.session = Some(session);
-        state.publishers.clear();
+        state.publishers = publishers;
         state.subscriptions.clear();
-        state
-            .publishers
-            .insert(self.default_target.clone(), Arc::new(publisher));
         Ok(())
     }
 
@@ -147,6 +156,11 @@ impl Bridge {
     async fn publish(&self, payload: &[u8]) -> Result<u64, String> {
         let target = self.default_target.clone();
         self.publish_to(&target, payload).await
+    }
+
+    async fn publish_event(&self, name: &str) -> Result<u64, String> {
+        let payload = format!("event:{name}");
+        self.publish_to(&self.event_target, payload.as_bytes()).await
     }
 
     async fn subscribe_to(&self, target: &Target) -> Result<(), String> {
@@ -467,12 +481,32 @@ async fn handle_http_request(
                 return (400, JSON, json_error(error));
             }
             let delivered = bridge.send_event(name);
-            (
-                200,
-                JSON,
-                serde_json::json!({"ok": true, "name": name, "delivered": delivered})
+            match bridge.publish_event(name).await {
+                Ok(group) => (
+                    200,
+                    JSON,
+                    serde_json::json!({
+                        "ok": true,
+                        "name": name,
+                        "delivered": delivered,
+                        "group": group,
+                        "namespace": bridge.event_target.namespace,
+                        "track": bridge.event_target.track,
+                    })
                     .to_string(),
-            )
+                ),
+                Err(error) => (
+                    503,
+                    JSON,
+                    serde_json::json!({
+                        "ok": false,
+                        "name": name,
+                        "delivered": delivered,
+                        "error": error,
+                    })
+                    .to_string(),
+                ),
+            }
         }
         ("POST", "/publish") => {
             let value = match parse_json_object(body) {
@@ -612,7 +646,8 @@ fn env_value(name: &str) -> Option<String> {
 
 fn usage() -> &'static str {
     "usage: vpl-bridge [--relay <host:port>] [--cert <der>] [--ws-bind <addr:port>] \
-     [--http-bind <addr:port>] [--namespace <name>] [--track <name>]\n\
+     [--http-bind <addr:port>] [--namespace <name>] [--track <name>] \
+     [--event-track <name>]\n\
      env fallbacks: QUIC_SERVER_ADDR, QUIC_SERVER_CERT_PATH, QUIC_AUTH_TOKEN"
 }
 
@@ -622,6 +657,7 @@ struct RelayConfig {
     auth_token: String,
     namespace: String,
     track: String,
+    event_track: String,
 }
 
 async fn connect_session(
@@ -662,10 +698,12 @@ async fn run_relay_loop(config: RelayConfig, bridge: Arc<Bridge>) {
                     log::warn!("relay session setup failed: {error}; retrying");
                 } else {
                     log::info!(
-                        "MOQT bridge connected to {} (default track {}/{}, auth token {})",
+                        "MOQT bridge connected to {} (tracks {}/{} and {}/{}, auth token {})",
                         config.relay,
                         config.namespace,
                         config.track,
+                        config.namespace,
+                        config.event_track,
                         if config.auth_token.is_empty() {
                             "unset"
                         } else {
@@ -695,6 +733,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut http_bind = "0.0.0.0:9002".to_string();
     let mut namespace = "moqumoqu".to_string();
     let mut track = "vpl".to_string();
+    let mut event_track = "vpl-events".to_string();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -711,6 +750,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             }
             "--track" => {
                 track = args.next().ok_or("--track needs a value")?;
+            }
+            "--event-track" => {
+                event_track = args.next().ok_or("--event-track needs a value")?;
             }
             "--help" | "-h" => {
                 eprintln!("{}", usage());
@@ -730,13 +772,17 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let ws_bind: SocketAddr = ws_bind.parse().map_err(|_| "invalid --ws-bind")?;
     let http_bind: SocketAddr = http_bind.parse().map_err(|_| "invalid --http-bind")?;
 
-    let bridge = Arc::new(Bridge::new(Target::new(namespace.clone(), track.clone())));
+    let bridge = Arc::new(Bridge::new(
+        Target::new(namespace.clone(), track.clone()),
+        Target::new(namespace.clone(), event_track.clone()),
+    ));
     let config = RelayConfig {
         relay,
         cert_der,
         auth_token,
         namespace,
         track,
+        event_track,
     };
     tokio::spawn(run_relay_loop(config, bridge.clone()));
     let http_bridge = bridge.clone();
@@ -785,6 +831,10 @@ mod tests {
         assert_eq!(
             bridge.poll_from(&Target::new("demo", "chat")).await,
             Err("not subscribed".to_string())
+        );
+        assert_eq!(
+            bridge.publish_event("button_a").await,
+            Err("relay not connected".to_string())
         );
     }
 
@@ -846,9 +896,10 @@ mod tests {
             &bridge,
         )
         .await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 503);
         assert_eq!(content_type, "application/json");
         assert!(body.contains("button_a"));
+        assert!(body.contains("relay not connected"));
         assert_eq!(events.recv().await.unwrap(), "event:button_a");
         let (status, _, _) = handle_http_request(
             "POST",
