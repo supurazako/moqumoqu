@@ -278,8 +278,17 @@ async function connectPort() {
   if (!("serial" in navigator)) {
     throw new Error("Web Serial is not available. Use Chrome/Edge/Opera on desktop, and open this page via https:// or localhost if the browser blocks file://.");
   }
-  port = await navigator.serial.requestPort();
-  await port.open({ baudRate: 115200 });
+  const selected = await navigator.serial.requestPort();
+  try {
+    await selected.open({ baudRate: 115200 });
+  } catch (error) {
+    throw new Error(
+      "Failed to open serial port. Close Arduino IDE Serial Monitor/Plotter and any other serial terminal or browser tab using the port, unplug/replug the board, then select the correct port (on macOS prefer the cu.* port). (" +
+        error.message +
+        ")"
+    );
+  }
+  port = selected;
   reader = port.readable.getReader();
   writer = port.writable.getWriter();
   rxBuffer = "";
