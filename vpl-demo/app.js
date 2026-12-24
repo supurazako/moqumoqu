@@ -2,7 +2,9 @@
 (function () {
   "use strict";
 
-  const BRIDGE_URL = "ws://127.0.0.1:9001";
+  const bridgeHost = window.location.hostname || "127.0.0.1";
+  const bridgeProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const BRIDGE_URL = bridgeProtocol + "//" + bridgeHost + ":9001";
   const connectionLabel = document.getElementById("connection");
   const messageLabel = document.getElementById("message");
   const runButton = document.getElementById("run");
