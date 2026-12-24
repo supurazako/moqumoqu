@@ -30,7 +30,8 @@ The custom block package is `Moqumoqu.m5b2` plus the device-side wrapper
 - `receive namespace <ns> track <track>` — return queued messages joined by
   newlines (empty string when none)
 - `send event <name>` — send a device event to the bridge (`POST /event`),
-  delivered to Blockly pages as `event:<name>`
+  delivered to Blockly pages as `event:<name>` and published on the MOQT
+  event track (`moqumoqu/vpl-events` by default)
 - `bridge status` — return `connected` or `disconnected`
 
 ## PC side
@@ -127,11 +128,18 @@ For the event sample:
    `ws://127.0.0.1:9001`). It includes a default
    `when device event button_a -> show text "Button A pressed"` stack.
 3. Press Basic button A. The bridge receives `POST /event`, broadcasts
-   `event:button_a` to the browser, and the Blockly handler publishes
+   `event:button_a` to the browser, and publishes `event:button_a` on
+   `moqumoqu/vpl-events`. The Blockly handler then publishes
    `text Button A pressed` on `moqumoqu/vpl`.
-4. Watch the browser footer and/or run a subscriber on `moqumoqu/vpl`:
+4. Watch the browser footer and/or run subscribers:
 
    ```sh
+   # device event over MOQT
+   cargo run -p text-publisher -- subscribe \
+     --server 127.0.0.1:14434 \
+     --cert ~/moqumoqu-relay-cert.der \
+     --namespace moqumoqu --track vpl-events
+   # VPL command published by the Blockly handler
    cargo run -p text-publisher -- subscribe \
      --server 127.0.0.1:14434 \
      --cert ~/moqumoqu-relay-cert.der \

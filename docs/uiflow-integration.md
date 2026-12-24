@@ -102,7 +102,8 @@ Start with **host bridge + UIFlow2 custom blocks**:
   - `POST /poll` JSON `{"namespace":"demo","track":"chat"}` returning queued
     messages
   - `POST /event` JSON `{"name":"button_a"}` broadcasting `event:button_a`
-    to connected WebSocket clients
+    to connected WebSocket clients and publishing it on the MOQT event track
+    (`moqumoqu/vpl-events` by default, `--event-track` configurable)
   - `GET /status` and `GET /health`
 - [`vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2`](../vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2)
   demonstrates the custom blocks: button A publishes, button B receives and
@@ -146,4 +147,5 @@ Bidirectional event validation: Basic ran `moqumoqu_vpl_event_basic.m5f2` and
 sent `POST /event {"name":"button_a"}`. The bridge broadcast
 `event:button_a` to the Blockly page, its `when device event button_a` block
 ran `show text "Button A pressed"`, and the host subscriber received
-`text Button A pressed` on `moqumoqu/vpl`.
+`text Button A pressed` on `moqumoqu/vpl`. Events are also published as
+MOQT objects (`event:button_a`) on the event track (`moqumoqu/vpl-events`).
