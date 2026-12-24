@@ -93,3 +93,9 @@ Start with **host bridge + UIFlow2 custom blocks**:
   custom blocks can wrap the same endpoint later. Importing a `.m5b2` does
   not automatically upload its Python wrapper to the device, so that remains
   a separate distribution step.
+
+Hardware validation (2026-12-24): M5Stack Basic was flashed with UIFlow2 via
+WebBurner and ran `moqumoqu_vpl_basic.m5f2`. Pressing button A sent HTTP POST
+`text Hello UIFlow` to `vpl-bridge`; the bridge published it on
+`moqumoqu/vpl` and a host subscriber received it. Button B sent `clear`,
+which was also received.
