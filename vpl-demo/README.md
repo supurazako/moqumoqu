@@ -14,7 +14,15 @@ relay -> M5Stack Tab5 VPL agent (subscribes and renders text)
 
 The browser page uses Blockly from unpkg.com, so the first prototype needs
 network access to load the editor. The bridge exposes a local WebSocket on
-`ws://127.0.0.1:9001`.
+`ws://127.0.0.1:9001` and a LAN HTTP endpoint on `0.0.0.0:9002` for UIFlow2:
+
+- `POST /command` with plain text (`text ...` / `clear`) or JSON
+  `{"command":"text ..."}` / `{"command":"clear"}`
+- `GET /health` and `GET /status`
+
+Use `--http-bind <addr:port>` to change the HTTP address. See
+[`uiflow/README.md`](uiflow/README.md) for the UIFlow2 Basic sample project
+(`uiflow/moqumoqu_vpl_basic.m5f2`).
 
 ## Run
 

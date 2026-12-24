@@ -10,7 +10,8 @@ moqumoqu-client = { path = "../moqumoqu-client" }
 moqumoqu-provision = { path = "../moqumoqu-provision" }
 noq = "1.5.0"
 rustls = { version = "0.23", features = ["ring"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "io-util"] }
 tokio-tungstenite = "0.30"
+serde_json = "1"
 env_logger = "0.11"
 log = "0.4"

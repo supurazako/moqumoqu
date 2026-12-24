@@ -1,6 +1,6 @@
 # UIFlow integration investigation
 
-Status: research note (2026-12-23). Internal presentation feedback suggested
+Status: first host-bridge spike implemented (2026-12-24). Internal presentation feedback suggested
 UIFlow/UiFlow2 as a desirable frontend for the M5Stack work. This note records
 how UIFlow2 is built and the realistic integration options for Moqumoqu.
 
@@ -71,10 +71,23 @@ Start with **host bridge + UIFlow2 custom blocks**:
 - UIFlow2 firmware replaces the Arduino/ESP-IDF application; testing on
   borrowed boards must back up and restore the full flash image.
 
-## Suggested first spike
+## First spike implemented
 
-- Add `POST /command` (or similar) to `vpl-bridge` that accepts `text ...` and
-  `clear`, plus a `GET /events` or WebSocket stream for status if needed.
-- Create one `.m5b2` block that sends an HTTP request from Basic/Tab5 running
-  UIFlow2 to the PC bridge and verify that `text Hello` appears on the device
-  and `vpl-bridge` publishes to `moqumoqu/vpl`.
+- `vpl-bridge` now serves HTTP on `0.0.0.0:9002` by default
+  (`--http-bind <addr:port>`):
+  - `POST /command` accepts plain text (`text ...` / `clear`) or JSON
+    `{"command":"text ..."}` / `{"command":"clear"}` and publishes to the
+    configured MOQT track (`moqumoqu/vpl` by default).
+  - `GET /health` returns `ok`; `GET /status` reports whether the relay
+    session is connected.
+  - Responses use `Content-Length` and `Connection: close`, which works with
+    UIFlow2's `requests2` HTTP/1.0 client.
+- Added [`vpl-demo/uiflow/moqumoqu_vpl_basic.m5f2`](../vpl-demo/uiflow/moqumoqu_vpl_basic.m5f2),
+  a UIFlow2 Basic project using the built-in HTTP Request block: button A
+  sends `text Hello UIFlow`, button B sends `clear`, and the label shows the
+  response. Setup and test steps are in
+  [`vpl-demo/uiflow/README.md`](../vpl-demo/uiflow/README.md).
+- The built-in HTTP Request block is enough for the first spike; `.m5b2`
+  custom blocks can wrap the same endpoint later. Importing a `.m5b2` does
+  not automatically upload its Python wrapper to the device, so that remains
+  a separate distribution step.
