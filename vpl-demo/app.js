@@ -82,6 +82,14 @@
       colour: 330,
       tooltip: "Run the blocks below when the device sends this event",
     },
+    {
+      type: "vpl_show_event_value",
+      message0: "show event value",
+      previousStatement: null,
+      nextStatement: null,
+      colour: 330,
+      tooltip: "Send the latest device event value to the M5Stack display",
+    },
   ];
   Blockly.common.defineBlocksWithJsonArray(blockDefinitions);
 
@@ -93,6 +101,7 @@
       { kind: "block", type: "vpl_wait" },
       { kind: "block", type: "vpl_repeat" },
       { kind: "block", type: "vpl_on_event" },
+      { kind: "block", type: "vpl_show_event_value" },
     ],
   };
 
@@ -125,7 +134,11 @@
     eventText.setFieldValue("Button A pressed", "TEXT");
     eventText.initSvg();
     eventText.render();
+    const eventValue = workspace.newBlock("vpl_show_event_value");
+    eventValue.initSvg();
+    eventValue.render();
     onEvent.nextConnection.connect(eventText.previousConnection);
+    eventText.nextConnection.connect(eventValue.previousConnection);
     onEvent.moveBy(40, 260);
   }
   addInitialBlocks();
@@ -133,6 +146,7 @@
   let socket = null;
   let pendingAck = null;
   let eventQueue = Promise.resolve();
+  let lastEventValue = "";
 
   function setConnection(text, ok) {
     connectionLabel.textContent = "bridge: " + text;
@@ -146,8 +160,14 @@
     socket.onmessage = (event) => {
       const text = String(event.data);
       if (text.startsWith("event:")) {
-        const name = text.slice("event:".length);
-        messageLabel.textContent = "event: " + name;
+        const raw = text.slice("event:".length);
+        const separator = raw.indexOf("=");
+        const name = separator >= 0 ? raw.slice(0, separator) : raw;
+        const value = separator >= 0 ? raw.slice(separator + 1) : "";
+        lastEventValue = value;
+        messageLabel.textContent = value
+          ? "event: " + name + " = " + value
+          : "event: " + name;
         eventQueue = eventQueue
           .then(() => handleDeviceEvent(name))
           .catch((error) => {
@@ -229,6 +249,13 @@
           messageLabel.textContent = reply;
           break;
         }
+        case "vpl_show_event_value": {
+          const reply = await sendCommand(
+            "text " + (lastEventValue || "(no value)")
+          );
+          messageLabel.textContent = reply;
+          break;
+        }
         case "vpl_wait": {
           const seconds = Number(block.getFieldValue("SECONDS"));
           await waitWithStop(seconds);
@@ -262,7 +289,9 @@
     for (const handler of handlers) {
       await runBlock(handler.getNextBlock());
     }
-    messageLabel.textContent = "Event handled: " + name;
+    messageLabel.textContent = lastEventValue
+      ? "Event handled: " + name + " = " + lastEventValue
+      : "Event handled: " + name;
   }
 
   async function runWorkspace() {

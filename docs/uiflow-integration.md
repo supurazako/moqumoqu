@@ -101,9 +101,11 @@ Start with **host bridge + UIFlow2 custom blocks**:
   - `POST /subscribe` JSON `{"namespace":"demo","track":"chat"}`
   - `POST /poll` JSON `{"namespace":"demo","track":"chat"}` returning queued
     messages
-  - `POST /event` JSON `{"name":"button_a"}` broadcasting `event:button_a`
-    to connected WebSocket clients and publishing it on the MOQT event track
-    (`moqumoqu/vpl-events` by default, `--event-track` configurable)
+  - `POST /event` JSON `{"name":"button_a"}` or
+    `{"name":"button_a","value":"1"}` broadcasting `event:button_a` /
+    `event:button_a=1` to connected WebSocket clients and publishing it on the
+    MOQT event track (`moqumoqu/vpl-events` by default, `--event-track`
+    configurable)
   - `GET /status` and `GET /health`
 - [`vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2`](../vpl-demo/uiflow/moqumoqu_moqt_basic.m5f2)
   demonstrates the custom blocks: button A publishes, button B receives and
@@ -149,3 +151,7 @@ sent `POST /event {"name":"button_a"}`. The bridge broadcast
 ran `show text "Button A pressed"`, and the host subscriber received
 `text Button A pressed` on `moqumoqu/vpl`. Events are also published as
 MOQT objects (`event:button_a`) on the event track (`moqumoqu/vpl-events`).
+Events may include an optional `value` (string/number/bool), broadcast and
+published as `event:<name>=<value>`; the Blockly page has a
+`show event value` block to forward the latest value as `text ...`. The
+generic `send event` block can be used from Tab5 touch/status handlers too.

@@ -19,7 +19,8 @@ There are three Basic samples:
 - `moqumoqu_moqt_basic.m5f2`: custom **Moqumoqu** blocks publish and subscribe
   MOQT tracks through the bridge (`POST /publish`, `/subscribe`, `/poll`).
 - `moqumoqu_vpl_event_basic.m5f2`: buttons A/B/C send `button_a`/`button_b`/
-  `button_c` events to the bridge for the Blockly `when device event` blocks.
+  `button_c` events with value `1` to the bridge for the Blockly
+  `when device event` blocks.
 
 The custom block package is `Moqumoqu.m5b2` plus the device-side wrapper
 `Moqumoqu.py`. Blocks provided:
@@ -29,9 +30,11 @@ The custom block package is `Moqumoqu.m5b2` plus the device-side wrapper
 - `subscribe namespace <ns> track <track>` — start receiving that track
 - `receive namespace <ns> track <track>` — return queued messages joined by
   newlines (empty string when none)
-- `send event <name>` — send a device event to the bridge (`POST /event`),
-  delivered to Blockly pages as `event:<name>` and published on the MOQT
-  event track (`moqumoqu/vpl-events` by default)
+- `send event <name> value <value>` — send a device event to the bridge
+  (`POST /event`), delivered to Blockly pages as `event:<name>` or
+  `event:<name>=<value>` and published on the MOQT event track
+  (`moqumoqu/vpl-events` by default). Any UIFlow2 board (including Tab5
+  touch/status handlers) can call this block with an event name and value.
 - `bridge status` — return `connected` or `disconnected`
 
 ## PC side

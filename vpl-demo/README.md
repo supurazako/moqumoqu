@@ -25,9 +25,11 @@ network access to load the editor. The bridge exposes a local WebSocket on
   `{"command":"text ..."}` / `{"command":"clear"}`
 - `POST /publish` JSON `{"namespace":"demo","track":"chat","text":"..."}`
 - `POST /subscribe` / `POST /poll` JSON `{"namespace":"demo","track":"chat"}`
-- `POST /event` JSON `{"name":"button_a"}` broadcasts `event:button_a` to
-  connected WebSocket clients and publishes `event:button_a` on the MOQT event
-  track (`moqumoqu/vpl-events` by default; `--event-track` overrides it)
+- `POST /event` JSON `{"name":"button_a"}` or
+  `{"name":"button_a","value":"1"}` broadcasts `event:button_a` /
+  `event:button_a=1` to connected WebSocket clients and publishes the same
+  string on the MOQT event track (`moqumoqu/vpl-events` by default;
+  `--event-track` overrides it)
 - `GET /health` and `GET /status`
 
 Use `--http-bind <addr:port>` to change the HTTP address. See
@@ -45,12 +47,13 @@ it with the UIFlow2 `send event` block (`POST /event`):
 2. Run `uiflow/moqumoqu_vpl_event_basic.m5f2` on Basic (edit the
    `connect bridge` host to the PC's LAN IP). Buttons A/B/C send
    `button_a`/`button_b`/`button_c`.
-3. Press button A. The bridge broadcasts `event:button_a` to the browser and
-   publishes `event:button_a` on `moqumoqu/vpl-events`. The browser's default
-   `when device event button_a` handler runs `show text "Button A pressed"`,
-   which publishes on `moqumoqu/vpl`. The browser footer shows the bridge
-   reply; subscribers receive `event:button_a` on `moqumoqu/vpl-events` and
-   `text Button A pressed` on `moqumoqu/vpl`.
+3. Press button A. The bridge broadcasts `event:button_a=1` to the browser
+   and publishes it on `moqumoqu/vpl-events`. The browser's default
+   `when device event button_a` handler runs `show text "Button A pressed"`
+   and `show event value`, which publish `text Button A pressed` and `text 1`
+   on `moqumoqu/vpl`. The browser footer shows the bridge reply; subscribers
+   receive `event:button_a=1` on `moqumoqu/vpl-events` and the text commands
+   on `moqumoqu/vpl`.
 
 ## Run
 

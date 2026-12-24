@@ -78,7 +78,8 @@ This is deliberately a thin vertical slice, not the reusable library yet:
   has `when device event` hat blocks; the UIFlow2 custom block has
   `send event`. Basic buttons A/B/C are wired in the event sample. Events are
   broadcast to browser WebSocket clients and published on the MOQT event
-  track (`moqumoqu/vpl-events` by default).
+  track (`moqumoqu/vpl-events` by default). Events support an optional value
+  (`event:<name>=<value>`); the Blockly page has a `show event value` block.
 - `vpl-bridge` also exposes `POST http://<pc>:9002/command` (plain text or
   JSON `{"command":...}`) and `GET /health` / `GET /status` for UIFlow2 on
   Basic/Tab5; see `vpl-demo/uiflow/` and `docs/uiflow-integration.md`.

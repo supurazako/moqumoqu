@@ -91,8 +91,13 @@ impl Bridge {
         self.events.subscribe()
     }
 
-    fn send_event(&self, name: &str) -> usize {
-        self.events.send(format!("event:{name}")).unwrap_or(0)
+    fn send_event(&self, name: &str, value: Option<&str>) -> (String, usize) {
+        let message = match value {
+            Some(value) => format!("event:{name}={value}"),
+            None => format!("event:{name}"),
+        };
+        let delivered = self.events.send(message.clone()).unwrap_or(0);
+        (message, delivered)
     }
 
     async fn set_session(&self, session: Arc<Session>) -> Result<(), String> {
@@ -158,9 +163,8 @@ impl Bridge {
         self.publish_to(&target, payload).await
     }
 
-    async fn publish_event(&self, name: &str) -> Result<u64, String> {
-        let payload = format!("event:{name}");
-        self.publish_to(&self.event_target, payload.as_bytes()).await
+    async fn publish_event(&self, message: &str) -> Result<u64, String> {
+        self.publish_to(&self.event_target, message.as_bytes()).await
     }
 
     async fn subscribe_to(&self, target: &Target) -> Result<(), String> {
@@ -243,6 +247,32 @@ fn validate_name(field: &str, value: &str) -> Result<(), String> {
         .any(|byte| byte == 0 || byte < 0x20 || byte == 0x7f)
     {
         return Err(format!("{field} contains control characters"));
+    }
+    Ok(())
+}
+
+fn validate_event_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("event must not be empty".to_string());
+    }
+    if name.len() > 64 {
+        return Err("event is too long".to_string());
+    }
+    if !name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err("event must use letters, digits, `_`, `-`, or `.`".to_string());
+    }
+    Ok(())
+}
+
+fn validate_event_value(value: &str) -> Result<(), String> {
+    if value.len() > 256 {
+        return Err("event value is too long".to_string());
+    }
+    if value.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return Err("event value contains control characters".to_string());
     }
     Ok(())
 }
@@ -477,17 +507,37 @@ async fn handle_http_request(
                 Some(serde_json::Value::String(name)) => name,
                 _ => return (400, JSON, json_error("JSON body needs a string `name` field")),
             };
-            if let Err(error) = validate_name("event", name) {
+            if let Err(error) = validate_event_name(name) {
                 return (400, JSON, json_error(error));
             }
-            let delivered = bridge.send_event(name);
-            match bridge.publish_event(name).await {
+            let value = match value.get("value") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(value)) => Some(value.clone()),
+                Some(serde_json::Value::Number(value)) => Some(value.to_string()),
+                Some(serde_json::Value::Bool(value)) => Some(value.to_string()),
+                Some(_) => {
+                    return (
+                        400,
+                        JSON,
+                        json_error("`value` must be a string, number, or boolean"),
+                    );
+                }
+            };
+            if let Some(value) = value.as_deref() {
+                if let Err(error) = validate_event_value(value) {
+                    return (400, JSON, json_error(error));
+                }
+            }
+            let (message, delivered) = bridge.send_event(name, value.as_deref());
+            match bridge.publish_event(&message).await {
                 Ok(group) => (
                     200,
                     JSON,
                     serde_json::json!({
                         "ok": true,
                         "name": name,
+                        "value": value,
+                        "event": message,
                         "delivered": delivered,
                         "group": group,
                         "namespace": bridge.event_target.namespace,
@@ -501,6 +551,8 @@ async fn handle_http_request(
                     serde_json::json!({
                         "ok": false,
                         "name": name,
+                        "value": value,
+                        "event": message,
                         "delivered": delivered,
                         "error": error,
                     })
@@ -833,7 +885,7 @@ mod tests {
             Err("not subscribed".to_string())
         );
         assert_eq!(
-            bridge.publish_event("button_a").await,
+            bridge.publish_event("event:button_a").await,
             Err("relay not connected".to_string())
         );
     }
@@ -901,11 +953,40 @@ mod tests {
         assert!(body.contains("button_a"));
         assert!(body.contains("relay not connected"));
         assert_eq!(events.recv().await.unwrap(), "event:button_a");
+        let (status, _, body) = handle_http_request(
+            "POST",
+            "/event",
+            "application/json",
+            br#"{"name":"button_a","value":"1"}"#,
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert!(body.contains("\"value\":\"1\""));
+        assert_eq!(events.recv().await.unwrap(), "event:button_a=1");
         let (status, _, _) = handle_http_request(
             "POST",
             "/event",
             "application/json",
             br#"{"name":""}"#,
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 400);
+        let (status, _, _) = handle_http_request(
+            "POST",
+            "/event",
+            "application/json",
+            br#"{"name":"button a"}"#,
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 400);
+        let (status, _, _) = handle_http_request(
+            "POST",
+            "/event",
+            "application/json",
+            br#"{"name":"button_a","value":"bad\u0001"}"#,
             &bridge,
         )
         .await;
