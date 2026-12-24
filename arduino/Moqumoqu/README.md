@@ -28,7 +28,12 @@ configured in Arduino IDE Preferences. Common defaults:
 
 1. Install the ESP32 board package **3.3.13** and the **M5Unified 0.3.1**
    library (M5GFX is pulled in as its dependency).
-2. Install this `Moqumoqu` folder as an Arduino library.
+2. Install this `Moqumoqu` folder as an Arduino library. The packaged release
+   zip is available from
+   [GitHub Releases](https://github.com/supurazako/moqumoqu/releases)
+   (`Moqumoqu-0.1.0.zip` can be installed with Arduino IDE's
+   **Sketch → Include Library → Add .ZIP Library**, or
+   `arduino-cli lib install --zip-path Moqumoqu-0.1.0.zip`).
 3. Select the board and compile the `TextNotify` example.
 
 For M5Stack Basic, select **16MB flash** and the **Huge APP (3MB No OTA)**

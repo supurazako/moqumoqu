@@ -18,5 +18,20 @@
   (Prebuilt ESP32/ESP32-P4 archives, M5Unified example; Arduino CLI clean
   build and Basic/Tab5 hardware checks.)
 - [x] Extend visual programming support to Basic (text/clear via host bridge).
+- [x] Add cross-platform Web Serial NVS provisioning, relay auto-identity and
+  setup-code verified certificate fetch.
+- [x] Add UIFlow2 host-bridge custom blocks and Basic samples
+  (publish/subscribe/poll and device events).
+- [x] Add bidirectional VPL device events on `moqumoqu/vpl-events` and
+  Blockly `when device event` / `show event value` blocks.
+- [x] Publish the 0.1.0 developer preview with MIT OR Apache-2.0 licensing and
+  CI for Rust/Python/Arduino (Basic and Tab5).
+
+Future candidates:
+
+- [ ] Tab5 touch/status event sample and hardware validation.
+- [ ] Bridge authentication/bind hardening for non-local deployments.
+- [ ] Arduino Library Manager submission.
+- [ ] Standalone VPL / board capability abstraction decision.
 
 Plans may change. What would you build with MOQT on M5Stack?
