@@ -83,17 +83,17 @@ For the MOQT custom-block sample:
    To also list it in the Custom panel, save the project and add
    `Moqumoqu.m5b2` once via Custom → + → AddFile (the same id replaces the
    embedded definition).
-2. Upload `Moqumoqu.py` to the device's `/flash/libs/` directory using the
-   device file manager (the folder icon in the lower-left/WebTerminal area:
-   navigate to `/flash/libs` and use **Send File to Here**). Importing a
-   `.m5b2` or opening a project does not automatically upload the Python
-   wrapper to the device. If you see `ImportError: no module named
-   'Moqumoqu'`, the file is missing from `/flash/libs/` (or the filename
-   case differs); upload it and run the project again.
-3. Edit the `connect bridge` block so `192.168.1.100:9002` points to the PC's
+2. Edit the `connect bridge` block so `192.168.1.100:9002` points to the PC's
    LAN IP.
-4. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
+3. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
    on `demo/chat` (creating the track), and subscribes to `demo/chat`.
+
+No `Moqumoqu.py` upload to the device is needed: the custom block's injected
+import code embeds the `Moqumoqu` wrapper class directly into the generated
+`main.py`. `Moqumoqu.py` remains in this folder as the readable wrapper source
+and for use with the Block Designer. (UIFlow2 may still create a
+`Moqumoqu.py` entry in project files from the `.m5b2` `pyCode`; it is not
+imported by the generated program.)
 
 To use the blocks in a new project (not the bundled sample), UIFlow2 requires
 a saved project before custom definitions can be added: save the project,
