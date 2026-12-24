@@ -87,7 +87,9 @@ For the MOQT custom-block sample:
    device file manager (the folder icon in the lower-left/WebTerminal area:
    navigate to `/flash/libs` and use **Send File to Here**). Importing a
    `.m5b2` or opening a project does not automatically upload the Python
-   wrapper to the device.
+   wrapper to the device. If you see `ImportError: no module named
+   'Moqumoqu'`, the file is missing from `/flash/libs/` (or the filename
+   case differs); upload it and run the project again.
 3. Edit the `connect bridge` block so `192.168.1.100:9002` points to the PC's
    LAN IP.
 4. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
