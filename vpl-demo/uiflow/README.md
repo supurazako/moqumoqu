@@ -73,16 +73,20 @@ cargo run -p text-publisher -- subscribe \
 
 For the MOQT custom-block sample:
 
-1. In UIFlow2 click **Custom** at the bottom-left, click **+**, choose
+1. Load `moqumoqu_moqt_basic.m5f2` **first** (File Operations → Import Project).
+   UIFlow2 keeps custom block definitions per project, and importing a project
+   after adding blocks can discard them.
+2. In UIFlow2 click **Custom** at the bottom-left, click **+**, choose
    **AddFile**, select `Moqumoqu.m5b2`, and confirm. (There is no separate
    "Extension" menu in the current UI.)
-2. Upload `Moqumoqu.py` to the device's `/flash/libs/` directory using the
+3. Save the project so the custom block definitions persist.
+4. Upload `Moqumoqu.py` to the device's `/flash/libs/` directory using the
    device file manager (the folder icon in the lower-left/WebTerminal area:
    navigate to `/flash/libs` and use **Send File to Here**). Importing a
    `.m5b2` does not automatically upload its Python wrapper.
-3. Load `moqumoqu_moqt_basic.m5f2` and edit the `connect bridge` block so
-   `192.168.1.100:9002` points to the PC's LAN IP.
-4. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
+5. Edit the `connect bridge` block so `192.168.1.100:9002` points to the PC's
+   LAN IP.
+6. Run the project. Setup connects the bridge, publishes `boot from UIFlow`
    on `demo/chat` (creating the track), and subscribes to `demo/chat`.
    - Button A publishes `Hello MOQT from UIFlow` and shows `published`.
    - Button B polls `demo/chat` and shows the received message in the label.

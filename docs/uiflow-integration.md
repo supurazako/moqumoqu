@@ -110,6 +110,9 @@ Start with **host bridge + UIFlow2 custom blocks**:
   "Extension" menu. Importing a `.m5b2` does not automatically upload its
   Python wrapper; `Moqumoqu.py` must be placed in `/flash/libs/` on the
   device.
+- UIFlow2 keeps custom block definitions per project and project import can
+  discard previously added custom blocks. Import the `.m5f2` sample first,
+  then add the `.m5b2`, and save the project so the definitions persist.
 
 Hardware validation (2026-12-24): M5Stack Basic was flashed with UIFlow2 via
 WebBurner and ran `moqumoqu_vpl_basic.m5f2`. Pressing button A sent HTTP POST
