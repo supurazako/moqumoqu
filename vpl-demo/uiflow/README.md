@@ -77,6 +77,12 @@ For the MOQT custom-block sample:
    `customList` embeds the Moqumoqu block definition, so the blocks load
    together with the project. (Opening a `.m5f2` that references custom blocks
    without embedding their definitions drops those blocks.)
+   UIFlow2's bottom-left Custom panel only lists modules added through its own
+   AddFile flow, so an embedded definition appears in the Blockly toolbox
+   (`Custom(Alpha)`) and on the workspace but may not be listed in that panel.
+   To also list it in the Custom panel, save the project and add
+   `Moqumoqu.m5b2` once via Custom → + → AddFile (the same id replaces the
+   embedded definition).
 2. Upload `Moqumoqu.py` to the device's `/flash/libs/` directory using the
    device file manager (the folder icon in the lower-left/WebTerminal area:
    navigate to `/flash/libs` and use **Send File to Here**). Importing a

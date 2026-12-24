@@ -115,8 +115,10 @@ Start with **host bridge + UIFlow2 custom blocks**:
   before custom blocks can be defined via the Custom panel. The bundled
   `moqumoqu_moqt_basic.m5f2` embeds the `Moqumoqu` definition in its
   `customList`, so importing that project restores both the blocks and the
-  workspace. The `.m5b2` is still provided for adding the blocks to other
-  projects.
+  workspace. The Custom panel's module list is separate UI state and is only
+  populated by adding a `.m5b2` through the panel, so the embedded module may
+  appear in the Blockly toolbox without being listed in the Custom panel. The
+  `.m5b2` is still provided for adding the blocks to other projects.
 
 Hardware validation (2026-12-24): M5Stack Basic was flashed with UIFlow2 via
 WebBurner and ran `moqumoqu_vpl_basic.m5f2`. Pressing button A sent HTTP POST
