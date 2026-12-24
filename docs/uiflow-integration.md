@@ -8,7 +8,9 @@ how UIFlow2 is built and the realistic integration options for Moqumoqu.
 
 - UIFlow2 is M5Stack's web Blockly IDE (`uiflow2.m5stack.com`). Blocks generate
   MicroPython and the program is pushed to the device over USB or Wi-Fi.
-- The device must run the official UIFlow2 firmware, installed with M5Burner.
+- The device must run the official UIFlow2 firmware, installed with
+  M5Burner Desktop or the newer WebBurner (<https://burner.m5stack.com/>;
+  M5Burner Desktop is being retired).
   UIFlow2 supports M5Stack Basic and Tab5; Tab5 has its own ESP32-P4 firmware
   image. Wi-Fi is configured while burning with M5Burner or in the device
   settings.

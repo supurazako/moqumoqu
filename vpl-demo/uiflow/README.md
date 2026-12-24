@@ -50,8 +50,10 @@ cargo run -p text-publisher -- subscribe \
 ## Basic side (UIFlow2)
 
 1. Back up the board's full flash before replacing the firmware.
-2. Install M5Burner, burn the official UIFlow2 firmware for Basic, and enter
-   the Wi-Fi SSID/password during burning.
+2. Open <https://burner.m5stack.com/> (WebBurner) in Chrome/Edge/Opera,
+   connect Basic over USB, select the official UIFlow2 firmware for Basic,
+   and enter the Wi-Fi SSID/password during burning. (M5Burner Desktop is
+   being retired in favor of WebBurner.)
 3. Open <https://uiflow2.m5stack.com/>, load
    `moqumoqu_vpl_basic.m5f2` (Open project), and edit both HTTP Request URL
    blocks so `192.168.1.100:9002` points to the PC's LAN IP.
