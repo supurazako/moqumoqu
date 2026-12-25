@@ -27,7 +27,14 @@ use moqumoqu_client::{
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
-use tokio_tungstenite::{accept_async, tungstenite::Message as WsMessage};
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::{
+        Message as WsMessage,
+        handshake::server::{Request, Response},
+        http::StatusCode,
+    },
+};
 
 const MAX_COMMAND_BYTES: usize = 1024;
 const MAX_PUBLISH_BYTES: usize = 4096;
@@ -61,6 +68,7 @@ struct Bridge {
     event_target: Target,
     state: AsyncMutex<BridgeState>,
     events: broadcast::Sender<String>,
+    token: Option<String>,
 }
 
 impl Default for Bridge {
@@ -68,12 +76,13 @@ impl Default for Bridge {
         Self::new(
             Target::new("moqumoqu", "vpl"),
             Target::new("moqumoqu", "vpl-events"),
+            None,
         )
     }
 }
 
 impl Bridge {
-    fn new(default_target: Target, event_target: Target) -> Self {
+    fn new(default_target: Target, event_target: Target, token: Option<String>) -> Self {
         let (events, _) = broadcast::channel(32);
         Self {
             default_target,
@@ -84,7 +93,30 @@ impl Bridge {
                 subscriptions: HashMap::new(),
             }),
             events,
+            token,
         }
+    }
+
+    fn token_matches(&self, provided: Option<&str>) -> bool {
+        match self.token.as_deref() {
+            None => true,
+            Some(expected) => provided.is_some_and(|token| {
+                constant_time_eq(token.as_bytes(), expected.as_bytes())
+            }),
+        }
+    }
+
+    fn header_authorized(&self, header: Option<&str>) -> bool {
+        if self.token.is_none() {
+            return true;
+        }
+        let Some(header) = header else {
+            return false;
+        };
+        let mut parts = header.splitn(2, ' ');
+        let scheme = parts.next().unwrap_or("");
+        let token = parts.next().unwrap_or("").trim();
+        scheme.eq_ignore_ascii_case("bearer") && self.token_matches(Some(token))
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<String> {
@@ -324,7 +356,19 @@ async fn serve_websocket(
         let bridge = bridge.clone();
         tokio::spawn(async move {
             log::info!("WebSocket client connected: {peer}");
-            let ws = match accept_async(stream).await {
+            let ws = match accept_hdr_async(stream, |request: &Request, response: Response| {
+                let token = query_param(request.uri().query(), "token");
+                if bridge.token_matches(token.as_deref()) {
+                    Ok(response)
+                } else {
+                    Err(tokio_tungstenite::tungstenite::http::Response::builder()
+                        .status(StatusCode::UNAUTHORIZED)
+                        .body(Some("unauthorized".to_string()))
+                        .expect("valid unauthorized response"))
+                }
+            })
+            .await
+            {
                 Ok(ws) => ws,
                 Err(error) => {
                     log::warn!("WebSocket handshake from {peer} failed: {error}");
@@ -391,9 +435,52 @@ fn extract_command_body(content_type: &str, body: &[u8]) -> Result<String, Strin
     Ok(text.to_string())
 }
 
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_param(query: Option<&str>, key: &str) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name == key {
+            return Some(percent_decode(value));
+        }
+    }
+    None
+}
+
 async fn read_http_request(
     stream: &mut TcpStream,
-) -> Result<(String, String, String, Vec<u8>), String> {
+) -> Result<(String, String, String, Option<String>, Vec<u8>), String> {
     use tokio::io::AsyncReadExt;
 
     let mut buf = Vec::new();
@@ -428,6 +515,7 @@ async fn read_http_request(
         .to_string();
     let mut content_length = 0usize;
     let mut content_type = String::new();
+    let mut authorization = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -440,6 +528,8 @@ async fn read_http_request(
                 .map_err(|_| "invalid content-length".to_string())?;
         } else if name.eq_ignore_ascii_case("content-type") {
             content_type = value.to_string();
+        } else if name.eq_ignore_ascii_case("authorization") {
+            authorization = Some(value.to_string());
         }
     }
     if content_length > MAX_HTTP_BODY_BYTES {
@@ -456,18 +546,22 @@ async fn read_http_request(
         buf.extend_from_slice(&chunk[..read]);
     }
     let body = buf[header_end..header_end + content_length].to_vec();
-    Ok((method, path, content_type, body))
+    Ok((method, path, content_type, authorization, body))
 }
 
 async fn handle_http_request(
     method: &str,
     path: &str,
     content_type: &str,
+    authorization: Option<&str>,
     body: &[u8],
     bridge: &Bridge,
 ) -> (u16, &'static str, String) {
     const TEXT: &str = "text/plain; charset=utf-8";
     const JSON: &str = "application/json";
+    if !bridge.header_authorized(authorization) {
+        return (401, TEXT, "error: unauthorized\n".to_string());
+    }
     match (method, path) {
         ("GET", "/") => (
             200,
@@ -649,12 +743,20 @@ async fn handle_http_connection(
 ) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
 
-    let (method, path, content_type, body) = read_http_request(stream).await?;
-    let (status, response_type, response_body) =
-        handle_http_request(&method, &path, &content_type, &body, bridge).await;
+    let (method, path, content_type, authorization, body) = read_http_request(stream).await?;
+    let (status, response_type, response_body) = handle_http_request(
+        &method,
+        &path,
+        &content_type,
+        authorization.as_deref(),
+        &body,
+        bridge,
+    )
+    .await;
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         503 => "Service Unavailable",
@@ -699,8 +801,8 @@ fn env_value(name: &str) -> Option<String> {
 fn usage() -> &'static str {
     "usage: vpl-bridge [--relay <host:port>] [--cert <der>] [--ws-bind <addr:port>] \
      [--http-bind <addr:port>] [--namespace <name>] [--track <name>] \
-     [--event-track <name>]\n\
-     env fallbacks: QUIC_SERVER_ADDR, QUIC_SERVER_CERT_PATH, QUIC_AUTH_TOKEN"
+     [--event-track <name>] [--token <token>]\n\
+     env fallbacks: QUIC_SERVER_ADDR, QUIC_SERVER_CERT_PATH, QUIC_AUTH_TOKEN, VPL_BRIDGE_TOKEN"
 }
 
 struct RelayConfig {
@@ -786,6 +888,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut namespace = "moqumoqu".to_string();
     let mut track = "vpl".to_string();
     let mut event_track = "vpl-events".to_string();
+    let mut token = env_value("VPL_BRIDGE_TOKEN");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -806,6 +909,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             "--event-track" => {
                 event_track = args.next().ok_or("--event-track needs a value")?;
             }
+            "--token" => {
+                token = args.next().or_else(|| {
+                    eprintln!("--token needs a value");
+                    std::process::exit(2);
+                });
+            }
             "--help" | "-h" => {
                 eprintln!("{}", usage());
                 return Ok(());
@@ -821,12 +930,20 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let cert_der = std::fs::read(&cert_path)?;
     let auth_token = env_value("QUIC_AUTH_TOKEN").unwrap_or_default();
     moqumoqu_provision::validate_auth_token(&auth_token)?;
+    let token = token.filter(|value| !value.is_empty());
+    if let Some(token) = token.as_deref() {
+        moqumoqu_provision::validate_auth_token(token)?;
+    }
     let ws_bind: SocketAddr = ws_bind.parse().map_err(|_| "invalid --ws-bind")?;
     let http_bind: SocketAddr = http_bind.parse().map_err(|_| "invalid --http-bind")?;
 
+    if token.is_some() {
+        log::info!("VPL bridge HTTP/WebSocket token authentication enabled");
+    }
     let bridge = Arc::new(Bridge::new(
         Target::new(namespace.clone(), track.clone()),
         Target::new(namespace.clone(), event_track.clone()),
+        token.clone(),
     ));
     let config = RelayConfig {
         relay,
@@ -922,17 +1039,17 @@ mod tests {
     async fn http_command_validates_and_reports_relay_state() {
         let bridge = Bridge::default();
         assert_eq!(
-            handle_http_request("GET", "/health", "", b"", &bridge).await,
+            handle_http_request("GET", "/health", "", None, b"", &bridge).await,
             (200, "text/plain; charset=utf-8", "ok\n".to_string())
         );
-        let (status, _, body) = handle_http_request("GET", "/status", "", b"", &bridge).await;
+        let (status, _, body) = handle_http_request("GET", "/status", "", None, b"", &bridge).await;
         assert_eq!(status, 200);
         assert_eq!(body, "disconnected\n");
         let (status, _, _) =
-            handle_http_request("POST", "/command", "text/plain", b"unknown", &bridge).await;
+            handle_http_request("POST", "/command", "text/plain", None, b"unknown", &bridge).await;
         assert_eq!(status, 400);
         let (status, _, _) =
-            handle_http_request("POST", "/command", "text/plain", b"text hello", &bridge).await;
+            handle_http_request("POST", "/command", "text/plain", None, b"text hello", &bridge).await;
         assert_eq!(status, 503);
     }
 
@@ -944,6 +1061,7 @@ mod tests {
             "POST",
             "/event",
             "application/json",
+            None,
             br#"{"name":"button_a"}"#,
             &bridge,
         )
@@ -957,6 +1075,7 @@ mod tests {
             "POST",
             "/event",
             "application/json",
+            None,
             br#"{"name":"button_a","value":"1"}"#,
             &bridge,
         )
@@ -968,6 +1087,7 @@ mod tests {
             "POST",
             "/event",
             "application/json",
+            None,
             br#"{"name":""}"#,
             &bridge,
         )
@@ -977,6 +1097,7 @@ mod tests {
             "POST",
             "/event",
             "application/json",
+            None,
             br#"{"name":"button a"}"#,
             &bridge,
         )
@@ -986,11 +1107,52 @@ mod tests {
             "POST",
             "/event",
             "application/json",
+            None,
             br#"{"name":"button_a","value":"bad\u0001"}"#,
             &bridge,
         )
         .await;
         assert_eq!(status, 400);
+    }
+
+    #[tokio::test]
+    async fn token_auth_protects_http_and_websocket_query() {
+        let bridge = Bridge::new(
+            Target::new("moqumoqu", "vpl"),
+            Target::new("moqumoqu", "vpl-events"),
+            Some("bridge-token-1234".to_string()),
+        );
+        let (status, _, _) =
+            handle_http_request("GET", "/health", "", None, b"", &bridge).await;
+        assert_eq!(status, 401);
+        let (status, _, _) = handle_http_request(
+            "GET",
+            "/health",
+            "",
+            Some("Bearer wrong-token-1234"),
+            b"",
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 401);
+        let (status, _, body) = handle_http_request(
+            "GET",
+            "/health",
+            "",
+            Some("Bearer bridge-token-1234"),
+            b"",
+            &bridge,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body, "ok\n");
+        assert!(bridge.token_matches(Some("bridge-token-1234")));
+        assert!(!bridge.token_matches(None));
+        assert_eq!(
+            query_param(Some("token=bridge-token-1234&x=1"), "token"),
+            Some("bridge-token-1234".to_string())
+        );
+        assert_eq!(query_param(Some("token=a%2Fb"), "token"), Some("a/b".to_string()));
     }
 
     #[tokio::test]
@@ -1000,6 +1162,7 @@ mod tests {
             "POST",
             "/publish",
             "application/json",
+            None,
             br#"{"namespace":"demo","track":"chat","text":"hello"}"#,
             &bridge,
         )
@@ -1011,6 +1174,7 @@ mod tests {
             "POST",
             "/publish",
             "application/json",
+            None,
             br#"{"text":5}"#,
             &bridge,
         )
@@ -1020,6 +1184,7 @@ mod tests {
             "POST",
             "/subscribe",
             "application/json",
+            None,
             br#"{"namespace":"demo","track":"chat"}"#,
             &bridge,
         )
@@ -1029,6 +1194,7 @@ mod tests {
             "POST",
             "/poll",
             "application/json",
+            None,
             br#"{"namespace":"demo","track":"chat"}"#,
             &bridge,
         )

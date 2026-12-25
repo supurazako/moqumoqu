@@ -161,8 +161,9 @@ LAN and development/demo use**:
   `--no-cert-http` to disable it.
 - The relay accepts anonymous clients unless `--auth-file` is configured.
   Managed deployments should enable scoped tokens.
-- `vpl-bridge` HTTP and WebSocket endpoints have no authentication; bind them
-  only to a trusted network.
+- `vpl-bridge` HTTP and WebSocket endpoints are open by default for local
+  demos; set `VPL_BRIDGE_TOKEN` (or `--token`) to require bearer/query token
+  authentication on shared LANs, and bind them only to a trusted network.
 - Device Wi-Fi/relay/certificate settings in NVS are **not encrypted**.
   Flash/NVS encryption and eFuse changes are intentionally not performed,
   especially on borrowed hardware.

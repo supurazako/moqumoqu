@@ -4,7 +4,13 @@
 
   const bridgeHost = window.location.hostname || "127.0.0.1";
   const bridgeProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const BRIDGE_URL = bridgeProtocol + "//" + bridgeHost + ":9001";
+  const pageToken = new URLSearchParams(window.location.search).get("token") || "";
+  const BRIDGE_URL =
+    bridgeProtocol +
+    "//" +
+    bridgeHost +
+    ":9001" +
+    (pageToken ? "/?token=" + encodeURIComponent(pageToken) : "/");
   const connectionLabel = document.getElementById("connection");
   const messageLabel = document.getElementById("message");
   const runButton = document.getElementById("run");

@@ -34,9 +34,22 @@ network access to load the editor. The bridge exposes a local WebSocket on
 
 Use `--http-bind <addr:port>` to change the HTTP address; the WebSocket
 listener defaults to `127.0.0.1:9001` and can be exposed with
-`--ws-bind 0.0.0.0:9001` when the browser is on another LAN machine. These
-HTTP/WebSocket endpoints are unauthenticated local-demo conveniences; use
-them only on a trusted LAN. See
+`--ws-bind 0.0.0.0:9001` when the browser is on another LAN machine.
+
+By default the HTTP/WebSocket endpoints are unauthenticated for local demos.
+For a shared LAN, set a token with `VPL_BRIDGE_TOKEN` (or `--token`; use
+16-256 visible ASCII characters, for example `openssl rand -hex 16`):
+
+```sh
+VPL_BRIDGE_TOKEN=$(openssl rand -hex 16) ./target/debug/vpl-bridge \
+  --relay 127.0.0.1:14434 --cert ~/moqumoqu-relay-cert.der \
+  --http-bind 0.0.0.0:9002 --ws-bind 0.0.0.0:9001
+```
+
+With a token enabled, HTTP requests need `Authorization: Bearer <token>`,
+WebSocket clients need `?token=<token>` on the WebSocket URL, and the Blockly
+page can be opened as `http://<host>:8000/?token=<token>`. The UIFlow2
+`connect bridge` block has an optional token field. See
 [`uiflow/README.md`](uiflow/README.md) for the UIFlow2 Basic sample projects
 and the `Moqumoqu.m5b2` custom block package.
 

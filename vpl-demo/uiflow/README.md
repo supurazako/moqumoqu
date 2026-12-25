@@ -28,7 +28,9 @@ There are three Basic samples and one Tab5 sample:
 The custom block package is `Moqumoqu.m5b2` plus the device-side wrapper
 `Moqumoqu.py`. Blocks provided:
 
-- `connect bridge <host> port <port>` — create a `moqumoqu_0` bridge client
+- `connect bridge <host> port <port> token <token>` — create a `moqumoqu_0`
+  bridge client (leave token empty for the open local demo; set it when the
+  bridge runs with `VPL_BRIDGE_TOKEN`/`--token`)
 - `publish namespace <ns> track <track> text <text>` — publish a text object
 - `subscribe namespace <ns> track <track>` — start receiving that track
 - `receive namespace <ns> track <track>` — return queued messages joined by
@@ -180,5 +182,8 @@ Notes:
 - The `.m5b2` was generated mechanically from the annotated `Moqumoqu.py`
   wrapper using the documented alpha2 layout; if a UIFlow2 update changes
   that format, re-export it from M5Stack's Block Designer.
-- This HTTP endpoint is a local demo convenience and has no authentication
-  yet. Bind it to a trusted LAN only (`--http-bind`).
+- The bridge is open by default for local demos. For a shared LAN, start it
+  with `VPL_BRIDGE_TOKEN=<token>` (or `--token <token>`) and put the same token
+  in the UIFlow2 `connect bridge` block and the Blockly page URL
+  (`http://<host>:8000/?token=<token>`). Bind it to a trusted LAN only
+  (`--http-bind`).

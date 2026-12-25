@@ -25,10 +25,10 @@ class Moqumoqu:
     example: ''
     """
 
-    def __init__(self, host: str = "192.168.1.100", port: int = 9002):
+    def __init__(self, host: str = "192.168.1.100", port: int = 9002, token: str = ""):
         """
         label:
-            en: '%1 connect bridge %2 port %3'
+            en: '%1 connect bridge %2 port %3 token %4'
         params:
             host:
                 name: host
@@ -39,15 +39,26 @@ class Moqumoqu:
                 type: int
                 default: '9002'
                 field: number
+            token:
+                name: token
+                type: str
+                default: ''
         """
         self._base = "http://%s:%d" % (host, int(port))
+        self._token = token
+
+    def _headers(self):
+        headers = {"Content-Type": "application/json"}
+        if self._token:
+            headers["Authorization"] = "Bearer " + self._token
+        return headers
 
     def _post(self, path, payload):
         body = ujson.dumps(payload)
         response = requests2.post(
             self._base + path,
             data=body,
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(),
             timeout=5,
         )
         try:
@@ -139,8 +150,14 @@ class Moqumoqu:
         label:
             en: '%1 bridge status'
         """
-        response = requests2.get(self._base + "/status", timeout=5)
+        response = requests2.get(
+            self._base + "/status", headers=self._headers(), timeout=5
+        )
         try:
-            return response.text.strip()
+            status = response.status_code
+            text = response.text
         finally:
             response.close()
+        if status != 200:
+            raise OSError("Moqumoqu bridge error %d: %s" % (status, text))
+        return text.strip()

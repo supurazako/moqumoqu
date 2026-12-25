@@ -72,8 +72,9 @@ Start with **host bridge + UIFlow2 custom blocks**:
 
 ## Security and scope notes
 
-- `vpl-bridge` HTTP/WebSocket endpoints are unauthenticated local-demo
-  conveniences. Bind them to a trusted LAN only.
+- `vpl-bridge` HTTP/WebSocket endpoints are open by default for local demos;
+  set `VPL_BRIDGE_TOKEN` (or `--token`) for optional bearer/query token
+  authentication, and bind them to a trusted LAN only.
 - UIFlow2 custom blocks use the experimental `alpha2` `.m5b2` format; they are
   generated mechanically from the annotated wrapper and should be re-exported
   from the Block Designer if M5Stack changes the format.

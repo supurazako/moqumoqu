@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `vpl-bridge`: optional token authentication for HTTP (`Authorization:
+  Bearer`) and WebSocket (`?token=`) via `--token` or `VPL_BRIDGE_TOKEN`;
+  local demo mode remains open by default.
+- UIFlow2 `connect bridge` block accepts an optional token; Blockly page reads
+  the token from its URL query string.
+
 ## 0.1.0 - 2026-12-24
 
 First public developer-preview release.
