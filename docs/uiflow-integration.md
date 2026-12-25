@@ -161,6 +161,13 @@ WebBurner and ran `moqumoqu_vpl_basic.m5f2`. Pressing button A sent HTTP POST
 `moqumoqu/vpl` and a host subscriber received it. Button B sent `clear`,
 which was also received.
 
+Tab5 event validation (2026-12-25): Tab5 was flashed with UIFlow2 v2.5.6
+and ran `moqumoqu_vpl_event_tab5.m5f2` over Wi-Fi. Setup sent
+`event:status=connected`; touching the 1280x720 screen sent edge-triggered
+`event:touch=<x>,<y>` values on `moqumoqu/vpl-events`. The Blockly page's
+`when device event touch` handler published `text Tab5 touch` and the
+coordinate string on `moqumoqu/vpl`.
+
 The MOQT custom-block sample (`moqumoqu_moqt_basic.m5f2`) was also validated
 on Basic: setup published `boot from UIFlow` and subscribed to `demo/chat`;
 button A published `Hello MOQT from UIFlow`, button B polled and displayed

@@ -24,12 +24,13 @@
   (publish/subscribe/poll and device events).
 - [x] Add bidirectional VPL device events on `moqumoqu/vpl-events` and
   Blockly `when device event` / `show event value` blocks.
+- [x] Validate Tab5 touch (`x,y`) and bridge status events with UIFlow2 and
+  the Blockly page.
 - [x] Publish the 0.1.0 developer preview with MIT OR Apache-2.0 licensing and
   CI for Rust/Python/Arduino (Basic and Tab5).
 
 Future candidates:
 
-- [ ] Tab5 touch/status event sample and hardware validation.
 - [ ] Bridge authentication/bind hardening for non-local deployments.
 - [ ] Arduino Library Manager submission (currently blocked: the registry
   requires `library.properties` in the repository root; this repository keeps
