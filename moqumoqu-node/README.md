@@ -1,22 +1,33 @@
-# moqumoqu-node (napi-rs spike)
+# moqumoqu-node
 
-Minimal Node.js native addon over `moqumoqu-client`, used to verify the
-Rust core -> napi-rs -> TypeScript/Node path for the local playground.
+Rust core binding for Node.js/TypeScript using napi-rs.
 
-Current API is a spike, not the final learner-facing API:
+Current code is a technical spike: it exposes the low-level `connect` /
+`publish` / `subscribe` primitives that the playground builds on.
 
-- `connect(relay, certPath, authToken?)` -> `Relay`
-- `Relay.publishTrack(namespace, track)` -> `Publisher`
-- `Relay.subscribe(namespace, track)` -> `Subscription`
-- `Publisher.publish(buffer)` -> group id string
-- `Subscription.next(timeoutMs?)` -> `Buffer | null`
-
-Build on Linux:
+## Build
 
 ```sh
-cargo build -p moqumoqu-node
-cp target/debug/libmoqumoqu_node.so /tmp/moqumoqu_node.node
+npm install
+npm run build:native
+npm run build
 ```
 
-Then load `/tmp/moqumoqu_node.node` from Node.js. TypeScript types and package
-distribution will be added separately.
+`build:native` runs `cargo build -p moqumoqu-node` from the repository root and
+copies the shared library to `moqumoqu-node.node`. `build` compiles the
+TypeScript wrapper to `dist/`.
+
+## TypeScript API (spike)
+
+```ts
+import { connect } from "./dist/index.js";
+
+const relay = await connect({
+  relay: "127.0.0.1:14600",
+  certPath: "/path/to/relay-cert.der",
+});
+const publisher = await relay.publish("demo", "live");
+const subscriber = await relay.subscribe("demo", "live");
+await publisher.send(Buffer.from("hello"));
+const message = await subscriber.next(3000);
+```

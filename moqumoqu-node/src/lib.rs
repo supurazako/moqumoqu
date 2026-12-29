@@ -19,11 +19,13 @@ pub struct Relay {
 #[napi]
 pub struct Publisher {
     inner: Arc<TrackPublisher>,
+    _session: Arc<Session>,
 }
 
 #[napi]
 pub struct Subscription {
     inner: Mutex<MoqSubscription>,
+    _session: Arc<Session>,
 }
 
 async fn connect_session(
@@ -85,6 +87,7 @@ impl Relay {
             })?;
         Ok(Publisher {
             inner: Arc::new(publisher),
+            _session: self.session.clone(),
         })
     }
 
@@ -99,6 +102,7 @@ impl Relay {
             })?;
         Ok(Subscription {
             inner: Mutex::new(subscription),
+            _session: self.session.clone(),
         })
     }
 }

@@ -4,3 +4,10 @@ __pycache__/
 .embuild/
 
 arduino/Moqumoqu/extras/TextNotifyConfig/MoqumoquConfig.h
+
+node_modules/
+moqumoqu-node/dist/
+moqumoqu-node/moqumoqu-node.node
+playground/dist/
+playground/public/client.js
+playground/.runtime/
