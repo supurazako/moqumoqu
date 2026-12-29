@@ -171,8 +171,8 @@ input:focus, textarea:focus {
   box-shadow: 0 0 0 1px var(--blue);
 }
 button {
-  height: 36px;
-  padding: 0 24px;
+  min-height: 36px;
+  padding: 8px 20px;
   border: 0;
   border-radius: 4px;
   background: var(--blue);
@@ -180,6 +180,9 @@ button {
   font: inherit;
   font-size: 14px;
   font-weight: 500;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 button:hover:not(:disabled) { background: var(--blue-dark); }
@@ -226,12 +229,19 @@ button:disabled { opacity: 0.55; cursor: default; }
 .subscriber-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .button-secondary { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
 .button-secondary:hover:not(:disabled) { background: var(--blue-soft); }
-.status-line { min-height: 20px; margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.status-line {
+  min-height: 20px;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 .status-line.error { color: var(--red); }
 .status-line.success { color: var(--green); }
 .status-line.paused { color: #b06000; }
 .auth-actions { display: grid; gap: 8px; margin: 8px 0; }
-.auth-actions button { width: 100%; }
+.auth-actions button { width: 100%; padding: 8px 12px; }
 .policy-list {
   margin: 14px 0 0;
   padding-left: 18px;
