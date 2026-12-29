@@ -369,15 +369,21 @@
     <h2 id="code-heading">The same flow in TypeScript</h2>
     <pre><code><span class="tok-keyword">import</span> { connectLocal } <span class="tok-keyword">from</span> <span class="tok-string">"moqumoqu"</span>;
 
+<span class="tok-comment">// Connect to the local relay; connectLocal handles address and certificate.</span>
 <span class="tok-keyword">const</span> relay = <span class="tok-keyword">await</span> <span class="tok-function">connectLocal</span>();
+
+<span class="tok-comment">// A Track is a named stream of MOQT Objects.</span>
 <span class="tok-keyword">const</span> track = relay.<span class="tok-function">track</span>(<span class="tok-string">"demo"</span>, <span class="tok-string">"chat"</span>);
 
+<span class="tok-comment">// One publisher, two independent subscribers.</span>
 <span class="tok-keyword">const</span> publisher = <span class="tok-keyword">await</span> track.<span class="tok-function">publish</span>();
 <span class="tok-keyword">const</span> subscriberA = <span class="tok-keyword">await</span> track.<span class="tok-function">subscribe</span>();
 <span class="tok-keyword">const</span> subscriberB = <span class="tok-keyword">await</span> track.<span class="tok-function">subscribe</span>();
 
+<span class="tok-comment">// Publish one Object on the track.</span>
 <span class="tok-keyword">await</span> publisher.<span class="tok-function">send</span>(<span class="tok-string">"hello MOQT"</span>);
 
+<span class="tok-comment">// The relay delivers a copy to each subscriber (fan-out).</span>
 <span class="tok-keyword">for</span> (<span class="tok-keyword">const</span> subscriber <span class="tok-keyword">of</span> [subscriberA, subscriberB]) {
   console.<span class="tok-function">log</span>(<span class="tok-keyword">await</span> subscriber.<span class="tok-function">next</span>(<span class="tok-string">1000</span>)); <span class="tok-comment">// hello MOQT</span>
 }</code></pre>
