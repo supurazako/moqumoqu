@@ -34,7 +34,12 @@ configured in Arduino IDE Preferences. Common defaults:
    (`Moqumoqu-0.1.0.zip` can be installed with Arduino IDE's
    **Sketch → Include Library → Add .ZIP Library**, or
    `arduino-cli lib install --zip-path Moqumoqu-0.1.0.zip`).
-3. Select the board and compile the `TextNotify` example.
+3. Select the board and compile an example:
+   - `File > Examples > Moqumoqu > TextNotify` — subscribe to `demo/message`
+     and display received text; also publishes a boot message and button track
+   - `File > Examples > Moqumoqu > TextPublish` — publish-only example;
+     publishes on boot and when button A is clicked (watch it with
+     `text-publisher subscribe`)
 
 For M5Stack Basic, select **16MB flash** and the **Huge APP (3MB No OTA)**
 partition scheme. The sketch is about 2.84 MB, so the default 1.2 MB Basic
