@@ -14,6 +14,10 @@ export function renderLessonNav(currentPath: string): void {
   if (!nav) return;
   const inner = document.createElement("div");
   inner.className = "lesson-nav-inner";
+  const title = document.createElement("p");
+  title.className = "lesson-nav-title";
+  title.textContent = "Lessons";
+  inner.append(title);
   for (const lesson of LESSONS) {
     const link = document.createElement("a");
     link.href = lesson.path;

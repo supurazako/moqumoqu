@@ -12,9 +12,10 @@
     <span class="app-name">Moqumoqu</span>
   </div>
 </header>
-<nav id="lesson-nav" class="lesson-nav" aria-label="Lessons"></nav>
 
-<main>
+<div class="lesson-layout">
+  <nav id="lesson-nav" class="lesson-nav" aria-label="Lessons"></nav>
+  <main>
   <p class="lesson-label">Lesson 1 · Publish / Subscribe</p>
   <h1>Publish once, receive twice</h1>
   <p class="lead">One <code>publisher.send()</code> creates one MOQT Object. The relay forwards a copy to every subscriber on the track — this fan-out is the core idea of the lesson.</p>
@@ -110,7 +111,8 @@
   </section>
 
   <p class="note"><strong>Note:</strong> The browser is only the UI. The local Node server speaks MOQT through the Rust core and forwards events to this page over SSE. <code>connectLocal()</code> handles the local relay address and certificate.</p>
-</main>
+  </main>
+</div>
 <script type="module" src="/lesson-1.js"></script>
 </body>
 </html>

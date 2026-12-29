@@ -1,7 +1,7 @@
 # Moqumoqu playground
 
 Local browser lessons for learning MOQT with TypeScript. The UI follows a
-light Google Codelab-style layout with a shared lesson switcher.
+light Google Codelab-style layout with a left sidebar lesson switcher.
 
 ## Lessons
 

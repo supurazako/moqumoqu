@@ -26,9 +26,15 @@ body {
 code, pre {
   font-family: "Roboto Mono", "SFMono-Regular", Menlo, Consolas, monospace;
 }
-.app-bar { border-bottom: 1px solid var(--border); background: var(--bg); }
+.app-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
 .app-bar-inner {
-  max-width: 960px;
+  max-width: 1160px;
   margin: 0 auto;
   padding: 0 24px;
   height: 64px;
@@ -38,38 +44,52 @@ code, pre {
   font-family: "Google Sans", "Product Sans", Roboto, Arial, sans-serif;
 }
 .app-name { font-size: 20px; font-weight: 500; }
-.lesson-nav { border-bottom: 1px solid var(--border); background: var(--bg); }
-.lesson-nav-inner {
-  max-width: 960px;
+.lesson-layout {
+  max-width: 1160px;
   margin: 0 auto;
   padding: 0 24px;
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  align-items: start;
+}
+.lesson-nav {
+  position: sticky;
+  top: 64px;
+  min-height: calc(100vh - 64px);
+  padding: 28px 20px 28px 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+}
+.lesson-nav-inner { display: flex; flex-direction: column; gap: 2px; }
+.lesson-nav-title {
+  margin: 0 0 10px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
 }
 .lesson-link {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-right: 24px;
-  padding: 14px 2px 12px;
-  border-bottom: 3px solid transparent;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 4px;
   color: var(--muted);
   font-size: 14px;
+  line-height: 1.35;
   text-decoration: none;
-  white-space: nowrap;
 }
-.lesson-link:hover { color: var(--text); }
-.lesson-link.current {
-  border-bottom-color: var(--blue);
-  color: var(--blue);
-  font-weight: 500;
+.lesson-link:hover { background: var(--surface); color: var(--text); }
+.lesson-link.current { background: var(--blue-soft); color: var(--blue); font-weight: 500; }
+.lesson-number {
+  color: var(--muted);
+  font-family: "Google Sans", "Product Sans", Roboto, Arial, sans-serif;
+  font-size: 12px;
 }
-.lesson-number { font-family: "Google Sans", "Product Sans", Roboto, Arial, sans-serif; }
+.lesson-link.current .lesson-number { color: var(--blue); }
 main {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 40px 24px 64px;
+  min-width: 0;
+  max-width: 860px;
+  padding: 36px 0 64px 40px;
 }
 .lesson-label {
   margin: 0 0 8px;
@@ -286,6 +306,25 @@ pre {
   font-size: 13px;
 }
 @media (max-width: 800px) {
+  .lesson-layout { grid-template-columns: 1fr; padding: 0 20px; }
+  .lesson-nav {
+    position: static;
+    min-height: 0;
+    padding: 12px 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .lesson-nav-inner { flex-direction: row; gap: 8px; overflow-x: auto; }
+  .lesson-nav-title { display: none; }
+  .lesson-link {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    padding: 8px 10px;
+    white-space: nowrap;
+  }
+  main { padding: 24px 0 48px; }
   .diagram { grid-template-columns: 1fr; gap: 12px; }
   .arrow { transform: rotate(90deg); }
   .demo-frame { padding: 16px; }
