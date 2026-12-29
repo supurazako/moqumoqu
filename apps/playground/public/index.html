@@ -3,221 +3,370 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Moqumoqu playground — Lesson 1</title>
+  <title>Publish once, receive twice — Moqumoqu codelab</title>
   <style>
     :root {
-      color-scheme: dark;
-      --bg: #0b1020;
-      --panel: #111827;
-      --panel-soft: #172033;
-      --border: #2d3a55;
-      --text: #e5e7eb;
-      --muted: #9ca3af;
-      --accent: #60a5fa;
-      --accent-strong: #2563eb;
-      --good: #34d399;
+      color-scheme: light;
+      --bg: #ffffff;
+      --surface: #f8f9fa;
+      --border: #dadce0;
+      --border-soft: #e8eaed;
+      --text: #202124;
+      --muted: #5f6368;
+      --blue: #1a73e8;
+      --blue-dark: #1557b0;
+      --blue-soft: #e8f0fe;
+      --green: #188038;
+      --red: #d93025;
     }
     * { box-sizing: border-box; }
+    html { background: var(--bg); }
     body {
       margin: 0;
-      background: radial-gradient(circle at top, #16213d, var(--bg) 55%);
       color: var(--text);
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      min-height: 100vh;
+      background: var(--bg);
+      font-family: Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 16px;
+      line-height: 1.58;
+      -webkit-font-smoothing: antialiased;
     }
-    main { max-width: 1120px; margin: 0 auto; padding: 2rem 1rem 3rem; }
-    header { max-width: 760px; margin-bottom: 1.5rem; }
-    .eyebrow {
-      color: var(--accent);
-      font-size: 0.78rem;
-      font-weight: 700;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      margin: 0 0 0.5rem;
+    code, pre {
+      font-family: "Roboto Mono", "SFMono-Regular", Menlo, Consolas, monospace;
     }
-    h1 { font-size: clamp(1.7rem, 4vw, 2.3rem); margin: 0 0 0.6rem; }
-    .lead { color: var(--muted); line-height: 1.6; margin: 0; }
-    .card {
-      background: rgba(17, 24, 39, 0.92);
+    .app-bar {
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .app-bar-inner {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: "Google Sans", "Product Sans", Roboto, Arial, sans-serif;
+    }
+    .app-name { font-size: 20px; font-weight: 500; }
+    .app-divider { color: var(--border); }
+    .app-context { color: var(--muted); font-size: 15px; }
+    main {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 40px 24px 64px;
+    }
+    .lesson-label {
+      margin: 0 0 8px;
+      color: var(--blue);
+      font-size: 14px;
+      font-weight: 500;
+    }
+    h1, h2, h3 {
+      font-family: "Google Sans", "Product Sans", Roboto, Arial, sans-serif;
+      font-weight: 500;
+      color: var(--text);
+    }
+    h1 {
+      margin: 0 0 16px;
+      font-size: 32px;
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+    }
+    h2 {
+      margin: 40px 0 8px;
+      font-size: 22px;
+      line-height: 1.35;
+    }
+    h3 { margin: 0; font-size: 16px; line-height: 1.4; }
+    .lead {
+      margin: 0;
+      max-width: 720px;
+      color: var(--muted);
+      font-size: 16px;
+    }
+    .section-intro { margin: 0 0 16px; color: var(--muted); }
+    .demo-frame {
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 1rem;
-      min-width: 0;
-    }
-    .card-head { display: flex; align-items: center; gap: 0.55rem; margin-bottom: 0.75rem; }
-    .card-head h2 { font-size: 1rem; margin: 0; }
-    .step {
-      display: inline-grid;
-      place-items: center;
-      min-width: 1.6rem;
-      height: 1.6rem;
-      border-radius: 999px;
-      background: #1e3a8a;
-      color: #bfdbfe;
-      font-size: 0.75rem;
-      font-weight: 700;
-      padding: 0 0.35rem;
+      border-radius: 8px;
+      padding: 24px;
+      background: var(--bg);
     }
     .diagram {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1.3fr);
-      gap: 0.75rem;
+      grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr) 28px minmax(0, 1.15fr);
+      gap: 16px;
       align-items: stretch;
     }
-    .arrow { align-self: center; color: #64748b; font-size: 1.5rem; font-weight: 700; }
-    .concept { color: var(--muted); font-size: 0.82rem; margin: 0.4rem 0 0.8rem; }
-    .concept code, .track code { color: #bfdbfe; }
-    label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 0.35rem; }
+    .flow-column { min-width: 0; }
+    .column-heading {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .step {
+      color: var(--blue);
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .step::after { content: "."; }
+    .arrow {
+      align-self: center;
+      color: #9aa0a6;
+      font-size: 20px;
+      text-align: center;
+    }
+    .concept {
+      margin: 0 0 12px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .concept code {
+      color: var(--text);
+      background: var(--surface);
+      border-radius: 4px;
+      padding: 1px 4px;
+      font-size: 13px;
+    }
+    label {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--muted);
+      font-size: 13px;
+    }
     input {
       width: 100%;
-      background: #0b1220;
-      color: var(--text);
+      height: 44px;
+      margin-bottom: 12px;
+      padding: 0 12px;
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.6rem 0.7rem;
+      border-radius: 4px;
+      background: var(--bg);
+      color: var(--text);
       font: inherit;
-      margin-bottom: 0.6rem;
     }
-    input:focus { outline: 2px solid #3b82f6; outline-offset: 1px; }
+    input:focus {
+      outline: none;
+      border-color: var(--blue);
+      box-shadow: 0 0 0 1px var(--blue);
+    }
     button {
-      width: 100%;
-      background: var(--accent-strong);
-      color: white;
+      height: 36px;
+      padding: 0 24px;
       border: 0;
-      border-radius: 8px;
-      padding: 0.6rem 0.8rem;
+      border-radius: 4px;
+      background: var(--blue);
+      color: #fff;
       font: inherit;
-      font-weight: 600;
+      font-size: 14px;
+      font-weight: 500;
       cursor: pointer;
     }
-    button:hover:not(:disabled) { background: #1d4ed8; }
-    button:disabled { opacity: 0.55; cursor: wait; }
-    .error { min-height: 1.2rem; color: #fca5a5; font-size: 0.8rem; margin: 0.5rem 0 0; }
-    .stats { display: flex; gap: 1rem; margin: 0.75rem 0 0; color: var(--muted); font-size: 0.8rem; }
-    .stats div { display: flex; gap: 0.35rem; align-items: baseline; }
-    .stats dt { margin: 0; }
-    .stats dd { margin: 0; color: var(--text); font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-    .track {
-      display: inline-block;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.85rem;
-      background: var(--panel-soft);
+    button:hover:not(:disabled) { background: var(--blue-dark); }
+    button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+    button:disabled { opacity: 0.55; cursor: default; }
+    .error {
+      min-height: 20px;
+      margin: 8px 0 0;
+      color: var(--red);
+      font-size: 13px;
+    }
+    .count-line {
+      margin: 12px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .count-line strong {
+      color: var(--text);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+    .relay-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 16px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .relay-status strong { color: var(--text); font-weight: 500; }
+    .relay-status strong.online { color: var(--green); }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #bdc1c6;
+      flex: 0 0 auto;
+    }
+    .dot.online { background: var(--green); }
+    .relay-address {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-family: "Roboto Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
+    .subscribers { display: grid; gap: 16px; }
+    .subscriber-card {
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 0.35rem 0.55rem;
+      background: var(--surface);
+      padding: 16px;
+      min-width: 0;
     }
-    .relay-status { display: flex; align-items: center; gap: 0.45rem; margin-top: 1rem; font-size: 0.85rem; }
-    .dot { width: 0.6rem; height: 0.6rem; border-radius: 999px; background: #64748b; }
-    .dot.online { background: var(--good); box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.13); }
-    .relay-address {
-      color: var(--muted);
-      font-size: 0.75rem;
-      margin: 0.4rem 0 0;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    .subscriber-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
     }
-    .subscribers { display: grid; gap: 0.75rem; }
-    .subscriber-card { display: flex; flex-direction: column; min-height: 0; }
-    .subscriber-stats { margin-left: auto; color: var(--muted); font-size: 0.78rem; }
-    .subscriber-stats strong { color: var(--text); font-size: 1rem; font-variant-numeric: tabular-nums; }
+    .subscriber-head .column-heading { margin-bottom: 0; }
+    .subscriber-count { color: var(--muted); font-size: 13px; white-space: nowrap; }
+    .subscriber-count strong {
+      color: var(--text);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
     .messages {
       list-style: none;
       margin: 0;
       padding: 0;
-      display: grid;
-      gap: 0.35rem;
-      max-height: 10.5rem;
+      max-height: 148px;
       overflow: auto;
+      border-top: 1px solid var(--border);
     }
     .messages li {
       display: flex;
       justify-content: space-between;
-      gap: 0.5rem;
-      background: var(--panel-soft);
-      border: 1px solid #26334d;
-      border-radius: 8px;
-      padding: 0.45rem 0.55rem;
-      font-size: 0.86rem;
+      gap: 12px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border-soft);
+      font-size: 14px;
       overflow-wrap: anywhere;
     }
-    .messages li.empty { color: var(--muted); border-style: dashed; background: transparent; }
-    .message-id { color: #64748b; font-size: 0.72rem; flex: 0 0 auto; }
-    .code-panel { margin-top: 1.25rem; }
+    .messages li:last-child { border-bottom: 0; }
+    .messages li.empty {
+      display: block;
+      color: var(--muted);
+      font-style: italic;
+      border-bottom: 0;
+    }
+    .message-id {
+      flex: 0 0 auto;
+      color: var(--muted);
+      font-family: "Roboto Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
     pre {
-      margin: 0;
-      padding: 1rem;
-      background: #080d1a;
-      border: 1px solid #26334d;
-      border-radius: 8px;
+      margin: 12px 0 0;
+      padding: 16px;
       overflow: auto;
-      font-size: 0.84rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
       line-height: 1.55;
     }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-    .note { color: var(--muted); font-size: 0.86rem; line-height: 1.55; margin: 0.8rem 0 0; }
-    @media (max-width: 900px) {
-      .diagram { grid-template-columns: 1fr; }
-      .arrow { transform: rotate(90deg); justify-self: center; }
+    .note {
+      margin: 24px 0 0;
+      padding: 12px 16px;
+      border-left: 4px solid var(--blue);
+      border-radius: 0 4px 4px 0;
+      background: var(--blue-soft);
+      color: var(--text);
+      font-size: 14px;
+    }
+    .note strong { font-weight: 500; }
+    @media (max-width: 800px) {
+      .diagram { grid-template-columns: 1fr; gap: 12px; }
+      .arrow { transform: rotate(90deg); }
+      .demo-frame { padding: 16px; }
     }
   </style>
 </head>
 <body>
+<header class="app-bar">
+  <div class="app-bar-inner">
+    <span class="app-name">Moqumoqu</span>
+    <span class="app-divider">/</span>
+    <span class="app-context">Codelab</span>
+  </div>
+</header>
+
 <main>
-  <header>
-    <p class="eyebrow">MOQT Lesson 1</p>
-    <h1>Publish once, receive twice</h1>
-    <p class="lead">One <code>publisher.send()</code> creates one MOQT Object. The relay forwards a copy to every subscriber on the track — this fan-out is the core idea of the lesson.</p>
-  </header>
+  <p class="lesson-label">Lesson 1 · Publish / Subscribe</p>
+  <h1>Publish once, receive twice</h1>
+  <p class="lead">One <code>publisher.send()</code> creates one MOQT Object. The relay forwards a copy to every subscriber on the track — this fan-out is the core idea of the lesson.</p>
 
-  <section class="diagram" aria-label="Publish and subscribe flow">
-    <article class="card">
-      <div class="card-head"><span class="step">1</span><h2>Publisher</h2></div>
-      <p class="concept"><code>publisher.send(text)</code></p>
-      <form id="publish-form">
-        <label for="message-input">Message</label>
-        <input id="message-input" value="hello MOQT" maxlength="200" autocomplete="off">
-        <button id="send-button" type="submit">Send</button>
-      </form>
-      <p class="error" id="publish-error" role="alert"></p>
-      <dl class="stats"><div><dt>Published</dt><dd id="published">0</dd></div></dl>
-    </article>
+  <section aria-labelledby="try-heading">
+    <h2 id="try-heading">Try it</h2>
+    <p class="section-intro">Send a message from the publisher and watch it arrive in both subscribers.</p>
 
-    <div class="arrow" aria-hidden="true">→</div>
+    <div class="demo-frame">
+      <div class="diagram">
+        <section class="flow-column" aria-labelledby="publisher-heading">
+          <div class="column-heading">
+            <span class="step">1</span>
+            <h3 id="publisher-heading">Publisher</h3>
+          </div>
+          <p class="concept"><code>publisher.send(text)</code></p>
+          <form id="publish-form">
+            <label for="message-input">Message</label>
+            <input id="message-input" value="hello MOQT" maxlength="200" autocomplete="off">
+            <button id="send-button" type="submit">Send</button>
+          </form>
+          <p class="error" id="publish-error" role="alert"></p>
+          <p class="count-line">Published: <strong id="published">0</strong></p>
+        </section>
 
-    <article class="card">
-      <div class="card-head"><span class="step">2</span><h2>Relay</h2></div>
-      <p class="track">track: <code>demo / chat</code></p>
-      <p class="concept">Copies each Object to both subscribers.</p>
-      <div class="relay-status">
-        <span class="dot" id="relay-dot" aria-hidden="true"></span>
-        <span>relay: <strong id="relay-state">starting...</strong></span>
+        <div class="arrow" aria-hidden="true">→</div>
+
+        <section class="flow-column" aria-labelledby="relay-heading">
+          <div class="column-heading">
+            <span class="step">2</span>
+            <h3 id="relay-heading">Relay</h3>
+          </div>
+          <p class="concept">Track: <code>demo / chat</code></p>
+          <p class="concept">Copies each Object to both subscribers.</p>
+          <div class="relay-status">
+            <span class="dot" id="relay-dot" aria-hidden="true"></span>
+            <span>relay: <strong id="relay-state">starting...</strong></span>
+          </div>
+          <p class="relay-address" id="relay-address"></p>
+        </section>
+
+        <div class="arrow" aria-hidden="true">→</div>
+
+        <div class="subscribers">
+          <section class="subscriber-card" aria-labelledby="subscriber-a-heading">
+            <div class="subscriber-head">
+              <div class="column-heading">
+                <span class="step">3</span>
+                <h3 id="subscriber-a-heading">Subscriber A</h3>
+              </div>
+              <span class="subscriber-count"><strong id="received-A">0</strong> received</span>
+            </div>
+            <ul class="messages" id="messages-A" aria-live="polite"></ul>
+          </section>
+
+          <section class="subscriber-card" aria-labelledby="subscriber-b-heading">
+            <div class="subscriber-head">
+              <div class="column-heading">
+                <span class="step">3</span>
+                <h3 id="subscriber-b-heading">Subscriber B</h3>
+              </div>
+              <span class="subscriber-count"><strong id="received-B">0</strong> received</span>
+            </div>
+            <ul class="messages" id="messages-B" aria-live="polite"></ul>
+          </section>
+        </div>
       </div>
-      <p class="relay-address" id="relay-address"></p>
-    </article>
-
-    <div class="arrow" aria-hidden="true">→</div>
-
-    <div class="subscribers">
-      <article class="card subscriber-card">
-        <div class="card-head">
-          <span class="step">3</span>
-          <h2>Subscriber A</h2>
-          <span class="subscriber-stats"><strong id="received-A">0</strong> received</span>
-        </div>
-        <ul class="messages" id="messages-A" aria-live="polite"></ul>
-      </article>
-      <article class="card subscriber-card">
-        <div class="card-head">
-          <span class="step">3</span>
-          <h2>Subscriber B</h2>
-          <span class="subscriber-stats"><strong id="received-B">0</strong> received</span>
-        </div>
-        <ul class="messages" id="messages-B" aria-live="polite"></ul>
-      </article>
     </div>
   </section>
 
-  <section class="card code-panel">
-    <div class="card-head"><span class="step">TS</span><h2>The same flow in TypeScript</h2></div>
+  <section aria-labelledby="code-heading">
+    <h2 id="code-heading">The same flow in TypeScript</h2>
     <pre><code>import { connectLocal } from "moqumoqu";
 
 const relay = await connectLocal();
@@ -232,8 +381,9 @@ await publisher.send("hello MOQT");
 for (const subscriber of [subscriberA, subscriberB]) {
   console.log(await subscriber.next(1000)); // hello MOQT
 }</code></pre>
-    <p class="note">The browser does not speak MOQT directly yet. This Node server uses the Rust core through the TypeScript API and forwards lesson events to this page over SSE. <code>connectLocal()</code> hides the relay address and pinned certificate; <code>track</code>, <code>publisher</code> and <code>subscriber</code> are the MOQT concepts.</p>
   </section>
+
+  <p class="note"><strong>Note:</strong> The browser does not speak MOQT directly yet. This Node server uses the Rust core through the TypeScript API and forwards lesson events to this page over SSE. <code>connectLocal()</code> hides the relay address and pinned certificate; <code>track</code>, <code>publisher</code> and <code>subscriber</code> are the MOQT concepts.</p>
 </main>
 <script type="module" src="/client.js"></script>
 </body>

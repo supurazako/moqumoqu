@@ -60,6 +60,7 @@ let deliveryHistory: DeliveryEntry[] = [];
 
 function setRelayState(connected: boolean, address?: string): void {
   relayStateEl.textContent = connected ? "connected" : "starting...";
+  relayStateEl.classList.toggle("online", connected);
   relayDot.classList.toggle("online", connected);
   if (address) relayAddressEl.textContent = address;
 }
