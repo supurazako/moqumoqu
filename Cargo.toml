@@ -9,6 +9,7 @@ members = [
     "relay",
     "vpl-bridge",
     "webtransport-gateway",
+    "moqumoqu-node",
 ]
 exclude = ["firmware", "moqumoqu-esp"]
 resolver = "2"
