@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add `live-demo`: host/browser live streaming recipe with `live-publisher`
+  (generated JPEG test pattern) and `live-viewer` (MJPEG browser viewer).
+
 ## 0.1.1 - 2026-12-29
 
 - Arduino library: add `TextPublish` example (publish-only / button A).

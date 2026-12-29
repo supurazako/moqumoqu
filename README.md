@@ -108,6 +108,8 @@ demo convenience.
 - `text-publisher/`: PC text track publish/subscribe tool
 - `vpl-bridge/`, `vpl-demo/`: host bridge, Blockly VPL page and UIFlow2
   samples
+- `live-demo/`: host/browser live streaming recipe (`live-publisher` +
+  `live-viewer`, generated JPEG test pattern over MOQT)
 - `quic-probe/`, `interop-client/`, `fuzz/`: connectivity, interop and fuzz
   tools
 - `webtransport-gateway/`: host-only experimental WebTransport gateway
