@@ -33,8 +33,10 @@
 
 Typical flow:
 
+From the main repository root (build once with `cargo build -p relay`):
+
 ```sh
-relay --bind 0.0.0.0:14434 --identity-dir ~/moqumoqu-relay
+./target/debug/relay --bind 0.0.0.0:14434 --identity-dir ~/moqumoqu-relay
 ```
 
 The relay creates `relay-key.pem`, `relay-cert.pem` and `relay-cert.der` in

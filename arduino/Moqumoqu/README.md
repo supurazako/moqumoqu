@@ -1,176 +1,113 @@
 # Moqumoqu Arduino library
 
 Publish and subscribe to MOQT draft-22 text tracks from M5Unified sketches on
-M5Stack Basic (ESP32) and M5Stack Tab5 (ESP32-P4). The library ships prebuilt
-Rust archives for TLS, QUIC and MOQT, so Arduino users do not need a Rust
+**M5Stack Basic (ESP32)** and **M5Stack Tab5 (ESP32-P4)**. Prebuilt Rust
+archives provide TLS, QUIC and MOQT, so Arduino users do not need a Rust
 toolchain.
 
-## Tested versions
+- Arduino-ESP32 **3.3.13**, M5Unified/M5GFX **0.3.1**
+- Archives built from `crates/moqumoqu-ffi` with ESP-IDF **v5.5.7** and
+  esp-idf-svc 0.53 (git `6d804b1f`)
+- Boards: `esp32:esp32:m5stack_core`, `esp32:esp32:m5stack_tab5`
+- Archives live in `src/esp32` and `src/esp32p4`
 
-- Arduino-ESP32 **3.3.13** (ESP-IDF release/v5.5), M5Unified/M5GFX **0.3.1**
-- Rust archives built from `moqumoqu-ffi` with ESP-IDF **v5.5.7** and the
-  esp-idf-svc 0.53 (git `6d804b1f`) / esp-idf-sys 0.38 crates
-- Boards: `esp32:esp32:m5stack_core` and `esp32:esp32:m5stack_tab5`
+This folder is also published as a standalone library repository at
+<https://github.com/supurazako/moqumoqu-arduino>. Rust crates, host tools,
+the TypeScript playground and UIFlow2 samples live in the main repository
+<https://github.com/supurazako/moqumoqu>; paths such as `tools/`,
+`firmware/` and `crates/` below refer to that repository.
 
-The archive for each MCU is in `src/{build.mcu}` (`src/esp32` and
-`src/esp32p4`), as required by the Arduino library specification.
+## Install and compile
 
-This folder is also published as the standalone Arduino library repository
-at <https://github.com/supurazako/moqumoqu-arduino>. The Rust firmware crates,
-relay, host tools and UIFlow2 samples live in the main repository
-<https://github.com/supurazako/moqumoqu>.
-
-The paths below use `<sketchbook>` for the Arduino sketchbook folder
-configured in Arduino IDE Preferences. Common defaults:
-
-| OS | Sketchbook folder |
-|---|---|
-| macOS | `~/Documents/Arduino` |
-| Windows | `%USERPROFILE%\Documents\Arduino` |
-| Linux | `~/Arduino` |
-
-## Install and build
-
-1. Install the ESP32 board package **3.3.13** and the **M5Unified 0.3.1**
-   library (M5GFX is pulled in as its dependency).
-2. Install this `Moqumoqu` folder as an Arduino library. The packaged release
-   zip is available from
-   [GitHub Releases](https://github.com/supurazako/moqumoqu/releases)
-   (`Moqumoqu-0.1.1.zip` can be installed with Arduino IDE's
-   **Sketch → Include Library → Add .ZIP Library**, or
+1. Install the ESP32 board package **3.3.13** and **M5Unified 0.3.1** (M5GFX
+   is installed as its dependency).
+2. Install this `Moqumoqu` folder as an Arduino library, or install the
+   [release zip](https://github.com/supurazako/moqumoqu/releases) with
+   **Sketch → Include Library → Add .ZIP Library** (or
    `arduino-cli lib install --zip-path Moqumoqu-0.1.1.zip`).
-3. Select the board and compile an example:
-   - `File > Examples > Moqumoqu > TextNotify` — subscribe to `demo/message`
-     and display received text; also publishes a boot message and button track
-   - `File > Examples > Moqumoqu > TextPublish` — publish-only example;
-     publishes on boot and when button A is clicked (watch it with
-     `text-publisher subscribe`)
+3. Under **File → Examples → Moqumoqu**, try:
+   - `TextNotify` — subscribes to `demo/message`, displays received text and
+     publishes a boot message/button track.
+   - `TextPublish` — publish-only example; publishes on boot and when button A
+     is pressed.
 
-For M5Stack Basic, select **16MB flash** and the **Huge APP (3MB No OTA)**
-partition scheme. The sketch is about 2.84 MB, so the default 1.2 MB Basic
-partition is too small:
+For Basic, select **16MB flash** and **Huge APP (3MB No OTA)**; the sketch is
+about 2.84 MB, so the default 1.2 MB partition is too small. Tab5's default
+partition scheme is enough. Optional CLI check from the main repository root:
 
 ```sh
 arduino-cli compile \
   --fqbn 'esp32:esp32:m5stack_core:FlashSize=16M,PartitionScheme=huge_app' \
-  --libraries arduino \
-  arduino/Moqumoqu/examples/TextNotify
-```
-
-For Tab5, the default 2 x 6.5 MB partition scheme is enough:
-
-```sh
+  --libraries arduino arduino/Moqumoqu/examples/TextNotify
 arduino-cli compile --fqbn 'esp32:esp32:m5stack_tab5' \
   --libraries arduino arduino/Moqumoqu/examples/TextNotify
 ```
 
-## Provisioning Wi-Fi and relay settings
+## Provision Wi-Fi and relay settings
 
-### Start the relay
+### 1. Start a relay
 
-The relay is a Rust binary from this repository (`cargo build -p relay` or a
-release build). Point it at a directory; if no certificate exists there, it
-creates the key, certificate and DER pin automatically:
+Build with `cargo build -p relay` in the main repository and run:
 
 ```sh
-relay --bind 0.0.0.0:14434 --identity-dir ~/moqumoqu-relay
+./target/debug/relay --bind 0.0.0.0:14434 --identity-dir ~/moqumoqu-relay
 ```
 
-Use the LAN IP that the board can reach. If the relay detects the wrong
-address, add `--cert-ip 192.168.1.100`. The generated files are:
+On first run the relay creates `relay-key.pem`, `relay-cert.pem` and
+`relay-cert.der`. Use the LAN IP the board can reach; add
+`--cert-ip 192.168.1.100` if automatic detection picks the wrong address.
+The relay serves the public certificate at
+`http://<relay-address>/relay-cert.der` and logs a setup code derived from its
+fingerprint, for example `certificate setup code: 4F2A9-C1D7B`. Tools on the
+same computer fetch the certificate over localhost; tools on another computer
+need the setup code to verify it. Existing `--cert-file`/`--key-file` options
+work, and `--cert-http`/`--no-cert-http` control the setup HTTP listener.
 
-- `~/moqumoqu-relay/relay-key.pem` (keep private; used by the relay)
-- `~/moqumoqu-relay/relay-cert.pem` (used by the relay)
-- `~/moqumoqu-relay/relay-cert.der` (also served over HTTP for setup)
+### 2. Web Serial NVS provisioning (recommended)
 
-The relay serves the public certificate on the same port over TCP:
-`http://<relay-address>/relay-cert.der`, and prints a setup code derived from
-the certificate fingerprint at startup, for example:
+`TextNotify` reads Wi-Fi, relay address and pinned certificate from the
+`moqumoqu` NVS namespace. Upload it once; later changes only need USB
+provisioning.
 
-```text
-certificate setup code: 4F2A9-C1D7B
-```
-
-Browser tools fetch the certificate over localhost when the relay runs on the
-same computer. When the relay runs on another computer, enter this setup code
-so the tool can verify the certificate it fetched. Running
-`relay --bind 0.0.0.0:14434` without `--identity-dir` uses
-`./relay-identity` by default. Existing `--cert-file`/`--key-file` options
-continue to work; use `--cert-http <addr:port>` to change the certificate
-HTTP address or `--no-cert-http` to disable it.
-
-### Web Serial NVS provisioning (recommended)
-
-The `TextNotify` example loads Wi-Fi credentials, the relay address and the
-pinned relay certificate from the `moqumoqu` NVS namespace. Upload the sketch
-once; changing Wi-Fi or relay settings later only needs USB provisioning, not
-a rebuild.
-
-1. Install the library, open `File > Examples > Moqumoqu > TextNotify` in
-   Arduino IDE, select the Basic board options, and upload it.
-2. Open the provisioner in Chrome/Edge/Opera on desktop (Web Serial API):
-   - **Relay on this computer:** open the `provisioner` URL printed by the
-     relay, for example `http://127.0.0.1:14434/provision`. The relay serves
-     the page itself.
-   - **Relay on another computer:** open
-     `<sketchbook>/libraries/Moqumoqu/tools/provision.html` locally. Browsers
-     only allow Web Serial on localhost, HTTPS or local files, not on a LAN
-     HTTP page.
-3. Fill in SSID/password/relay. If the relay is on the same computer, the
-   certificate is fetched over localhost; if it is on another computer, enter
-   the setup code printed in the relay's startup log.
+1. Upload `TextNotify` in Arduino IDE with the board options selected.
+2. Open the provisioner in desktop Chrome/Edge/Opera (Web Serial):
+   - Relay on this computer: open the printed URL, e.g.
+     `http://127.0.0.1:14434/provision`.
+   - Relay on another computer: open
+     `<sketchbook>/libraries/Moqumoqu/tools/provision.html` locally (Web
+     Serial works only on localhost, HTTPS or local files).
+3. Enter SSID, password and relay; on another computer also enter the setup
+   code.
 4. Click **Connect USB & Provision** and choose the board's serial port.
-   - A fresh board with empty NVS waits in provisioning mode and prints
-     `MOQUMOQU_PROVISION_READY`.
-   - To re-provision a board that already has settings, hold button A while
-     resetting/powering it until the display shows `USB provisioning mode`.
-     The `TextNotify` example calls `Moqumoqu::erase_config()`, which erases
-     only the `moqumoqu` NVS namespace, then waits in provisioning mode.
 
-The page sends the same commands as `tools/provision.py` directly over USB
-and does not upload credentials anywhere. An optional certificate file can
-still be selected under Advanced if the relay is not reachable. If the browser
-blocks Web Serial on `file://`, serve the library folder from localhost or
+A fresh board prints `MOQUMOQU_PROVISION_READY`. To re-provision an existing
+board, hold button A while resetting/powering it until the display shows
+`USB provisioning mode`; `TextNotify` calls `Moqumoqu::erase_config()`, which
+erases only the `moqumoqu` NVS namespace.
+
+The page runs locally, never uploads credentials, and sends the same commands
+as `tools/provision.py` (from the main repository root:
+`python3 tools/provision.py --port /dev/ttyACM0 --env-file firmware/.env`).
+Use **Advanced** to pick a certificate file if the relay is unreachable. If
+Web Serial is blocked on `file://`, serve the library folder from localhost or
 HTTPS.
-
-For automation/CLI, from the repository root:
-
-```sh
-python3 tools/provision.py --port /dev/ttyACM0 --env-file firmware/.env
-```
 
 The provisioning console is UART0 at 115200 baud on Basic and USB
 Serial/JTAG at 115200 baud on Tab5. On Basic, call `moq.begin()` before
-`Serial.begin()` in your sketch so the provisioning driver can claim UART0
-when NVS is empty. On Tab5, `begin()` configures Arduino `Serial` with a
-16 KB RX buffer and uses it for provisioning input/output. Once provisioning
-commits, the library connects and runs normally.
+`Serial.begin()` so the provisioning driver can claim UART0 when NVS is
+empty. On Tab5, `begin()` configures Arduino `Serial` with a 16 KB RX buffer.
 
-### Alternative: generated self-contained sketch
+### 3. Generated self-contained sketch (alternative)
 
-For development sketches that should not use NVS, the browser generator
-creates a ready-to-upload sketch with settings compiled in:
+For development sketches that should not use NVS, open the sketch generator
+at `http://127.0.0.1:14434/config-generator` (or locally at
+`<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`), enter
+the fields and setup code if needed, then download `TextNotifyConfig.ino` and
+upload it in Arduino IDE.
 
-1. Open the sketch generator in any browser: use
-   `http://127.0.0.1:14434/config-generator` when the relay runs on this
-   computer, or open
-   `<sketchbook>/libraries/Moqumoqu/tools/moqumoqu-config-generator.html`
-   directly.
-2. Fill in SSID/password/relay (and the setup code when the relay is on
-   another computer). The page verifies the fetched certificate before using
-   it. Advanced allows selecting a certificate file if the relay is not
-   reachable.
-3. Click **Generate & Download Sketch**, open the downloaded
-   `TextNotifyConfig.ino` in Arduino IDE (accept the sketch-folder prompt),
-   select the Basic board options, and upload.
-
-The legacy header-based sketch is kept in `extras/TextNotifyConfig/` (outside
-the Examples menu so it does not appear broken before its header is generated);
-open it manually if you use `tools/make_arduino_config.py`.
-
-The page runs locally and does not upload anything. The generated sketch
-contains secrets: do not commit or share it. A command-line generator is also
-available in the main repository for automation:
+The generated sketch contains secrets: do not commit or share it. The legacy
+header-based sketch in `extras/TextNotifyConfig/` works with
+`tools/make_arduino_config.py` from the main repository root:
 
 ```sh
 python3 tools/make_arduino_config.py --env-file firmware/.env \
@@ -179,20 +116,22 @@ python3 tools/make_arduino_config.py --env-file firmware/.env \
 
 ## Security and deployment scope
 
-This library is intended for local/LAN demos and development unless you add
+This library targets local/LAN demos and development unless you add
 deployment-specific hardening:
 
-- Wi-Fi credentials, relay address and certificate are stored in NVS and are
-  **not encrypted**. No eFuse, Flash Encryption or NVS encryption operations
-  are performed by the library or tools (important for borrowed boards).
-- The relay's setup HTTP listener serves only the public certificate and
-  browser setup pages, but browser tools on another computer rely on the
-  printed setup code for authentication. Use `--no-cert-http` to disable it.
-- The relay accepts anonymous clients unless `--auth-file` is configured;
-  managed deployments should enable scoped bearer tokens.
-- The self-signed relay certificate is pinned; its validity period is not
-  checked, so the device does not need a synchronized clock.
+- NVS stores Wi-Fi credentials, relay address and certificate **unencrypted**.
+  No eFuse, Flash Encryption or NVS encryption operations are performed.
+- The self-signed relay certificate is pinned without checking its validity
+  period, so the device needs no synchronized clock.
+- The relay accepts anonymous clients unless `--auth-file` is configured. Its
+  setup HTTP listener serves only the public certificate and browser pages;
+  remote browser tools rely on the printed setup code. Disable it with
+  `--no-cert-http`.
 - Keep NVS configuration and generated config headers out of version control.
+
+See the main repository's
+[security model](https://github.com/supurazako/moqumoqu/blob/main/docs/design/security-model.md)
+for details.
 
 ## API
 
@@ -217,15 +156,13 @@ void loop() {
 ```
 
 - `begin()` opens Wi-Fi and one pinned MOQT session and starts the Rust
-  runtime task. On Basic it first runs `moq_open()` on a temporary 48 KB
-  stack thread (the TLS/QUIC handshake needs about 44 KB), then frees that
-  stack and runs the steady-state Tokio loop on a 32 KB runtime thread. The
-  normal 8 KB Arduino loop task remains available for M5Unified callbacks.
-  On Tab5 it calls Arduino's `hostedInitWiFi()` first to bring up ESP-Hosted.
+  runtime. On Basic it runs the handshake on a temporary 48 KB stack thread,
+  then keeps the steady-state runtime on a 32 KB thread. On Tab5 it starts
+  ESP-Hosted first.
 - `subscribe(namespace, track, callback)` and `publish_track(namespace, track)`
-  configure one subscription and one publisher. Call them from `setup()`.
-- `update()` polls the 4-entry receive queue and invokes the callback on the
-  Arduino loop task. It returns `MOQ_MESSAGE`, `MOQ_IDLE`, `MOQ_OVERFLOW` or
+  configure one subscription and publisher; call them from `setup()`.
+- `update()` polls the 4-entry receive queue and runs the callback on the
+  Arduino loop task. Returns `MOQ_MESSAGE`, `MOQ_IDLE`, `MOQ_OVERFLOW` or
   `MOQ_ERROR`.
 - `reconnect()` recreates the session and saved tracks after a disconnect.
 - `stop()` ends the runtime; `close()` stops the runtime thread and releases
@@ -233,16 +170,11 @@ void loop() {
 
 ## Rebuilding the archives
 
-From the repository root:
-
-```sh
-moqumoqu-ffi/build-archives.sh
-```
-
-This requires the esp-rs `esp` Rust toolchain, Cargo, and the ESP-IDF tools
-that `embuild` installs on first run. The script rebuilds both archives and
-copies them into `arduino/Moqumoqu/src/esp32/libmoqumoqu.a` and
-`arduino/Moqumoqu/src/esp32p4/libmoqumoqu.a`.
+From the main repository root, run `crates/moqumoqu-ffi/build-archives.sh`
+(requires the esp-rs `esp` Rust toolchain, Cargo and the ESP-IDF tools
+installed by `embuild`). It copies rebuilt archives into
+`arduino/Moqumoqu/src/esp32/libmoqumoqu.a` and `src/esp32p4/libmoqumoqu.a`.
+The standalone library repository does not contain Rust sources.
 
 ## License
 

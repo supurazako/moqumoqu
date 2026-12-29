@@ -6,8 +6,9 @@ __pycache__/
 arduino/Moqumoqu/extras/TextNotifyConfig/MoqumoquConfig.h
 
 node_modules/
-moqumoqu-node/dist/
-moqumoqu-node/moqumoqu-node.node
-playground/dist/
-playground/public/client.js
-playground/.runtime/
+bindings/node/dist/
+bindings/node/moqumoqu-node.node
+apps/playground/dist/
+apps/playground/public/client.js
+apps/playground/.runtime/
+crates/relay/tests/fixtures/test-cert.der

@@ -1,5 +1,9 @@
 # Text demo
 
+Legacy development demo using an external MOQtail relay. For the in-repository
+demo relay and current host tools, see
+[`docs/guides/relay.md`](../docs/guides/relay.md).
+
 Publishes text from the M5Stack Basic and shows it on a PC.
 
 ```

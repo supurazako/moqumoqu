@@ -15,10 +15,10 @@ libfuzzer-sys = "0.4"
 log = "0.4"
 
 [dependencies.moqumoqu]
-path = "../moqumoqu"
+path = "../crates/moqumoqu"
 
 [dependencies.moqumoqu-provision]
-path = "../moqumoqu-provision"
+path = "../crates/moqumoqu-provision"
 
 [[bin]]
 name = "moqt_parse"

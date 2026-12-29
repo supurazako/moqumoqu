@@ -1,7 +1,7 @@
 #![no_main]
 
 #![allow(dead_code)]
-#[path = "../../relay/src/policy.rs"]
+#[path = "../../crates/relay/src/policy.rs"]
 mod policy;
 
 use libfuzzer_sys::fuzz_target;

@@ -1,15 +1,15 @@
 [workspace]
 members = [
-    "moqumoqu",
-    "moqumoqu-client",
-    "moqumoqu-provision",
-    "text-publisher",
-    "quic-probe",
-    "interop-client",
-    "relay",
-    "vpl-bridge",
-    "webtransport-gateway",
-    "moqumoqu-node",
+    "crates/moqumoqu",
+    "crates/moqumoqu-client",
+    "crates/moqumoqu-provision",
+    "crates/text-publisher",
+    "crates/quic-probe",
+    "crates/interop-client",
+    "crates/relay",
+    "crates/vpl-bridge",
+    "crates/webtransport-gateway",
+    "bindings/node",
 ]
-exclude = ["firmware", "moqumoqu-esp"]
+exclude = ["firmware", "crates/moqumoqu-esp"]
 resolver = "2"
