@@ -34,8 +34,6 @@ code, pre {
   background: var(--bg);
 }
 .app-bar-inner {
-  max-width: 1160px;
-  margin: 0 auto;
   padding: 0 24px;
   height: 64px;
   display: flex;
@@ -45,18 +43,15 @@ code, pre {
 }
 .app-name { font-size: 20px; font-weight: 500; }
 .lesson-layout {
-  max-width: 1160px;
-  margin: 0 auto;
-  padding: 0 24px;
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: 264px minmax(0, 1fr);
   align-items: start;
 }
 .lesson-nav {
   position: sticky;
   top: 64px;
   min-height: calc(100vh - 64px);
-  padding: 28px 20px 28px 0;
+  padding: 28px 16px 28px 24px;
   border-right: 1px solid var(--border);
   background: var(--bg);
 }
@@ -88,8 +83,8 @@ code, pre {
 .lesson-link.current .lesson-number { color: var(--blue); }
 main {
   min-width: 0;
-  max-width: 860px;
-  padding: 36px 0 64px 40px;
+  max-width: 900px;
+  padding: 36px 40px 64px;
 }
 .lesson-label {
   margin: 0 0 8px;
