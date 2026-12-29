@@ -15,6 +15,11 @@ toolchain.
 The archive for each MCU is in `src/{build.mcu}` (`src/esp32` and
 `src/esp32p4`), as required by the Arduino library specification.
 
+This folder is also published as the standalone Arduino library repository
+at <https://github.com/supurazako/moqumoqu-arduino>. The Rust firmware crates,
+relay, host tools and UIFlow2 samples live in the main repository
+<https://github.com/supurazako/moqumoqu>.
+
 The paths below use `<sketchbook>` for the Arduino sketchbook folder
 configured in Arduino IDE Preferences. Common defaults:
 
@@ -165,7 +170,7 @@ open it manually if you use `tools/make_arduino_config.py`.
 
 The page runs locally and does not upload anything. The generated sketch
 contains secrets: do not commit or share it. A command-line generator is also
-available for automation from the repository root:
+available in the main repository for automation:
 
 ```sh
 python3 tools/make_arduino_config.py --env-file firmware/.env \
@@ -242,4 +247,5 @@ copies them into `arduino/Moqumoqu/src/esp32/libmoqumoqu.a` and
 ## License
 
 Licensed under either of MIT or Apache License, Version 2.0 at your option
-(`MIT OR Apache-2.0`). See `LICENSE-MIT` and `LICENSE-APACHE` in this folder.
+(`MIT OR Apache-2.0`). See `LICENSE`, `LICENSE-MIT` and `LICENSE-APACHE` in
+this folder.
