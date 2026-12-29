@@ -14,13 +14,14 @@ Supported hardware is deliberately limited to **M5Stack Basic** and
 
 See [arduino/Moqumoqu/README.md](arduino/Moqumoqu/README.md).
 
-Release zip: [Moqumoqu-0.1.0.zip](https://github.com/supurazako/moqumoqu/releases/download/v0.1.0/Moqumoqu-0.1.0.zip)
-(SHA-256 `05eabc5d68f9e4c407152b13270a137c82a72e2743e2b382bce61dc4d39ab8d0`).
+Release zip: [Moqumoqu-0.1.1.zip](https://github.com/supurazako/moqumoqu/releases/download/v0.1.1/Moqumoqu-0.1.1.zip)
+(SHA-256 `bf6113bca39e2f680f083157899d116403afec6b5fc75582998dc2aee4f86981`). Also published as a standalone Arduino library
+repository at <https://github.com/supurazako/moqumoqu-arduino>.
 Install it with Arduino IDE's **Sketch → Include Library → Add .ZIP
 Library**, or:
 
 ```sh
-arduino-cli lib install --zip-path Moqumoqu-0.1.0.zip
+arduino-cli lib install --zip-path Moqumoqu-0.1.1.zip
 ```
 
 - Install `arduino/Moqumoqu` (or the release zip) as an Arduino library

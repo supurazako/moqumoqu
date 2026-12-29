@@ -36,9 +36,9 @@ configured in Arduino IDE Preferences. Common defaults:
 2. Install this `Moqumoqu` folder as an Arduino library. The packaged release
    zip is available from
    [GitHub Releases](https://github.com/supurazako/moqumoqu/releases)
-   (`Moqumoqu-0.1.0.zip` can be installed with Arduino IDE's
+   (`Moqumoqu-0.1.1.zip` can be installed with Arduino IDE's
    **Sketch → Include Library → Add .ZIP Library**, or
-   `arduino-cli lib install --zip-path Moqumoqu-0.1.0.zip`).
+   `arduino-cli lib install --zip-path Moqumoqu-0.1.1.zip`).
 3. Select the board and compile an example:
    - `File > Examples > Moqumoqu > TextNotify` — subscribe to `demo/message`
      and display received text; also publishes a boot message and button track

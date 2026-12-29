@@ -28,6 +28,8 @@
   the Blockly page.
 - [x] Publish the 0.1.0 developer preview with MIT OR Apache-2.0 licensing and
   CI for Rust/Python/Arduino (Basic and Tab5).
+- [x] Add `TextPublish` example, standalone Arduino mirror repository and
+  Arduino Library Manager registration (0.1.1).
 
 Future candidates:
 
