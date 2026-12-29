@@ -383,7 +383,7 @@
 }</code></pre>
   </section>
 
-  <p class="note"><strong>Note:</strong> The browser does not speak MOQT directly yet. This Node server uses the Rust core through the TypeScript API and forwards lesson events to this page over SSE. <code>connectLocal()</code> hides the relay address and pinned certificate; <code>track</code>, <code>publisher</code> and <code>subscriber</code> are the MOQT concepts.</p>
+  <p class="note"><strong>Note:</strong> The browser is only the UI. The local Node server speaks MOQT through the Rust core and forwards events to this page over SSE. <code>connectLocal()</code> handles the local relay address and certificate.</p>
 </main>
 <script type="module" src="/client.js"></script>
 </body>
