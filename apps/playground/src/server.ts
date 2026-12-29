@@ -6,16 +6,24 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  connect,
+  connectLocal,
   type Publisher,
+  type Relay,
   type Subscription,
 } from "../../../bindings/node/dist/index.js";
 
-const FRAME_WIDTH = 64;
-const FRAME_HEIGHT = 36;
-const FRAME_INTERVAL_MS = 100;
+const SUBSCRIBERS = ["A", "B"] as const;
 const HTTP_BIND = process.env.PLAYGROUND_HTTP_BIND ?? "127.0.0.1:8090";
-const RELAY_BIND = "127.0.0.1:14600";
+const MAX_MESSAGE_BYTES = 200;
+const HISTORY_LIMIT = 20;
+
+type SubscriberId = (typeof SUBSCRIBERS)[number];
+
+interface DeliveryEntry {
+  id: number;
+  text: string;
+  deliveredTo: SubscriberId[];
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const playgroundRoot = path.resolve(here, "..");
@@ -27,75 +35,18 @@ const relayPort = process.env.PLAYGROUND_RELAY_PORT ?? "14600";
 const relayAddress = `127.0.0.1:${relayPort}`;
 const certPath = path.resolve(identityDir, "relay-cert.der");
 
-interface FrameHeader {
-  seq: number;
-  width: number;
-  height: number;
-}
-
-function encodeFrame(seq: number, width: number, height: number): Buffer {
-  const pixels = Buffer.alloc(width * height * 4);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const offset = (y * width + x) * 4;
-      const bar = Math.floor((x * 7) / width);
-      const movingX = (seq * 3) % width;
-      const movingY = (seq * 2) % height;
-      const white = Math.abs(x - movingX) < 4 || Math.abs(y - movingY) < 2;
-      if (white) {
-        pixels[offset] = 255;
-        pixels[offset + 1] = 255;
-        pixels[offset + 2] = 255;
-      } else {
-        const palette = [
-          [235, 235, 235],
-          [235, 235, 40],
-          [40, 235, 235],
-          [40, 235, 40],
-          [235, 40, 235],
-          [235, 40, 40],
-          [40, 40, 235],
-        ][Math.min(bar, 6)];
-        const shade = y < (height * 3) / 4 ? 1 : 0.55;
-        pixels[offset] = Math.floor(palette[0] * shade);
-        pixels[offset + 1] = Math.floor(palette[1] * shade);
-        pixels[offset + 2] = Math.floor(palette[2] * shade);
-      }
-      pixels[offset + 3] = 255;
-    }
-  }
-  const header = Buffer.alloc(12);
-  header.write("MOQF", 0, "ascii");
-  header.writeUInt32LE(seq, 4);
-  header.writeUInt16LE(width, 8);
-  header.writeUInt16LE(height, 10);
-  return Buffer.concat([header, pixels]);
-}
-
-function decodeFrame(payload: Uint8Array): { header: FrameHeader; pixels: Buffer } | null {
-  const data = Buffer.from(payload);
-  if (data.length < 12 || data.subarray(0, 4).toString("ascii") !== "MOQF") {
-    return null;
-  }
-  return {
-    header: {
-      seq: data.readUInt32LE(4),
-      width: data.readUInt16LE(8),
-      height: data.readUInt16LE(10),
-    },
-    pixels: data.subarray(12),
-  };
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 class Playground {
   relay: ChildProcess | null = null;
   publisher: Publisher | null = null;
-  subscription: Subscription | null = null;
+  subscriptions: Partial<Record<SubscriberId, Subscription>> = {};
   clients = new Set<http.ServerResponse>();
-  running = true;
   published = 0;
-  received = 0;
-  timer: NodeJS.Timeout | null = null;
+  received: Record<SubscriberId, number> = { A: 0, B: 0 };
+  history: DeliveryEntry[] = [];
 
   async startRelay(): Promise<void> {
     if (!existsSync(relayBin)) {
@@ -110,55 +61,93 @@ class Playground {
         env: { ...process.env, RUST_LOG: process.env.RUST_LOG ?? "warn" },
       },
     );
-    for (let attempt = 0; attempt < 50; attempt++) {
-      if (existsSync(certPath)) return;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    throw new Error("relay did not create its certificate in time");
   }
 
   async startMoqt(): Promise<void> {
-    const publisherRelay = await connect({ relay: relayAddress, certPath });
-    const subscriberRelay = await connect({ relay: relayAddress, certPath });
-    this.publisher = await publisherRelay.publish("demo", "live");
-    this.subscription = await subscriberRelay.subscribe("demo", "live");
-    void this.receiveLoop();
-    this.timer = setInterval(() => void this.publishFrame(), FRAME_INTERVAL_MS);
-  }
+    process.env.MOQUMOQU_RELAY = relayAddress;
+    process.env.MOQUMOQU_CERT_PATH = certPath;
 
-  async publishFrame(): Promise<void> {
-    if (!this.running || !this.publisher) return;
-    try {
-      const seq = this.published;
-      const frame = encodeFrame(seq, FRAME_WIDTH, FRAME_HEIGHT);
-      await this.publisher.send(frame);
-      this.published += 1;
-    } catch (error) {
-      console.error("publish failed:", error);
+    let relay: Relay | null = null;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        relay = await connectLocal();
+        break;
+      } catch (error) {
+        lastError = error;
+        await delay(100);
+      }
+    }
+    if (!relay) {
+      throw lastError instanceof Error ? lastError : new Error(String(lastError));
+    }
+
+    const track = relay.track("demo", "chat");
+    this.publisher = await track.publish();
+    this.subscriptions.A = await track.subscribe();
+    this.subscriptions.B = await track.subscribe();
+    for (const id of SUBSCRIBERS) {
+      void this.receiveLoop(id);
     }
   }
 
-  async receiveLoop(): Promise<void> {
-    while (this.subscription) {
+  async publish(text: string): Promise<void> {
+    if (!this.publisher) {
+      throw new Error("relay not connected");
+    }
+    this.published += 1;
+    const entry: DeliveryEntry = {
+      id: this.published,
+      text,
+      deliveredTo: [],
+    };
+    this.history.push(entry);
+    if (this.history.length > HISTORY_LIMIT) {
+      this.history.shift();
+    }
+    try {
+      const group = await this.publisher.send(text);
+      this.broadcast({
+        type: "published",
+        id: entry.id,
+        text,
+        group,
+        published: this.published,
+        received: { ...this.received },
+        deliveredTo: [...entry.deliveredTo],
+      });
+    } catch (error) {
+      this.history = this.history.filter((item) => item !== entry);
+      this.published -= 1;
+      throw error;
+    }
+  }
+
+  async receiveLoop(id: SubscriberId): Promise<void> {
+    const subscription = this.subscriptions[id];
+    while (this.subscriptions[id] === subscription && subscription) {
       try {
-        const payload = await this.subscription.next(1000);
+        const payload = await subscription.next(1000);
         if (!payload) continue;
-        const frame = decodeFrame(payload);
-        if (!frame) continue;
-        this.received += 1;
+        const text = Buffer.from(payload).toString("utf8");
+        this.received[id] += 1;
+        const entry = this.history.find(
+          (item) => item.text === text && !item.deliveredTo.includes(id),
+        );
+        if (entry) {
+          entry.deliveredTo.push(id);
+        }
         this.broadcast({
-          type: "frame",
-          seq: frame.header.seq,
-          width: frame.header.width,
-          height: frame.header.height,
-          pixels: frame.pixels.toString("base64"),
-          published: this.published,
-          received: this.received,
-          running: this.running,
+          type: "received",
+          id: entry?.id ?? null,
+          subscriber: id,
+          text,
+          deliveredTo: entry ? [...entry.deliveredTo] : [],
+          received: { ...this.received },
         });
       } catch (error) {
-        console.error("receive failed:", error);
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        console.error(`receive ${id} failed:`, error);
+        await delay(500);
       }
     }
   }
@@ -174,22 +163,18 @@ class Playground {
     return {
       type: "status",
       relay: relayAddress,
-      running: this.running,
+      connected: this.publisher !== null,
       published: this.published,
-      received: this.received,
-      width: FRAME_WIDTH,
-      height: FRAME_HEIGHT,
+      received: { ...this.received },
+      history: this.history.map((entry) => ({
+        ...entry,
+        deliveredTo: [...entry.deliveredTo],
+      })),
     };
   }
 
-  setRunning(running: boolean): void {
-    this.running = running;
-    this.broadcast(this.status());
-  }
-
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
+    this.subscriptions = {};
     this.relay?.kill();
   }
 }
@@ -218,22 +203,45 @@ const server = http.createServer((request, response) => {
     request.on("close", () => playground.clients.delete(response));
     return;
   }
-  if (request.method === "POST" && url.pathname === "/api/stream") {
+  if (request.method === "POST" && url.pathname === "/api/publish") {
     let body = "";
     request.on("data", (chunk) => {
       body += chunk;
       if (body.length > 4096) request.destroy();
     });
     request.on("end", () => {
-      try {
-        const value = JSON.parse(body || "{}") as { running?: boolean };
-        playground.setRunning(value.running !== false);
-        response.writeHead(200, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ ok: true, running: playground.running }));
-      } catch {
-        response.writeHead(400, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ ok: false, error: "invalid JSON" }));
-      }
+      void (async () => {
+        try {
+          const value = JSON.parse(body || "{}") as { text?: unknown };
+          if (typeof value.text !== "string") {
+            response.writeHead(400, { "Content-Type": "application/json" });
+            response.end(JSON.stringify({ ok: false, error: "text must be a string" }));
+            return;
+          }
+          const text = value.text.trim();
+          if (!text || Buffer.byteLength(text) > MAX_MESSAGE_BYTES) {
+            response.writeHead(400, { "Content-Type": "application/json" });
+            response.end(
+              JSON.stringify({
+                ok: false,
+                error: `text must be 1-${MAX_MESSAGE_BYTES} bytes`,
+              }),
+            );
+            return;
+          }
+          await playground.publish(text);
+          response.writeHead(200, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ ok: true, text }));
+        } catch (error) {
+          response.writeHead(500, { "Content-Type": "application/json" });
+          response.end(
+            JSON.stringify({
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        }
+      })();
     });
     return;
   }

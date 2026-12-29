@@ -54,6 +54,15 @@ export interface ConnectOptions {
   token?: string;
 }
 
+export interface LocalConnectOptions {
+  /** Relay address as host:port (default: MOQUMOQU_RELAY or 127.0.0.1:14600). */
+  relay?: string;
+  /** Path to the relay's DER certificate (default: MOQUMOQU_CERT_PATH). */
+  certPath?: string;
+  /** Optional bearer token (default: MOQUMOQU_AUTH_TOKEN). */
+  token?: string;
+}
+
 export class Publisher {
   readonly #inner: NativePublisher;
 
@@ -79,6 +88,26 @@ export class Subscription {
   }
 }
 
+export class Track {
+  readonly namespace: string;
+  readonly name: string;
+  readonly #relay: NativeRelay;
+
+  constructor(relay: NativeRelay, namespace: string, name: string) {
+    this.#relay = relay;
+    this.namespace = namespace;
+    this.name = name;
+  }
+
+  async publish(): Promise<Publisher> {
+    return new Publisher(await this.#relay.publishTrack(this.namespace, this.name));
+  }
+
+  async subscribe(): Promise<Subscription> {
+    return new Subscription(await this.#relay.subscribe(this.namespace, this.name));
+  }
+}
+
 export class Relay {
   readonly #inner: NativeRelay;
 
@@ -86,12 +115,8 @@ export class Relay {
     this.#inner = inner;
   }
 
-  async publish(namespace: string, track: string): Promise<Publisher> {
-    return new Publisher(await this.#inner.publishTrack(namespace, track));
-  }
-
-  async subscribe(namespace: string, track: string): Promise<Subscription> {
-    return new Subscription(await this.#inner.subscribe(namespace, track));
+  track(namespace: string, name: string): Track {
+    return new Track(this.#inner, namespace, name);
   }
 }
 
@@ -99,4 +124,16 @@ export async function connect(options: ConnectOptions): Promise<Relay> {
   return new Relay(
     await native.connect(options.relay, options.certPath, options.token),
   );
+}
+
+export async function connectLocal(options: LocalConnectOptions = {}): Promise<Relay> {
+  const relay = options.relay ?? process.env.MOQUMOQU_RELAY ?? "127.0.0.1:14600";
+  const certPath = options.certPath ?? process.env.MOQUMOQU_CERT_PATH;
+  if (!certPath) {
+    throw new Error(
+      "connectLocal() needs a relay certificate path. Set MOQUMOQU_CERT_PATH or pass { certPath }.",
+    );
+  }
+  const token = options.token ?? process.env.MOQUMOQU_AUTH_TOKEN;
+  return connect({ relay, certPath, token });
 }

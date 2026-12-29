@@ -1,62 +1,184 @@
-const canvas = document.getElementById("screen") as HTMLCanvasElement;
-const context = canvas.getContext("2d")!;
-const seqEl = document.getElementById("seq")!;
-const publishedEl = document.getElementById("published")!;
-const receivedEl = document.getElementById("received")!;
-const stateEl = document.getElementById("state")!;
-const toggleButton = document.getElementById("toggle") as HTMLButtonElement;
+type SubscriberId = "A" | "B";
 
-let running = true;
-
-function setRunning(value: boolean): void {
-  running = value;
-  toggleButton.textContent = running ? "Pause" : "Resume";
-  stateEl.textContent = running ? "streaming" : "paused";
+interface DeliveryEntry {
+  id: number;
+  text: string;
+  deliveredTo: SubscriberId[];
 }
 
-toggleButton.addEventListener("click", async () => {
-  const response = await fetch("/api/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ running: !running }),
-  });
-  if (response.ok) {
-    const data = (await response.json()) as { running: boolean };
-    setRunning(data.running);
+interface StatusEvent {
+  type: "status";
+  relay: string;
+  connected: boolean;
+  published: number;
+  received: Record<SubscriberId, number>;
+  history: DeliveryEntry[];
+}
+
+interface PublishedEvent {
+  type: "published";
+  id: number;
+  text: string;
+  group: string;
+  published: number;
+  received: Record<SubscriberId, number>;
+  deliveredTo: SubscriberId[];
+}
+
+interface ReceivedEvent {
+  type: "received";
+  id: number | null;
+  subscriber: SubscriberId;
+  text: string;
+  deliveredTo: SubscriberId[];
+  received: Record<SubscriberId, number>;
+}
+
+type ServerEvent = StatusEvent | PublishedEvent | ReceivedEvent;
+
+const SUBSCRIBERS: SubscriberId[] = ["A", "B"];
+
+const form = document.getElementById("publish-form") as HTMLFormElement;
+const input = document.getElementById("message-input") as HTMLInputElement;
+const sendButton = document.getElementById("send-button") as HTMLButtonElement;
+const errorEl = document.getElementById("publish-error")!;
+const publishedEl = document.getElementById("published")!;
+const relayStateEl = document.getElementById("relay-state")!;
+const relayDot = document.getElementById("relay-dot")!;
+const relayAddressEl = document.getElementById("relay-address")!;
+
+const receivedEls: Record<SubscriberId, HTMLElement> = {
+  A: document.getElementById("received-A")!,
+  B: document.getElementById("received-B")!,
+};
+const messageLists: Record<SubscriberId, HTMLUListElement> = {
+  A: document.getElementById("messages-A") as HTMLUListElement,
+  B: document.getElementById("messages-B") as HTMLUListElement,
+};
+
+let deliveryHistory: DeliveryEntry[] = [];
+
+function setRelayState(connected: boolean, address?: string): void {
+  relayStateEl.textContent = connected ? "connected" : "starting...";
+  relayDot.classList.toggle("online", connected);
+  if (address) relayAddressEl.textContent = address;
+}
+
+function renderCounts(published: number, received: Record<SubscriberId, number>): void {
+  publishedEl.textContent = String(published);
+  for (const id of SUBSCRIBERS) {
+    receivedEls[id].textContent = String(received[id]);
   }
+}
+
+function renderMessages(): void {
+  for (const id of SUBSCRIBERS) {
+    const list = messageLists[id];
+    const entries = deliveryHistory.filter((entry) => entry.deliveredTo.includes(id));
+    if (entries.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "empty";
+      empty.textContent = "Waiting for a message...";
+      list.replaceChildren(empty);
+      continue;
+    }
+    list.replaceChildren(
+      ...entries.map((entry) => {
+        const item = document.createElement("li");
+        const text = document.createElement("span");
+        text.textContent = entry.text;
+        const idEl = document.createElement("span");
+        idEl.className = "message-id";
+        idEl.textContent = `#${entry.id}`;
+        item.append(text, idEl);
+        return item;
+      }),
+    );
+    list.scrollTop = list.scrollHeight;
+  }
+}
+
+function upsertEntry(id: number, text: string): DeliveryEntry {
+  let entry = deliveryHistory.find((item) => item.id === id);
+  if (!entry) {
+    entry = { id, text, deliveredTo: [] };
+    deliveryHistory.push(entry);
+    deliveryHistory.sort((a, b) => a.id - b.id);
+    if (deliveryHistory.length > 20) deliveryHistory.shift();
+  }
+  return entry;
+}
+
+function addDelivered(entry: DeliveryEntry, subscribers: SubscriberId[]): void {
+  for (const id of subscribers) {
+    if (!entry.deliveredTo.includes(id)) entry.deliveredTo.push(id);
+  }
+}
+
+function handleEvent(message: ServerEvent): void {
+  if (message.type === "status") {
+    deliveryHistory = message.history;
+    setRelayState(message.connected, message.relay);
+    renderCounts(message.published, message.received);
+    renderMessages();
+    return;
+  }
+  if (message.type === "published") {
+    const entry = upsertEntry(message.id, message.text);
+    addDelivered(entry, message.deliveredTo);
+    renderCounts(message.published, message.received);
+    renderMessages();
+    return;
+  }
+  if (message.type === "received") {
+    const entryId = message.id ?? (deliveryHistory.at(-1)?.id ?? 0);
+    const entry = upsertEntry(entryId, message.text);
+    addDelivered(entry, [...message.deliveredTo, message.subscriber]);
+    renderMessages();
+    for (const id of SUBSCRIBERS) {
+      receivedEls[id].textContent = String(message.received[id]);
+    }
+  }
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const text = input.value.trim();
+  if (!text) {
+    errorEl.textContent = "Type a message first.";
+    return;
+  }
+  sendButton.disabled = true;
+  errorEl.textContent = "";
+  void (async () => {
+    try {
+      const response = await fetch("/api/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const result = (await response.json()) as { ok: boolean; error?: string };
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error ?? `publish failed (${response.status})`);
+      }
+    } catch (error) {
+      errorEl.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      sendButton.disabled = false;
+      input.focus();
+    }
+  })();
 });
 
 const events = new EventSource("/events");
 events.onmessage = (event) => {
-  const message = JSON.parse(event.data) as {
-    type: "status" | "frame";
-    seq?: number;
-    width?: number;
-    height?: number;
-    pixels?: string;
-    published?: number;
-    received?: number;
-    running?: boolean;
-  };
-  if (typeof message.published === "number") {
-    publishedEl.textContent = String(message.published);
-  }
-  if (typeof message.received === "number") {
-    receivedEl.textContent = String(message.received);
-  }
-  if (typeof message.running === "boolean") {
-    setRunning(message.running);
-  }
-  if (message.type !== "frame" || !message.width || !message.height || !message.pixels) {
-    return;
-  }
-  if (canvas.width !== message.width || canvas.height !== message.height) {
-    canvas.width = message.width;
-    canvas.height = message.height;
-  }
-  const binary = atob(message.pixels);
-  const bytes = new Uint8ClampedArray(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  context.putImageData(new ImageData(bytes, message.width, message.height), 0, 0);
-  seqEl.textContent = String(message.seq ?? "-");
+  handleEvent(JSON.parse(event.data) as ServerEvent);
 };
+events.onerror = () => {
+  setRelayState(false);
+  relayStateEl.textContent = "reconnecting...";
+};
+
+setRelayState(false);
+renderCounts(0, { A: 0, B: 0 });
+renderMessages();

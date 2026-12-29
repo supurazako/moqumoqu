@@ -21,14 +21,15 @@ need a Rust toolchain. Upload `TextNotify`, then provision Wi-Fi, relay address
 and pinned relay certificate over USB with Web Serial. No eFuse, Flash
 Encryption or NVS encryption is performed; borrowed boards stay reversible.
 
-### Learn MOQT locally — TypeScript playground (foundation)
+### Learn MOQT locally — TypeScript playground (Lesson 1)
 
 - [Playground guide](apps/playground/README.md)
 
-A Node/TS server starts a local relay, publishes generated RGB frames through
-the Rust core and Node binding, and forwards them to a browser Canvas over
-SSE. The page currently shows frames, counters and Pause/Resume as a technical
-foundation; the learner-facing API and exercises will be built on top.
+Lesson 1 shows one text publish going through the local relay to two
+subscribers (fan-out), alongside the equivalent TypeScript using
+`connectLocal()`, `track()`, `publish()` and `subscribe()`. A Node/TS server
+runs the Rust core through the Node binding and streams lesson events to the
+browser over SSE; the browser does not speak MOQT directly yet.
 
 ### VPL / UIFlow2 — experimental
 

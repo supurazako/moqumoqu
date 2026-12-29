@@ -3,8 +3,8 @@
 Rust core binding for Node.js/TypeScript using napi-rs. The
 [local playground](../../apps/playground/README.md) uses this wrapper.
 
-Current code is a technical spike: it exposes the low-level `connect` /
-`publish` / `subscribe` primitives that the playground builds on.
+Current code is a technical spike: it exposes the local connection helper and
+the first learner-facing `Relay` / `Track` / `Publisher` / `Subscription` API.
 
 ## Build
 
@@ -23,14 +23,24 @@ TypeScript wrapper to `dist/`.
 ## TypeScript API (spike)
 
 ```ts
-import { connect } from "./dist/index.js";
+import { connectLocal } from "./dist/index.js";
 
-const relay = await connect({
-  relay: "127.0.0.1:14600",
-  certPath: "/path/to/relay-cert.der",
-});
-const publisher = await relay.publish("demo", "live");
-const subscriber = await relay.subscribe("demo", "live");
-await publisher.send(Buffer.from("hello"));
+const relay = await connectLocal();
+const track = relay.track("demo", "chat");
+
+const publisher = await track.publish();
+const subscriber = await track.subscribe();
+
+await publisher.send("hello MOQT");
 const message = await subscriber.next(3000);
+console.log(message ? Buffer.from(message).toString() : null);
 ```
+
+- `connectLocal(options?)` hides the local relay setup. It reads
+  `MOQUMOQU_RELAY` (default `127.0.0.1:14600`), `MOQUMOQU_CERT_PATH`
+  (required unless passed as `certPath`) and optional `MOQUMOQU_AUTH_TOKEN`.
+- `connect({ relay, certPath, token? })` connects explicitly when needed.
+- `relay.track(namespace, name)` returns a `Track`; `track.publish()` and
+  `track.subscribe()` create a `Publisher` and a `Subscription`.
+- `publisher.send(text | bytes)` publishes one Object; `subscription.next(ms)`
+  returns the payload bytes or `null` on timeout.

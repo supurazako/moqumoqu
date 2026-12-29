@@ -1,16 +1,26 @@
-# Moqumoqu playground (spike)
+# Moqumoqu playground
 
-Minimal local playground foundation for the TypeScript beginner-facing layer.
+Local browser lesson environment for learning MOQT with TypeScript.
+
+## Lesson 1: Publish / Subscribe / fan-out
+
+The Node server starts a local relay and connects with the TypeScript
+`connectLocal()` helper. It opens track `demo / chat`, creates one publisher
+and two subscribers, then waits for messages from the page:
 
 ```text
-Rust core (moqumoqu-client) → napi-rs addon (moqumoqu-node)
-        → Node/TS server (apps/playground/src/server.ts)
-        → browser UI (Canvas over SSE)
+Publisher card
+  -> POST /api/publish
+  -> Node server: publisher.send(text)
+  -> local relay (one Object copied to each subscription)
+  -> Subscriber A / Subscriber B receive loops
+  -> SSE events -> browser cards
 ```
 
-The Node server starts a local relay, connects a publisher and a subscriber
-through the TypeScript API, publishes a generated 64x36 RGB frame as one MOQT
-Object at 10 fps, and forwards received frames to the browser.
+The page shows the message input, the relay, both subscriber message lists,
+counters, and the equivalent short TypeScript snippet. The browser does not
+speak MOQT directly yet; the Node server uses the Rust core through the
+[napi-rs wrapper](../../bindings/node/README.md).
 
 ## Run (Linux spike)
 
@@ -31,6 +41,5 @@ Environment overrides:
 - `PLAYGROUND_RELAY_PORT` (default `14600`)
 - `RELAY_BIN` (default `target/debug/relay` from the repository root)
 
-The current page is only a technical foundation: it shows a generated frame,
-publish/receive counters, and a Pause/Resume button. The learner-facing API
-and learning path will be designed on top of this.
+Lesson 2 (Track/Group/Object details, late join and caching) will build on this
+foundation.
