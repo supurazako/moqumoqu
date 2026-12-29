@@ -14,9 +14,15 @@ light Google Codelab-style layout with a left sidebar lesson switcher.
     Object 1 with the same Group ID.
   - Both subscribers receive the Objects in order and show `G1 · O0`,
     `G1 · O1` labels alongside the TypeScript using `nextObject()`.
+- **Lesson 3 (`/lesson/3`) — Late join / cache**
+  - Subscriber A is subscribed before Group 1; Subscriber B joins late and
+    misses Group 1.
+  - A new Group is delivered live to both subscribers.
+  - `subscriberB.fetchGroup(groupId)` fetches the cached Group 1 from the
+    relay so B can display `G1 · O0` and `G1 · O1`.
 
 `/` redirects to Lesson 1. Each lesson starts lazily on first access, uses its
-own track (`demo/chat` or `demo/groups`), API namespace
+own track (`demo/chat`, `demo/groups` or `demo/cache`), API namespace
 (`/api/lessons/<n>/...`) and SSE stream.
 
 The browser does not speak MOQT directly yet. The Node server uses the Rust

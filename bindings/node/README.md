@@ -34,7 +34,8 @@ const subscriber = await track.subscribe();
 const groupId = await publisher.sendGroup(["hello", "MOQT"]);
 const object = await subscriber.nextObject(3000);
 console.log(groupId, object?.groupId, object?.objectId);
-console.log(object ? Buffer.from(object.data).toString() : null);
+const cached = await subscriber.fetchGroup(groupId);
+console.log(cached.map((item) => Buffer.from(item.data).toString()));
 ```
 
 - `connectLocal(options?)` hides the local relay setup. It reads
@@ -48,3 +49,5 @@ console.log(object ? Buffer.from(object.data).toString() : null);
   Both return the numeric Group ID.
 - `subscription.nextObject(ms)` returns `{ groupId, objectId, data }` or
   `null` on timeout. `subscription.next(ms)` returns only the payload bytes.
+- `subscription.fetchGroup(groupId)` (also on `Track`) asks the relay for the
+  cached Objects in that Group and returns them as `{ groupId, objectId, data }`.

@@ -7,6 +7,7 @@ interface LessonLink {
 export const LESSONS: LessonLink[] = [
   { id: 1, path: "/lesson/1", label: "Publish / Subscribe" },
   { id: 2, path: "/lesson/2", label: "Group / Object" },
+  { id: 3, path: "/lesson/3", label: "Late join / cache" },
 ];
 
 export function renderLessonNav(currentPath: string): void {

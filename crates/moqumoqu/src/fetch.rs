@@ -3,6 +3,12 @@
 use crate::{DecodeError, DecodeResult, NeedMore, varint};
 
 const FETCH_HEADER_TYPE: u64 = 0x05;
+
+/// True when a unidirectional stream type marks a FETCH stream.
+pub fn is_fetch_stream_type(kind: u64) -> bool {
+    kind == FETCH_HEADER_TYPE
+}
+
 const SUBGROUP_MODE_MASK: u8 = 0x03;
 const OBJECT_ID_PRESENT: u8 = 0x04;
 const GROUP_ID_PRESENT: u8 = 0x08;

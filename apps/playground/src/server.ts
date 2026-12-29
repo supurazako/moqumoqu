@@ -6,6 +6,7 @@ import { sendError } from "./http.js";
 import type { Lesson } from "./lesson.js";
 import { Lesson1 } from "./lessons/lesson-1.js";
 import { Lesson2 } from "./lessons/lesson-2.js";
+import { Lesson3 } from "./lessons/lesson-3.js";
 import { LocalRelay, publicRoot } from "./playground.js";
 
 const HTTP_BIND = process.env.PLAYGROUND_HTTP_BIND ?? "127.0.0.1:8090";
@@ -15,12 +16,14 @@ const STATIC_ASSETS: Record<string, string> = {
   "/shared.js": "text/javascript; charset=utf-8",
   "/lesson-1.js": "text/javascript; charset=utf-8",
   "/lesson-2.js": "text/javascript; charset=utf-8",
+  "/lesson-3.js": "text/javascript; charset=utf-8",
 };
 
 const localRelay = new LocalRelay();
 const lessons: Lesson[] = [
   new Lesson1(localRelay.address),
   new Lesson2(localRelay.address),
+  new Lesson3(localRelay.address),
 ];
 
 function readPublicFile(name: string): Buffer {

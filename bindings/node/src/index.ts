@@ -22,6 +22,11 @@ interface NativeSubscription {
 interface NativeRelay {
   publishTrack(namespace: string, track: string): Promise<NativePublisher>;
   subscribe(namespace: string, track: string): Promise<NativeSubscription>;
+  fetchGroup(
+    namespace: string,
+    track: string,
+    groupId: string,
+  ): Promise<NativeReceivedObject[]>;
 }
 
 interface NativeAddon {
@@ -89,6 +94,14 @@ function toBytes(data: Uint8Array | string): Buffer {
   return typeof data === "string" ? Buffer.from(data) : Buffer.from(data);
 }
 
+function toMoqtObject(object: NativeReceivedObject): MoqtObject {
+  return {
+    groupId: toSafeInteger(object.groupId, "group id"),
+    objectId: toSafeInteger(object.objectId, "object id"),
+    data: object.payload,
+  };
+}
+
 export class Publisher {
   readonly #inner: NativePublisher;
 
@@ -111,9 +124,14 @@ export class Publisher {
 
 export class Subscription {
   readonly #inner: NativeSubscription;
+  readonly #fetchGroup: (groupId: number) => Promise<MoqtObject[]>;
 
-  constructor(inner: NativeSubscription) {
+  constructor(
+    inner: NativeSubscription,
+    fetchGroup: (groupId: number) => Promise<MoqtObject[]>,
+  ) {
     this.#inner = inner;
+    this.#fetchGroup = fetchGroup;
   }
 
   async next(timeoutMs?: number): Promise<Uint8Array | null> {
@@ -122,12 +140,11 @@ export class Subscription {
 
   async nextObject(timeoutMs?: number): Promise<MoqtObject | null> {
     const object = await this.#inner.nextObject(timeoutMs);
-    if (!object) return null;
-    return {
-      groupId: toSafeInteger(object.groupId, "group id"),
-      objectId: toSafeInteger(object.objectId, "object id"),
-      data: object.payload,
-    };
+    return object ? toMoqtObject(object) : null;
+  }
+
+  async fetchGroup(groupId: number): Promise<MoqtObject[]> {
+    return this.#fetchGroup(groupId);
   }
 }
 
@@ -147,7 +164,22 @@ export class Track {
   }
 
   async subscribe(): Promise<Subscription> {
-    return new Subscription(await this.#relay.subscribe(this.namespace, this.name));
+    return new Subscription(
+      await this.#relay.subscribe(this.namespace, this.name),
+      (groupId) => this.fetchGroup(groupId),
+    );
+  }
+
+  async fetchGroup(groupId: number): Promise<MoqtObject[]> {
+    if (!Number.isSafeInteger(groupId)) {
+      throw new Error("group id must be a safe integer");
+    }
+    const objects = await this.#relay.fetchGroup(
+      this.namespace,
+      this.name,
+      String(groupId),
+    );
+    return objects.map(toMoqtObject);
   }
 }
 

@@ -360,3 +360,45 @@ async fn session_publishes_and_receives_group_objects() {
     assert_eq!(second.object_id, 1);
     assert_eq!(second.payload, b"second");
 }
+
+#[tokio::test]
+async fn session_fetches_cached_group() {
+    let relay = TestRelay::start(None);
+    let publisher_session =
+        connect_session(&relay, ClientProfile::local_pinned(&relay.cert_der)).await;
+    let publisher = publisher_session
+        .publish_track(&[b"moqumoqu"], b"cached-groups")
+        .await
+        .expect("publish track");
+    let subscriber_session =
+        connect_session(&relay, ClientProfile::local_pinned(&relay.cert_der)).await;
+    let mut live = subscriber_session
+        .subscribe(&[b"moqumoqu"], b"cached-groups")
+        .await
+        .expect("subscribe track");
+
+    let group_id = publisher
+        .publish_group(&[b"cached first".as_slice(), b"cached second".as_slice()])
+        .await
+        .expect("publish group");
+    for expected in [0u64, 1u64] {
+        let object = timeout(Duration::from_secs(3), live.next_object())
+            .await
+            .expect("live object timeout")
+            .expect("live object");
+        assert_eq!(object.group_id, group_id);
+        assert_eq!(object.object_id, expected);
+    }
+
+    let fetched = subscriber_session
+        .fetch_group(&[b"moqumoqu"], b"cached-groups", group_id)
+        .await
+        .expect("fetch cached group");
+    assert_eq!(fetched.len(), 2);
+    assert_eq!(fetched[0].group_id, group_id);
+    assert_eq!(fetched[0].object_id, 0);
+    assert_eq!(fetched[0].payload, b"cached first");
+    assert_eq!(fetched[1].group_id, group_id);
+    assert_eq!(fetched[1].object_id, 1);
+    assert_eq!(fetched[1].payload, b"cached second");
+}

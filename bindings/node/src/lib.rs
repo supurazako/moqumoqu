@@ -112,6 +112,33 @@ impl Relay {
             _session: self.session.clone(),
         })
     }
+
+    #[napi]
+    pub async fn fetch_group(
+        &self,
+        namespace: String,
+        track: String,
+        group_id: String,
+    ) -> Result<Vec<ObjectMetadata>> {
+        let group_id: u64 = group_id
+            .parse()
+            .map_err(|_| Error::new(Status::InvalidArg, "group_id must be an unsigned integer"))?;
+        let objects = self
+            .session
+            .fetch_group(&[namespace.as_bytes()], track.as_bytes(), group_id)
+            .await
+            .map_err(|error| {
+                Error::new(Status::GenericFailure, format!("fetch failed: {error}"))
+            })?;
+        Ok(objects
+            .into_iter()
+            .map(|object| ObjectMetadata {
+                group_id: object.group_id.to_string(),
+                object_id: object.object_id.to_string(),
+                payload: object.payload.into(),
+            })
+            .collect())
+    }
 }
 
 #[napi]

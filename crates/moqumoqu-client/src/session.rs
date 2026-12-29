@@ -17,7 +17,7 @@ use moqumoqu::{auth, control, data, params};
 use crate::{
     connect::{connect, ConnectError, ConnectOptions},
     control::{read_message, read_message_wait, Message, ReadMessageError},
-    stream::read_stream_objects,
+    stream::{StreamItem, read_stream_items},
 };
 
 pub use moqumoqu::control::LocationFilter;
@@ -107,6 +107,14 @@ pub async fn exchange_setup(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedObject {
     pub track_alias: u64,
+    pub group_id: u64,
+    pub object_id: u64,
+    pub payload: Vec<u8>,
+}
+
+/// One object returned by a FETCH request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedObject {
     pub group_id: u64,
     pub object_id: u64,
     pub payload: Vec<u8>,
@@ -315,12 +323,61 @@ impl Router {
     }
 }
 
+struct FetchRouterState {
+    routes: HashMap<u64, tokio::sync::mpsc::UnboundedSender<Result<Option<FetchedObject>, String>>>,
+}
+
+struct FetchRouter {
+    state: Mutex<FetchRouterState>,
+}
+
+impl FetchRouter {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(FetchRouterState {
+                routes: HashMap::new(),
+            }),
+        }
+    }
+
+    fn register(
+        &self,
+        request_id: u64,
+        sender: tokio::sync::mpsc::UnboundedSender<Result<Option<FetchedObject>, String>>,
+    ) {
+        self.state.lock().unwrap().routes.insert(request_id, sender);
+    }
+
+    fn deliver(&self, request_id: u64, object: FetchedObject) {
+        if let Some(sender) = self.state.lock().unwrap().routes.get(&request_id) {
+            let _ = sender.send(Ok(Some(object)));
+        }
+    }
+
+    fn finish(&self, request_id: u64, error: Option<String>) {
+        if let Some(sender) = self
+            .state
+            .lock()
+            .unwrap()
+            .routes
+            .remove(&request_id)
+        {
+            let _ = sender.send(error.map_or(Ok(None), Err));
+        }
+    }
+
+    fn remove(&self, request_id: u64) {
+        self.state.lock().unwrap().routes.remove(&request_id);
+    }
+}
+
 struct SessionShared {
     _endpoint: noq::Endpoint,
     connection: noq::Connection,
     _control_send: noq::SendStream,
     _control_recv: noq::RecvStream,
     router: Arc<Router>,
+    fetch_router: Arc<FetchRouter>,
     publishers: Mutex<HashMap<(Vec<Vec<u8>>, Vec<u8>), Arc<PublisherState>>>,
     auth_token: Option<Vec<u8>>,
     max_object_bytes: usize,
@@ -413,9 +470,11 @@ impl Session {
         let control = exchange_setup(&connection, &setup).await?;
 
         let router = Arc::new(Router::new());
+        let fetch_router = Arc::new(FetchRouter::new());
         let incoming_task = spawn_incoming_objects(
             connection.clone(),
             router.clone(),
+            fetch_router.clone(),
             max_object_bytes,
             max_buffer_bytes,
         );
@@ -426,6 +485,7 @@ impl Session {
             _control_send: control.send,
             _control_recv: control.recv,
             router,
+            fetch_router,
             publishers: Mutex::new(HashMap::new()),
             auth_token,
             max_object_bytes,
@@ -567,6 +627,60 @@ impl Session {
             _request_streams: (send, recv),
         })
     }
+
+    /// Fetches the cached objects of `group_id` on a track from the relay.
+    pub async fn fetch_group(
+        &self,
+        namespace: &[&[u8]],
+        track: &[u8],
+        group_id: u64,
+    ) -> Result<Vec<FetchedObject>, SessionError> {
+        let request_id = self.shared.next_request_id();
+        let mut parameters = vec![control::location_filter_entry(
+            LocationFilter::AbsoluteStartGroupEnd {
+                start_group: group_id,
+                start_object: 0,
+                end_group: group_id,
+            },
+        )?];
+        self.shared.add_auth_token(&mut parameters)?;
+        let message =
+            control::encode_fetch_with_parameters(request_id, namespace, track, &parameters)?;
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        self.shared.fetch_router.register(request_id, sender);
+        let result = async {
+            let (mut send, mut recv) = self.shared.connection.open_bi().await?;
+            send.write_all(&message).await?;
+            let response = read_message(&mut recv).await?;
+            match response.kind {
+                control::FETCH_OK => {
+                    control::parse_fetch_ok(&response.payload)?;
+                }
+                control::REQUEST_ERROR => return Err(request_error(&response.payload)),
+                kind => return Err(SessionError::UnexpectedMessage(kind)),
+            }
+            let collect = async {
+                let mut objects = Vec::new();
+                loop {
+                    match receiver.recv().await {
+                        Some(Ok(Some(object))) => objects.push(object),
+                        Some(Ok(None)) => break Ok(objects),
+                        Some(Err(message)) => break Err(SessionError::Stream(message)),
+                        None => break Err(SessionError::Closed),
+                    }
+                }
+            };
+            let fetched = match tokio::time::timeout(Duration::from_secs(10), collect).await {
+                Ok(result) => result?,
+                Err(_) => return Err(SessionError::Stream("fetch timed out".into())),
+            };
+            let _ = send.finish();
+            Ok(fetched)
+        }
+        .await;
+        self.shared.fetch_router.remove(request_id);
+        result
+    }
 }
 
 fn request_error(payload: &[u8]) -> SessionError {
@@ -685,6 +799,7 @@ impl PublisherState {
 fn spawn_incoming_objects(
     connection: noq::Connection,
     router: Arc<Router>,
+    fetch_router: Arc<FetchRouter>,
     max_object_bytes: usize,
     max_buffer_bytes: usize,
 ) -> tokio::task::JoinHandle<()> {
@@ -695,20 +810,42 @@ fn spawn_incoming_objects(
                 Err(_) => break,
             };
             let router = router.clone();
+            let fetch_router = fetch_router.clone();
             tokio::spawn(async move {
                 let mut stream = stream;
-                let _ =
-                    read_stream_objects(&mut stream, max_object_bytes, max_buffer_bytes, |item| {
-                        if let Some(payload) = item.object.payload {
-                            router.deliver(ReceivedObject {
-                                track_alias: item.track_alias,
-                                group_id: item.group_id,
-                                object_id: item.object.object_id,
-                                payload: payload.to_vec(),
-                            });
+                let mut fetch_request_id = None;
+                let result =
+                    read_stream_items(&mut stream, max_object_bytes, max_buffer_bytes, |item| {
+                        match item {
+                            StreamItem::Subgroup(item) => {
+                                if let Some(payload) = item.object.payload {
+                                    router.deliver(ReceivedObject {
+                                        track_alias: item.track_alias,
+                                        group_id: item.group_id,
+                                        object_id: item.object.object_id,
+                                        payload: payload.to_vec(),
+                                    });
+                                }
+                            }
+                            StreamItem::FetchStart { request_id } => {
+                                fetch_request_id = Some(request_id);
+                            }
+                            StreamItem::FetchObject(item) => {
+                                fetch_router.deliver(
+                                    item.request_id,
+                                    FetchedObject {
+                                        group_id: item.group_id,
+                                        object_id: item.object_id,
+                                        payload: item.payload.to_vec(),
+                                    },
+                                );
+                            }
                         }
                     })
                     .await;
+                if let Some(request_id) = fetch_request_id {
+                    fetch_router.finish(request_id, result.err().map(|error| error.to_string()));
+                }
             });
         }
         router.close();

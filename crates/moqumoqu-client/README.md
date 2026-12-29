@@ -11,8 +11,8 @@ Modules and API:
 - `reset`: HMAC reset-protection key for `noq`.
 - `control`: control-message framing over QUIC receive streams.
 - `session`: CLIENT_SETUP/SERVER_SETUP exchange and the high-level `Session`
-  API (`TrackPublisher`, `Subscription`, request routing, bounded queues and
-  QUIC keep-alive).
+  API (`TrackPublisher`, `Subscription`, group FETCH, request routing, bounded
+  queues and QUIC keep-alive).
 - `stream`: incremental subgroup/object stream decoding.
 
 Track names, namespace policy, media codecs, display/audio drivers and playback

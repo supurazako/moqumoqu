@@ -190,6 +190,12 @@ button:disabled { opacity: 0.55; cursor: default; }
 .count-line + .count-line { margin-top: 4px; }
 .count-line strong { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .last-group { min-height: 20px; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.relay-groups { margin: 12px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.subscriber-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.button-secondary { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+.button-secondary:hover:not(:disabled) { background: var(--blue-soft); }
+.status-line { min-height: 20px; margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.status-line.error { color: var(--red); }
 .relay-status {
   display: flex;
   align-items: center;
