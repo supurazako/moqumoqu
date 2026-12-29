@@ -26,14 +26,15 @@ TypeScript wrapper to `dist/`.
 import { connectLocal } from "./dist/index.js";
 
 const relay = await connectLocal();
-const track = relay.track("demo", "chat");
+const track = relay.track("demo", "groups");
 
 const publisher = await track.publish();
 const subscriber = await track.subscribe();
 
-await publisher.send("hello MOQT");
-const message = await subscriber.next(3000);
-console.log(message ? Buffer.from(message).toString() : null);
+const groupId = await publisher.sendGroup(["hello", "MOQT"]);
+const object = await subscriber.nextObject(3000);
+console.log(groupId, object?.groupId, object?.objectId);
+console.log(object ? Buffer.from(object.data).toString() : null);
 ```
 
 - `connectLocal(options?)` hides the local relay setup. It reads
@@ -42,5 +43,8 @@ console.log(message ? Buffer.from(message).toString() : null);
 - `connect({ relay, certPath, token? })` connects explicitly when needed.
 - `relay.track(namespace, name)` returns a `Track`; `track.publish()` and
   `track.subscribe()` create a `Publisher` and a `Subscription`.
-- `publisher.send(text | bytes)` publishes one Object; `subscription.next(ms)`
-  returns the payload bytes or `null` on timeout.
+- `publisher.send(text | bytes)` publishes one Object in a new Group;
+  `publisher.sendGroup(messages)` publishes several Objects in one Group.
+  Both return the numeric Group ID.
+- `subscription.nextObject(ms)` returns `{ groupId, objectId, data }` or
+  `null` on timeout. `subscription.next(ms)` returns only the payload bytes.

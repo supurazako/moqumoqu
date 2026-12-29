@@ -10,6 +10,7 @@ use moqumoqu::{
 /// One decoded object from a subgroup stream.
 pub struct StreamObject<'a> {
     pub track_alias: u64,
+    pub group_id: u64,
     pub object: Object<'a>,
 }
 
@@ -117,6 +118,7 @@ where
                         let object_id = object.object_id;
                         on_object(StreamObject {
                             track_alias: parsed.track_alias,
+                            group_id: parsed.group_id,
                             object,
                         });
                         previous_object_id = Some(object_id);

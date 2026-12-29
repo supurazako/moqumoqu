@@ -107,6 +107,7 @@ pub async fn exchange_setup(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedObject {
     pub track_alias: u64,
+    pub group_id: u64,
     pub object_id: u64,
     pub payload: Vec<u8>,
 }
@@ -593,11 +594,25 @@ impl TrackPublisher {
     /// Publishes `payload` as object 0 of a fresh group. Returns the group ID.
     /// Objects larger than the session's object-size limit are rejected.
     pub async fn publish_object(&self, payload: &[u8]) -> Result<u64, SessionError> {
-        if payload.len() > self.shared.max_object_bytes {
-            return Err(SessionError::ObjectTooLarge {
-                len: payload.len(),
-                limit: self.shared.max_object_bytes,
-            });
+        self.publish_group(&[payload]).await
+    }
+
+    /// Publishes all payloads as Objects in one fresh Group, in order.
+    /// Returns the group ID. Objects larger than the session's object-size
+    /// limit are rejected before any stream is opened.
+    pub async fn publish_group(&self, payloads: &[&[u8]]) -> Result<u64, SessionError> {
+        if payloads.is_empty() {
+            return Err(SessionError::Stream(
+                "publish_group requires at least one object".into(),
+            ));
+        }
+        for payload in payloads {
+            if payload.len() > self.shared.max_object_bytes {
+                return Err(SessionError::ObjectTooLarge {
+                    len: payload.len(),
+                    limit: self.shared.max_object_bytes,
+                });
+            }
         }
         let group_id = {
             let mut next = self.next_group.lock().unwrap();
@@ -605,9 +620,10 @@ impl TrackPublisher {
             *next += 1;
             group
         };
+        let last_object_id = (payloads.len() - 1) as u64;
         let targets = {
             let mut aliases = self.state.aliases.lock().unwrap();
-            aliases.largest = Some((group_id, 0));
+            aliases.largest = Some((group_id, last_object_id));
             let mut targets: Vec<u64> = aliases.active.iter().copied().collect();
             targets.sort_unstable();
             if targets.is_empty() {
@@ -620,7 +636,10 @@ impl TrackPublisher {
         for alias in targets {
             let mut stream = self.shared.connection.open_uni().await?;
             let mut bytes = data::encode_subgroup_header(alias, group_id, 128, true);
-            bytes.extend_from_slice(&data::encode_object(0, payload));
+            for payload in payloads {
+                // Objects in a group are sequential, so the ID delta is 0.
+                bytes.extend_from_slice(&data::encode_object(0, payload));
+            }
             stream.write_all(&bytes).await?;
             stream.finish().map_err(SessionError::Finish)?;
         }
@@ -683,6 +702,7 @@ fn spawn_incoming_objects(
                         if let Some(payload) = item.object.payload {
                             router.deliver(ReceivedObject {
                                 track_alias: item.track_alias,
+                                group_id: item.group_id,
                                 object_id: item.object.object_id,
                                 payload: payload.to_vec(),
                             });

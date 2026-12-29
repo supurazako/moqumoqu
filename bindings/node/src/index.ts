@@ -5,10 +5,18 @@ import { fileURLToPath } from "node:url";
 
 interface NativePublisher {
   publish(data: Uint8Array): Promise<string>;
+  publishGroup(data: Uint8Array[]): Promise<string>;
+}
+
+interface NativeReceivedObject {
+  groupId: string;
+  objectId: string;
+  payload: Uint8Array;
 }
 
 interface NativeSubscription {
   next(timeoutMs?: number): Promise<Uint8Array | null>;
+  nextObject(timeoutMs?: number): Promise<NativeReceivedObject | null>;
 }
 
 interface NativeRelay {
@@ -63,6 +71,24 @@ export interface LocalConnectOptions {
   token?: string;
 }
 
+export interface MoqtObject {
+  groupId: number;
+  objectId: number;
+  data: Uint8Array;
+}
+
+function toSafeInteger(value: string, label: string): number {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(`${label} ${value} is outside the JavaScript safe integer range`);
+  }
+  return parsed;
+}
+
+function toBytes(data: Uint8Array | string): Buffer {
+  return typeof data === "string" ? Buffer.from(data) : Buffer.from(data);
+}
+
 export class Publisher {
   readonly #inner: NativePublisher;
 
@@ -70,9 +96,16 @@ export class Publisher {
     this.#inner = inner;
   }
 
-  async send(data: Uint8Array | string): Promise<string> {
-    const bytes = typeof data === "string" ? Buffer.from(data) : Buffer.from(data);
-    return this.#inner.publish(bytes);
+  async send(data: Uint8Array | string): Promise<number> {
+    return toSafeInteger(await this.#inner.publish(toBytes(data)), "group id");
+  }
+
+  async sendGroup(messages: Array<Uint8Array | string>): Promise<number> {
+    if (messages.length === 0) {
+      throw new Error("sendGroup needs at least one message");
+    }
+    const groupId = await this.#inner.publishGroup(messages.map(toBytes));
+    return toSafeInteger(groupId, "group id");
   }
 }
 
@@ -85,6 +118,16 @@ export class Subscription {
 
   async next(timeoutMs?: number): Promise<Uint8Array | null> {
     return this.#inner.next(timeoutMs);
+  }
+
+  async nextObject(timeoutMs?: number): Promise<MoqtObject | null> {
+    const object = await this.#inner.nextObject(timeoutMs);
+    if (!object) return null;
+    return {
+      groupId: toSafeInteger(object.groupId, "group id"),
+      objectId: toSafeInteger(object.objectId, "object id"),
+      data: object.payload,
+    };
   }
 }
 

@@ -1,0 +1,223 @@
+import { renderLessonNav } from "./shared.js";
+
+type SubscriberId = "A" | "B";
+
+interface ObjectDelivery {
+  groupId: number;
+  groupLabel: number;
+  objectId: number;
+  text: string;
+  deliveredTo: SubscriberId[];
+}
+
+interface StatusEvent {
+  type: "status";
+  relay: string;
+  connected: boolean;
+  groupsPublished: number;
+  objectsPublished: number;
+  received: Record<SubscriberId, number>;
+  history: ObjectDelivery[];
+}
+
+interface PublishedEvent {
+  type: "published";
+  groupId: number;
+  groupLabel: number;
+  objectCount: number;
+  groupsPublished: number;
+  objectsPublished: number;
+  received: Record<SubscriberId, number>;
+}
+
+interface ReceivedEvent {
+  type: "received";
+  groupId: number;
+  groupLabel: number;
+  objectId: number;
+  text: string;
+  subscriber: SubscriberId;
+  deliveredTo: SubscriberId[];
+  received: Record<SubscriberId, number>;
+}
+
+type ServerEvent = StatusEvent | PublishedEvent | ReceivedEvent;
+
+const SUBSCRIBERS: SubscriberId[] = ["A", "B"];
+const MAX_GROUP_OBJECTS = 8;
+
+const form = document.getElementById("publish-form") as HTMLFormElement;
+const input = document.getElementById("group-input") as HTMLTextAreaElement;
+const sendButton = document.getElementById("send-button") as HTMLButtonElement;
+const errorEl = document.getElementById("publish-error")!;
+const groupsPublishedEl = document.getElementById("groups-published")!;
+const objectsPublishedEl = document.getElementById("objects-published")!;
+const lastGroupEl = document.getElementById("last-group")!;
+const relayStateEl = document.getElementById("relay-state")!;
+const relayDot = document.getElementById("relay-dot")!;
+const relayAddressEl = document.getElementById("relay-address")!;
+
+const receivedEls: Record<SubscriberId, HTMLElement> = {
+  A: document.getElementById("received-A")!,
+  B: document.getElementById("received-B")!,
+};
+const messageLists: Record<SubscriberId, HTMLUListElement> = {
+  A: document.getElementById("messages-A") as HTMLUListElement,
+  B: document.getElementById("messages-B") as HTMLUListElement,
+};
+
+let deliveryHistory: ObjectDelivery[] = [];
+
+renderLessonNav(window.location.pathname);
+
+function setRelayState(connected: boolean, address?: string): void {
+  relayStateEl.textContent = connected ? "connected" : "starting...";
+  relayStateEl.classList.toggle("online", connected);
+  relayDot.classList.toggle("online", connected);
+  if (address) relayAddressEl.textContent = address;
+}
+
+function renderCounts(
+  groupsPublished: number,
+  objectsPublished: number,
+  received: Record<SubscriberId, number>,
+): void {
+  groupsPublishedEl.textContent = String(groupsPublished);
+  objectsPublishedEl.textContent = String(objectsPublished);
+  for (const id of SUBSCRIBERS) {
+    receivedEls[id].textContent = String(received[id]);
+  }
+}
+
+function renderMessages(): void {
+  for (const id of SUBSCRIBERS) {
+    const list = messageLists[id];
+    const entries = deliveryHistory.filter((entry) => entry.deliveredTo.includes(id));
+    if (entries.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "empty";
+      empty.textContent = "Waiting for a group...";
+      list.replaceChildren(empty);
+      continue;
+    }
+    list.replaceChildren(
+      ...entries.map((entry) => {
+        const item = document.createElement("li");
+        const tag = document.createElement("span");
+        tag.className = "object-tag";
+        tag.textContent = `G${entry.groupLabel} · O${entry.objectId}`;
+        const text = document.createElement("span");
+        text.className = "message-text";
+        text.textContent = entry.text;
+        item.append(tag, text);
+        return item;
+      }),
+    );
+    list.scrollTop = list.scrollHeight;
+  }
+}
+
+function upsertEntry(
+  groupId: number,
+  groupLabel: number,
+  objectId: number,
+  text: string,
+): ObjectDelivery {
+  let entry = deliveryHistory.find(
+    (item) => item.groupId === groupId && item.objectId === objectId,
+  );
+  if (!entry) {
+    entry = { groupId, groupLabel, objectId, text, deliveredTo: [] };
+    deliveryHistory.push(entry);
+    deliveryHistory.sort(
+      (a, b) => a.groupId - b.groupId || a.objectId - b.objectId,
+    );
+    if (deliveryHistory.length > 50) deliveryHistory.shift();
+  }
+  return entry;
+}
+
+function addDelivered(entry: ObjectDelivery, subscribers: SubscriberId[]): void {
+  for (const id of subscribers) {
+    if (!entry.deliveredTo.includes(id)) entry.deliveredTo.push(id);
+  }
+}
+
+function handleEvent(message: ServerEvent): void {
+  if (message.type === "status") {
+    deliveryHistory = message.history;
+    setRelayState(message.connected, message.relay);
+    renderCounts(message.groupsPublished, message.objectsPublished, message.received);
+    renderMessages();
+    return;
+  }
+  if (message.type === "published") {
+    renderCounts(message.groupsPublished, message.objectsPublished, message.received);
+    lastGroupEl.textContent = `Last group: G${message.groupLabel} (${message.objectCount} object${
+      message.objectCount === 1 ? "" : "s"
+    })`;
+    return;
+  }
+  if (message.type === "received") {
+    const entry = upsertEntry(
+      message.groupId,
+      message.groupLabel,
+      message.objectId,
+      message.text,
+    );
+    addDelivered(entry, [...message.deliveredTo, message.subscriber]);
+    renderMessages();
+    for (const id of SUBSCRIBERS) {
+      receivedEls[id].textContent = String(message.received[id]);
+    }
+  }
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const objects = input.value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (objects.length === 0) {
+    errorEl.textContent = "Add at least one message (one per line).";
+    return;
+  }
+  if (objects.length > MAX_GROUP_OBJECTS) {
+    errorEl.textContent = `Use at most ${MAX_GROUP_OBJECTS} lines per group.`;
+    return;
+  }
+  sendButton.disabled = true;
+  errorEl.textContent = "";
+  void (async () => {
+    try {
+      const response = await fetch("/api/lessons/2/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ objects }),
+      });
+      const result = (await response.json()) as { ok: boolean; error?: string };
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error ?? `publish failed (${response.status})`);
+      }
+    } catch (error) {
+      errorEl.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      sendButton.disabled = false;
+      input.focus();
+    }
+  })();
+});
+
+const events = new EventSource("/api/lessons/2/events");
+events.onmessage = (event) => {
+  handleEvent(JSON.parse(event.data) as ServerEvent);
+};
+events.onerror = () => {
+  setRelayState(false);
+  relayStateEl.textContent = "reconnecting...";
+};
+
+setRelayState(false);
+renderCounts(0, 0, { A: 0, B: 0 });
+renderMessages();

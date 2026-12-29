@@ -5,9 +5,9 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "outDir": "public",
-    "rootDir": "src",
+    "rootDir": "src/client",
     "skipLibCheck": true,
     "lib": ["ES2022", "DOM"]
   },
-  "include": ["src/client.ts"]
+  "include": ["src/client/**/*.ts"]
 }

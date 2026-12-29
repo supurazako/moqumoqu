@@ -1,3 +1,5 @@
+import { renderLessonNav } from "./shared.js";
+
 type SubscriberId = "A" | "B";
 
 interface DeliveryEntry {
@@ -19,7 +21,7 @@ interface PublishedEvent {
   type: "published";
   id: number;
   text: string;
-  group: string;
+  groupId: number;
   published: number;
   received: Record<SubscriberId, number>;
   deliveredTo: SubscriberId[];
@@ -58,6 +60,8 @@ const messageLists: Record<SubscriberId, HTMLUListElement> = {
 
 let deliveryHistory: DeliveryEntry[] = [];
 
+renderLessonNav(window.location.pathname);
+
 function setRelayState(connected: boolean, address?: string): void {
   relayStateEl.textContent = connected ? "connected" : "starting...";
   relayStateEl.classList.toggle("online", connected);
@@ -87,6 +91,7 @@ function renderMessages(): void {
       ...entries.map((entry) => {
         const item = document.createElement("li");
         const text = document.createElement("span");
+        text.className = "message-text";
         text.textContent = entry.text;
         const idEl = document.createElement("span");
         idEl.className = "message-id";
@@ -153,7 +158,7 @@ form.addEventListener("submit", (event) => {
   errorEl.textContent = "";
   void (async () => {
     try {
-      const response = await fetch("/api/publish", {
+      const response = await fetch("/api/lessons/1/publish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
@@ -171,7 +176,7 @@ form.addEventListener("submit", (event) => {
   })();
 });
 
-const events = new EventSource("/events");
+const events = new EventSource("/api/lessons/1/events");
 events.onmessage = (event) => {
   handleEvent(JSON.parse(event.data) as ServerEvent);
 };

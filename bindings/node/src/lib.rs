@@ -5,7 +5,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use moqumoqu_client::{
     ClientProfile,
     connect::ConnectOptions,
-    session::{Session, Subscription as MoqSubscription, TrackPublisher},
+    session::{ReceivedObject, Session, Subscription as MoqSubscription, TrackPublisher},
 };
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -26,6 +26,13 @@ pub struct Publisher {
 pub struct Subscription {
     inner: Mutex<MoqSubscription>,
     _session: Arc<Session>,
+}
+
+#[napi(object)]
+pub struct ObjectMetadata {
+    pub group_id: String,
+    pub object_id: String,
+    pub payload: Buffer,
 }
 
 async fn connect_session(
@@ -120,21 +127,58 @@ impl Publisher {
             })?;
         Ok(group.to_string())
     }
+
+    #[napi]
+    pub async fn publish_group(&self, data: Vec<Buffer>) -> Result<String> {
+        let payloads: Vec<&[u8]> = data.iter().map(|payload| payload.as_ref()).collect();
+        let group = self
+            .inner
+            .publish_group(&payloads)
+            .await
+            .map_err(|error| {
+                Error::new(
+                    Status::GenericFailure,
+                    format!("publish group failed: {error}"),
+                )
+            })?;
+        Ok(group.to_string())
+    }
 }
 
-#[napi]
 impl Subscription {
-    #[napi]
-    pub async fn next(&self, timeout_ms: Option<u32>) -> Result<Option<Buffer>> {
+    async fn next_received(&self, timeout_ms: Option<u32>) -> Result<Option<ReceivedObject>> {
         let mut guard = self.inner.lock().await;
         let timeout = Duration::from_millis(timeout_ms.unwrap_or(5000) as u64);
         match tokio::time::timeout(timeout, guard.next_object()).await {
-            Ok(Ok(object)) => Ok(Some(object.payload.into())),
+            Ok(Ok(object)) => Ok(Some(object)),
             Ok(Err(error)) => Err(Error::new(
                 Status::GenericFailure,
                 format!("subscription ended: {error}"),
             )),
             Err(_) => Ok(None),
         }
+    }
+}
+
+#[napi]
+impl Subscription {
+    #[napi]
+    pub async fn next(&self, timeout_ms: Option<u32>) -> Result<Option<Buffer>> {
+        Ok(self
+            .next_received(timeout_ms)
+            .await?
+            .map(|object| object.payload.into()))
+    }
+
+    #[napi]
+    pub async fn next_object(&self, timeout_ms: Option<u32>) -> Result<Option<ObjectMetadata>> {
+        Ok(self
+            .next_received(timeout_ms)
+            .await?
+            .map(|object| ObjectMetadata {
+                group_id: object.group_id.to_string(),
+                object_id: object.object_id.to_string(),
+                payload: object.payload.into(),
+            }))
     }
 }

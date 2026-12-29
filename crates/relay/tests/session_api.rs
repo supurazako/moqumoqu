@@ -323,3 +323,40 @@ async fn session_publish_enforces_object_size_limit() {
         SessionError::ObjectTooLarge { len: 5, limit: 4 }
     ));
 }
+
+#[tokio::test]
+async fn session_publishes_and_receives_group_objects() {
+    let relay = TestRelay::start(None);
+    let publisher_session =
+        connect_session(&relay, ClientProfile::local_pinned(&relay.cert_der)).await;
+    let publisher = publisher_session
+        .publish_track(&[b"moqumoqu"], b"groups")
+        .await
+        .expect("publish track");
+    let subscriber_session =
+        connect_session(&relay, ClientProfile::local_pinned(&relay.cert_der)).await;
+    let mut subscription = subscriber_session
+        .subscribe(&[b"moqumoqu"], b"groups")
+        .await
+        .expect("subscribe track");
+
+    let group_id = publisher
+        .publish_group(&[b"first".as_slice(), b"second".as_slice()])
+        .await
+        .expect("publish group");
+    let first = timeout(Duration::from_secs(3), subscription.next_object())
+        .await
+        .expect("first object timeout")
+        .expect("first object");
+    let second = timeout(Duration::from_secs(3), subscription.next_object())
+        .await
+        .expect("second object timeout")
+        .expect("second object");
+
+    assert_eq!(first.group_id, group_id);
+    assert_eq!(first.object_id, 0);
+    assert_eq!(first.payload, b"first");
+    assert_eq!(second.group_id, group_id);
+    assert_eq!(second.object_id, 1);
+    assert_eq!(second.payload, b"second");
+}
