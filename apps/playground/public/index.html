@@ -255,6 +255,10 @@
       font-family: "Roboto Mono", "SFMono-Regular", Menlo, Consolas, monospace;
       font-size: 12px;
     }
+    .tok-keyword { color: #1967d2; }
+    .tok-string { color: #188038; }
+    .tok-function { color: #9334e6; }
+    .tok-comment { color: #80868b; }
     pre {
       margin: 12px 0 0;
       padding: 16px;
@@ -363,19 +367,19 @@
 
   <section aria-labelledby="code-heading">
     <h2 id="code-heading">The same flow in TypeScript</h2>
-    <pre><code>import { connectLocal } from "moqumoqu";
+    <pre><code><span class="tok-keyword">import</span> { connectLocal } <span class="tok-keyword">from</span> <span class="tok-string">"moqumoqu"</span>;
 
-const relay = await connectLocal();
-const track = relay.track("demo", "chat");
+<span class="tok-keyword">const</span> relay = <span class="tok-keyword">await</span> <span class="tok-function">connectLocal</span>();
+<span class="tok-keyword">const</span> track = relay.<span class="tok-function">track</span>(<span class="tok-string">"demo"</span>, <span class="tok-string">"chat"</span>);
 
-const publisher = await track.publish();
-const subscriberA = await track.subscribe();
-const subscriberB = await track.subscribe();
+<span class="tok-keyword">const</span> publisher = <span class="tok-keyword">await</span> track.<span class="tok-function">publish</span>();
+<span class="tok-keyword">const</span> subscriberA = <span class="tok-keyword">await</span> track.<span class="tok-function">subscribe</span>();
+<span class="tok-keyword">const</span> subscriberB = <span class="tok-keyword">await</span> track.<span class="tok-function">subscribe</span>();
 
-await publisher.send("hello MOQT");
+<span class="tok-keyword">await</span> publisher.<span class="tok-function">send</span>(<span class="tok-string">"hello MOQT"</span>);
 
-for (const subscriber of [subscriberA, subscriberB]) {
-  console.log(await subscriber.next(1000)); // hello MOQT
+<span class="tok-keyword">for</span> (<span class="tok-keyword">const</span> subscriber <span class="tok-keyword">of</span> [subscriberA, subscriberB]) {
+  console.<span class="tok-function">log</span>(<span class="tok-keyword">await</span> subscriber.<span class="tok-function">next</span>(<span class="tok-string">1000</span>)); <span class="tok-comment">// hello MOQT</span>
 }</code></pre>
   </section>
 
