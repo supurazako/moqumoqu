@@ -36,8 +36,7 @@ Future candidates:
 - [x] Bridge authentication/bind hardening for non-local deployments
   (`VPL_BRIDGE_TOKEN`/`--token`; explicit `--http-bind`/`--ws-bind`).
 - [x] Standalone Arduino mirror repository and Library Manager registration
-  (0.1.1; registration PR merged, index rebuild was still pending when this
-  note was updated).
+  (0.1.1; published and visible in Arduino Library Manager).
 - [ ] Standalone VPL / board capability abstraction decision.
 - [ ] Local TypeScript/playground learner experience (in progress).
 
