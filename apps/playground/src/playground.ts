@@ -12,7 +12,7 @@ export const publicRoot = path.resolve(playgroundRoot, "public");
 
 const repoRoot = path.resolve(playgroundRoot, "..", "..");
 const identityDir = path.resolve(playgroundRoot, ".runtime", "relay-identity");
-const relayBin = process.env.RELAY_BIN ?? path.resolve(repoRoot, "target", "debug", "relay");
+export const relayBin = process.env.RELAY_BIN ?? path.resolve(repoRoot, "target", "debug", "relay");
 const relayPort = process.env.PLAYGROUND_RELAY_PORT ?? "14600";
 
 function delay(ms: number): Promise<void> {

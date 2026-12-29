@@ -9,6 +9,7 @@ export const LESSONS: LessonLink[] = [
   { id: 2, path: "/lesson/2", label: "Group / Object" },
   { id: 3, path: "/lesson/3", label: "Late join / cache" },
   { id: 4, path: "/lesson/4", label: "Pause / Resume" },
+  { id: 5, path: "/lesson/5", label: "Token auth" },
 ];
 
 export function renderLessonNav(currentPath: string): void {

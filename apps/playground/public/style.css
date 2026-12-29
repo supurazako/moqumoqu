@@ -228,7 +228,19 @@ button:disabled { opacity: 0.55; cursor: default; }
 .button-secondary:hover:not(:disabled) { background: var(--blue-soft); }
 .status-line { min-height: 20px; margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 .status-line.error { color: var(--red); }
+.status-line.success { color: var(--green); }
 .status-line.paused { color: #b06000; }
+.auth-actions { display: grid; gap: 8px; margin: 8px 0; }
+.auth-actions button { width: 100%; }
+.policy-list {
+  margin: 14px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.policy-list strong { color: var(--text); font-weight: 500; }
+.policy-list code { color: var(--text); }
 .relay-status {
   display: flex;
   align-items: center;

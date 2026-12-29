@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scoped token authorization — Moqumoqu</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="app-bar">
+  <div class="app-bar-inner">
+    <span class="app-name">Moqumoqu</span>
+  </div>
+</header>
+
+<div class="lesson-layout">
+  <nav id="lesson-nav" class="lesson-nav" aria-label="Lessons"></nav>
+  <main>
+    <p class="lesson-label">Lesson 5 · Security / token auth</p>
+    <h1>Scope tokens to publish and subscribe</h1>
+    <p class="lead">This lesson uses a token-protected relay. One token may only publish on <code>moqumoqu / secure</code>; the other may only subscribe. Requests with no token or the wrong scope are rejected with <code>UNAUTHORIZED</code>.</p>
+
+    <section aria-labelledby="try-heading">
+      <h2 id="try-heading">Try it</h2>
+      <p class="section-intro">First try subscribing without a token, then with the subscribe token. After that, try publishing with the wrong token, then with the publish token.</p>
+
+      <div class="demo-frame">
+        <div class="diagram">
+          <section class="flow-column" aria-labelledby="publisher-heading">
+            <div class="column-heading">
+              <span class="step">1</span>
+              <h3 id="publisher-heading">Publisher</h3>
+            </div>
+            <p class="concept">Publish on <code>moqumoqu / secure</code></p>
+            <div class="auth-actions">
+              <button id="publish-wrong-token" class="button-secondary" type="button" disabled>Publish with subscribe token</button>
+              <button id="publish-valid-token" type="button" disabled>Publish with publish token</button>
+            </div>
+            <p class="status-line" id="publish-result"></p>
+            <div class="frame-preview" id="publisher-preview"></div>
+            <p class="count-line">Frames published: <strong id="frames-published">0</strong></p>
+          </section>
+
+          <div class="arrow" aria-hidden="true">→</div>
+
+          <section class="flow-column" aria-labelledby="relay-heading">
+            <div class="column-heading">
+              <span class="step">2</span>
+              <h3 id="relay-heading">Relay</h3>
+            </div>
+            <p class="concept">Track: <code>moqumoqu / secure</code></p>
+            <p class="concept">Requires an AUTHORIZATION_TOKEN with the right operation and track scope.</p>
+            <div class="relay-status">
+              <span class="dot" id="relay-dot" aria-hidden="true"></span>
+              <span>relay: <strong id="relay-state">starting...</strong></span>
+            </div>
+            <p class="relay-address" id="relay-address"></p>
+            <ul class="policy-list">
+              <li><strong>publish token</strong>: publish on <code>moqumoqu / secure</code></li>
+              <li><strong>subscribe token</strong>: subscribe on <code>moqumoqu / secure</code></li>
+            </ul>
+          </section>
+
+          <div class="arrow" aria-hidden="true">→</div>
+
+          <section class="flow-column" aria-labelledby="subscriber-heading">
+            <div class="subscriber-card">
+              <div class="subscriber-head">
+                <div class="column-heading">
+                  <span class="step">3</span>
+                  <h3 id="subscriber-heading">Subscriber</h3>
+                </div>
+                <span class="subscriber-count"><strong id="received">0</strong> received</span>
+              </div>
+              <div class="auth-actions">
+                <button id="subscribe-anonymous" class="button-secondary" type="button">Subscribe without token</button>
+                <button id="subscribe-valid-token" type="button">Subscribe with subscribe token</button>
+              </div>
+              <p class="status-line" id="subscriber-result"></p>
+              <ul class="messages frame-messages" id="messages" aria-live="polite"></ul>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="code-heading">
+      <h2 id="code-heading">The same flow in TypeScript</h2>
+      <pre><code><span class="tok-keyword">import</span> { connect } <span class="tok-keyword">from</span> <span class="tok-string">"moqumoqu"</span>;
+
+<span class="tok-comment">// The lesson relay requires scoped tokens; connect() passes the token.</span>
+<span class="tok-keyword">const</span> publisherRelay = <span class="tok-keyword">await</span> <span class="tok-function">connect</span>({
+  relay: relayAddress,
+  certPath,
+  token: publishToken, <span class="tok-comment">// publish on moqumoqu / secure</span>
+});
+<span class="tok-keyword">const</span> subscriberRelay = <span class="tok-keyword">await</span> <span class="tok-function">connect</span>({
+  relay: relayAddress,
+  certPath,
+  token: subscribeToken, <span class="tok-comment">// subscribe on moqumoqu / secure</span>
+});
+
+<span class="tok-keyword">const</span> writer = <span class="tok-keyword">await</span> publisherRelay
+  .<span class="tok-function">track</span>(<span class="tok-string">"moqumoqu"</span>, <span class="tok-string">"secure"</span>)
+  .<span class="tok-function">publish</span>();
+<span class="tok-keyword">const</span> reader = <span class="tok-keyword">await</span> subscriberRelay
+  .<span class="tok-function">track</span>(<span class="tok-string">"moqumoqu"</span>, <span class="tok-string">"secure"</span>)
+  .<span class="tok-function">subscribe</span>();
+
+<span class="tok-keyword">await</span> writer.<span class="tok-function">send</span>(frameBytes);
+
+<span class="tok-comment">// No token, or a token without the required scope, returns UNAUTHORIZED.</span></code></pre>
+    </section>
+
+    <p class="note"><strong>Note:</strong> The lesson relay runs with <code>--auth-file</code>; random demo tokens are generated per server run and stored in a <code>0600</code> policy file, never shown in the UI. <code>connect()</code> is used here because this lesson targets a dedicated token-protected relay instead of <code>connectLocal()</code>.</p>
+  </main>
+</div>
+<script type="module" src="/lesson-5.js"></script>
+</body>
+</html>

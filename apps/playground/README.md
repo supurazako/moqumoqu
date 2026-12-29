@@ -28,10 +28,16 @@ light Google Codelab-style layout with a left sidebar lesson switcher.
     the UI tracks how many were missed.
   - `subscriber.pause()` / `subscriber.resume()` send REQUEST_UPDATE with
     `FORWARD=0/1`.
+- **Lesson 5 (`/lesson/5`) — Security / scoped token auth**
+  - Starts a dedicated relay with `--auth-file`, a `0600` policy file and
+    random per-run tokens for publish-only and subscribe-only scopes on
+    `moqumoqu / secure`.
+  - Requests without a token or with the wrong scope show `UNAUTHORIZED`;
+    valid scoped connections publish and receive a generated frame.
 
 `/` redirects to Lesson 1. Each lesson starts lazily on first access, uses its
-own track (`demo/chat`, `demo/groups`, `demo/cache` or `demo/control`), API
-namespace (`/api/lessons/<n>/...`) and SSE stream.
+own track (`demo/chat`, `demo/groups`, `demo/cache`, `demo/control` or
+`moqumoqu/secure`), API namespace (`/api/lessons/<n>/...`) and SSE stream.
 
 The browser does not speak MOQT directly yet. The Node server uses the Rust
 core through the [napi-rs wrapper](../../bindings/node/README.md) and forwards
@@ -54,6 +60,7 @@ Environment overrides:
 
 - `PLAYGROUND_HTTP_BIND` (default `127.0.0.1:8090`)
 - `PLAYGROUND_RELAY_PORT` (default `14600`)
+- `PLAYGROUND_AUTH_RELAY_PORT` (default `14601`, Lesson 5 token relay)
 - `RELAY_BIN` (default `target/debug/relay` from the repository root)
 
 ## Code layout
