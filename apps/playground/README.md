@@ -21,10 +21,17 @@ light Google Codelab-style layout with a left sidebar lesson switcher.
   - New frames are delivered live to both subscribers.
   - `subscriberB.fetchGroup(groupId)` fetches the cached Frame 1 Group from
     the relay so B can display the missing frame.
+- **Lesson 4 (`/lesson/4`) — Subscription control / Pause & Resume**
+  - Both subscribers start live. Pausing A stops relay forwarding to A while
+    B keeps receiving frames.
+  - Resuming A restores live forwarding; paused frames are not buffered, and
+    the UI tracks how many were missed.
+  - `subscriber.pause()` / `subscriber.resume()` send REQUEST_UPDATE with
+    `FORWARD=0/1`.
 
 `/` redirects to Lesson 1. Each lesson starts lazily on first access, uses its
-own track (`demo/chat`, `demo/groups` or `demo/cache`), API namespace
-(`/api/lessons/<n>/...`) and SSE stream.
+own track (`demo/chat`, `demo/groups`, `demo/cache` or `demo/control`), API
+namespace (`/api/lessons/<n>/...`) and SSE stream.
 
 The browser does not speak MOQT directly yet. The Node server uses the Rust
 core through the [napi-rs wrapper](../../bindings/node/README.md) and forwards

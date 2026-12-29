@@ -623,8 +623,9 @@ impl Session {
         Ok(Subscription {
             receiver,
             track_alias,
+            request_id,
             router: self.shared.router.clone(),
-            _request_streams: (send, recv),
+            request_streams: (send, recv),
         })
     }
 
@@ -987,8 +988,9 @@ async fn serve_publisher_subscription(
 pub struct Subscription {
     receiver: tokio::sync::mpsc::Receiver<Result<ReceivedObject, String>>,
     track_alias: u64,
+    request_id: u64,
     router: Arc<Router>,
-    _request_streams: (noq::SendStream, noq::RecvStream),
+    request_streams: (noq::SendStream, noq::RecvStream),
 }
 
 impl Subscription {
@@ -1002,6 +1004,20 @@ impl Subscription {
             Some(Ok(object)) => Ok(object),
             Some(Err(message)) => Err(SessionError::Stream(message)),
             None => Err(SessionError::Closed),
+        }
+    }
+
+    /// Sends REQUEST_UPDATE FORWARD=0/1 for this subscription and waits for
+    /// the relay's response.
+    pub async fn set_forward(&mut self, forward: bool) -> Result<(), SessionError> {
+        let message = control::encode_request_update_forward(self.request_id, forward);
+        let (send, recv) = &mut self.request_streams;
+        send.write_all(&message).await?;
+        let response = read_message(recv).await?;
+        match response.kind {
+            control::REQUEST_OK => Ok(()),
+            control::REQUEST_ERROR => Err(request_error(&response.payload)),
+            kind => Err(SessionError::UnexpectedMessage(kind)),
         }
     }
 }

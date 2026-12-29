@@ -17,6 +17,7 @@ interface NativeReceivedObject {
 interface NativeSubscription {
   next(timeoutMs?: number): Promise<Uint8Array | null>;
   nextObject(timeoutMs?: number): Promise<NativeReceivedObject | null>;
+  setForward(forward: boolean): Promise<void>;
 }
 
 interface NativeRelay {
@@ -145,6 +146,16 @@ export class Subscription {
 
   async fetchGroup(groupId: number): Promise<MoqtObject[]> {
     return this.#fetchGroup(groupId);
+  }
+
+  /** Stops the relay from forwarding live Objects (REQUEST_UPDATE FORWARD=0). */
+  async pause(): Promise<void> {
+    await this.#inner.setForward(false);
+  }
+
+  /** Resumes live forwarding (REQUEST_UPDATE FORWARD=1). */
+  async resume(): Promise<void> {
+    await this.#inner.setForward(true);
   }
 }
 

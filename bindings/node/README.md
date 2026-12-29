@@ -51,3 +51,5 @@ console.log(cached.map((item) => Buffer.from(item.data).toString()));
   `null` on timeout. `subscription.next(ms)` returns only the payload bytes.
 - `subscription.fetchGroup(groupId)` (also on `Track`) asks the relay for the
   cached Objects in that Group and returns them as `{ groupId, objectId, data }`.
+- `subscription.pause()` / `subscription.resume()` send REQUEST_UPDATE with
+  `FORWARD=0/1` to stop or resume live forwarding.

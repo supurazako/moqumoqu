@@ -228,6 +228,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 .button-secondary:hover:not(:disabled) { background: var(--blue-soft); }
 .status-line { min-height: 20px; margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 .status-line.error { color: var(--red); }
+.status-line.paused { color: #b06000; }
 .relay-status {
   display: flex;
   align-items: center;

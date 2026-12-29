@@ -402,3 +402,53 @@ async fn session_fetches_cached_group() {
     assert_eq!(fetched[1].object_id, 1);
     assert_eq!(fetched[1].payload, b"cached second");
 }
+
+#[tokio::test]
+async fn session_pauses_and_resumes_forwarding() {
+    let relay = TestRelay::start(None);
+    let publisher_session =
+        connect_session(&relay, ClientProfile::local_pinned(&relay.cert_der)).await;
+    let publisher = publisher_session
+        .publish_track(&[b"moqumoqu"], b"pause-resume")
+        .await
+        .expect("publish track");
+    let subscriber_session =
+        connect_session(&relay, ClientProfile::local_pinned(&relay.cert_der)).await;
+    let mut subscription = subscriber_session
+        .subscribe(&[b"moqumoqu"], b"pause-resume")
+        .await
+        .expect("subscribe track");
+
+    publisher
+        .publish_object(b"before pause")
+        .await
+        .expect("publish before pause");
+    let before = timeout(Duration::from_secs(3), subscription.next_object())
+        .await
+        .expect("before pause timeout")
+        .expect("before pause object");
+    assert_eq!(before.payload, b"before pause");
+
+    subscription.set_forward(false).await.expect("pause");
+    publisher
+        .publish_object(b"while paused")
+        .await
+        .expect("publish while paused");
+    assert!(
+        timeout(Duration::from_millis(300), subscription.next_object())
+            .await
+            .is_err(),
+        "paused subscription should not receive objects"
+    );
+
+    subscription.set_forward(true).await.expect("resume");
+    publisher
+        .publish_object(b"after resume")
+        .await
+        .expect("publish after resume");
+    let after = timeout(Duration::from_secs(3), subscription.next_object())
+        .await
+        .expect("after resume timeout")
+        .expect("after resume object");
+    assert_eq!(after.payload, b"after resume");
+}

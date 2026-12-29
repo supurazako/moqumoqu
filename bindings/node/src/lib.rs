@@ -208,4 +208,15 @@ impl Subscription {
                 payload: object.payload.into(),
             }))
     }
+
+    #[napi]
+    pub async fn set_forward(&self, forward: bool) -> Result<()> {
+        let mut guard = self.inner.lock().await;
+        guard.set_forward(forward).await.map_err(|error| {
+            Error::new(
+                Status::GenericFailure,
+                format!("request update failed: {error}"),
+            )
+        })
+    }
 }

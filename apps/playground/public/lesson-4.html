@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pause and resume a subscription — Moqumoqu</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="app-bar">
+  <div class="app-bar-inner">
+    <span class="app-name">Moqumoqu</span>
+  </div>
+</header>
+
+<div class="lesson-layout">
+  <nav id="lesson-nav" class="lesson-nav" aria-label="Lessons"></nav>
+  <main>
+    <p class="lesson-label">Lesson 4 · Subscription control</p>
+    <h1>Pause and resume a subscription</h1>
+    <p class="lead">A subscriber can ask the relay to stop or resume live forwarding with a REQUEST_UPDATE (<code>FORWARD=0/1</code>). Pause Subscriber A, publish a frame, then resume A and publish another frame.</p>
+
+    <section aria-labelledby="try-heading">
+      <h2 id="try-heading">Try it</h2>
+      <p class="section-intro">Pause Subscriber A and publish: only B receives the frame. Resume A and publish again: both receive the next frame. Paused frames are not buffered.</p>
+
+      <div class="demo-frame">
+        <div class="diagram">
+          <section class="flow-column" aria-labelledby="publisher-heading">
+            <div class="column-heading">
+              <span class="step">1</span>
+              <h3 id="publisher-heading">Publisher</h3>
+            </div>
+            <p class="concept"><code>publisher.send(frameBytes)</code></p>
+            <div class="frame-preview" id="publisher-preview"></div>
+            <button id="publish-button" type="button">Publish next frame</button>
+            <p class="error" id="publish-error" role="alert"></p>
+            <p class="count-line">Frames published: <strong id="frames-published">0</strong></p>
+          </section>
+
+          <div class="arrow" aria-hidden="true">→</div>
+
+          <section class="flow-column" aria-labelledby="relay-heading">
+            <div class="column-heading">
+              <span class="step">2</span>
+              <h3 id="relay-heading">Relay</h3>
+            </div>
+            <p class="concept">Track: <code>demo / control</code></p>
+            <p class="concept">Forwards live frames only to subscriptions that are not paused.</p>
+            <div class="relay-status">
+              <span class="dot" id="relay-dot" aria-hidden="true"></span>
+              <span>relay: <strong id="relay-state">starting...</strong></span>
+            </div>
+            <p class="relay-address" id="relay-address"></p>
+            <p class="relay-groups" id="relay-frames">No frames published yet.</p>
+          </section>
+
+          <div class="arrow" aria-hidden="true">→</div>
+
+          <div class="subscribers">
+            <section class="subscriber-card" aria-labelledby="subscriber-a-heading">
+              <div class="subscriber-head">
+                <div class="column-heading">
+                  <span class="step">3</span>
+                  <h3 id="subscriber-a-heading">Subscriber A</h3>
+                </div>
+                <span class="subscriber-count"><strong id="received-A">0</strong> received</span>
+              </div>
+              <div class="subscriber-actions">
+                <button id="toggle-A" class="button-secondary" type="button">Pause</button>
+              </div>
+              <p class="status-line" id="state-A"></p>
+              <ul class="messages frame-messages" id="messages-A" aria-live="polite"></ul>
+            </section>
+
+            <section class="subscriber-card" aria-labelledby="subscriber-b-heading">
+              <div class="subscriber-head">
+                <div class="column-heading">
+                  <span class="step">3</span>
+                  <h3 id="subscriber-b-heading">Subscriber B</h3>
+                </div>
+                <span class="subscriber-count"><strong id="received-B">0</strong> received</span>
+              </div>
+              <div class="subscriber-actions">
+                <button id="toggle-B" class="button-secondary" type="button">Pause</button>
+              </div>
+              <p class="status-line" id="state-B"></p>
+              <ul class="messages frame-messages" id="messages-B" aria-live="polite"></ul>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="code-heading">
+      <h2 id="code-heading">The same flow in TypeScript</h2>
+      <pre><code><span class="tok-keyword">import</span> { connectLocal } <span class="tok-keyword">from</span> <span class="tok-string">"moqumoqu"</span>;
+
+<span class="tok-comment">// Connect to the local relay; connectLocal handles address and certificate.</span>
+<span class="tok-keyword">const</span> relay = <span class="tok-keyword">await</span> <span class="tok-function">connectLocal</span>();
+<span class="tok-keyword">const</span> track = relay.<span class="tok-function">track</span>(<span class="tok-string">"demo"</span>, <span class="tok-string">"control"</span>);
+
+<span class="tok-comment">// Both subscribers start live.</span>
+<span class="tok-keyword">const</span> publisher = <span class="tok-keyword">await</span> track.<span class="tok-function">publish</span>();
+<span class="tok-keyword">const</span> subscriberA = <span class="tok-keyword">await</span> track.<span class="tok-function">subscribe</span>();
+<span class="tok-keyword">const</span> subscriberB = <span class="tok-keyword">await</span> track.<span class="tok-function">subscribe</span>();
+
+<span class="tok-comment">// Pause Subscriber A: the relay stops forwarding to it.</span>
+<span class="tok-keyword">await</span> subscriberA.<span class="tok-function">pause</span>();
+
+<span class="tok-comment">// Only Subscriber B receives this frame while A is paused.</span>
+<span class="tok-keyword">await</span> publisher.<span class="tok-function">send</span>(frameBytes);
+
+<span class="tok-comment">// Resume future frames; paused frames are not buffered.</span>
+<span class="tok-keyword">await</span> subscriberA.<span class="tok-function">resume</span>();</code></pre>
+    </section>
+
+    <p class="note"><strong>Note:</strong> The browser is only the UI; the local Node server speaks MOQT through the Rust core. <code>pause()</code> and <code>resume()</code> send REQUEST_UPDATE with <code>FORWARD=0</code> / <code>FORWARD=1</code>. While paused the relay does not forward or buffer frames for that subscription; the cached frame can be recovered later with <code>fetchGroup()</code> as in Lesson 3.</p>
+  </main>
+</div>
+<script type="module" src="/lesson-4.js"></script>
+</body>
+</html>
