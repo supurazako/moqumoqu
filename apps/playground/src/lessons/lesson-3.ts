@@ -6,29 +6,55 @@ import type {
   Subscription,
   Track,
 } from "../../../../bindings/node/dist/index.js";
-import { readJsonBody, sendError, sendJson } from "../http.js";
+import { sendError, sendJson } from "../http.js";
 import type { Lesson } from "../lesson.js";
 import { connectLocalWithRetry } from "../playground.js";
 
 const SUBSCRIBERS = ["A", "B"] as const;
-const MAX_GROUP_OBJECTS = 8;
-const MAX_OBJECT_BYTES = 200;
 const HISTORY_LIMIT = 50;
+const FRAME_COLORS = [
+  "#1a73e8",
+  "#188038",
+  "#9334e6",
+  "#e37400",
+  "#d93025",
+  "#00897b",
+];
 
 type SubscriberId = (typeof SUBSCRIBERS)[number];
 
-interface GroupRecord {
+interface FrameRecord {
   groupId: number;
   groupLabel: number;
-  objectCount: number;
+  image: string;
 }
 
-interface ObjectDelivery {
+interface FrameDelivery {
   groupId: number;
   groupLabel: number;
   objectId: number;
-  text: string;
+  image: string;
   deliveredTo: SubscriberId[];
+}
+
+function makeFrameSvg(seq: number): string {
+  const background = FRAME_COLORS[(seq - 1) % FRAME_COLORS.length];
+  const blockX = ((seq * 17) % 112) + 16;
+  return [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90" viewBox="0 0 160 90">',
+    `<rect width="160" height="90" fill="${background}"/>`,
+    '<rect x="0" y="66" width="160" height="24" fill="#000" opacity="0.16"/>',
+    `<rect x="${blockX}" y="14" width="26" height="42" fill="#fff" opacity="0.28"/>`,
+    `<circle cx="${blockX + 13}" cy="35" r="11" fill="none" stroke="#fff" stroke-width="3"/>`,
+    '<text x="10" y="82" fill="#fff" font-family="Roboto,Arial,sans-serif" font-size="15" font-weight="700">Frame ',
+    `${seq}</text>`,
+    '<text x="10" y="18" fill="#fff" font-family="Roboto,Arial,sans-serif" font-size="8" opacity="0.85">MOQT frame</text>',
+    "</svg>",
+  ].join("");
+}
+
+function frameImage(payload: Uint8Array): string {
+  return `data:image/svg+xml;base64,${Buffer.from(payload).toString("base64")}`;
 }
 
 export class Lesson3 implements Lesson {
@@ -42,11 +68,10 @@ export class Lesson3 implements Lesson {
   #subscriptions: Partial<Record<SubscriberId, Subscription>> = {};
   #clients = new Set<ServerResponse>();
   #started: Promise<void> | null = null;
-  #groupsPublished = 0;
-  #objectsPublished = 0;
+  #nextFrame = 0;
   #received: Record<SubscriberId, number> = { A: 0, B: 0 };
-  #history: ObjectDelivery[] = [];
-  #groups: GroupRecord[] = [];
+  #history: FrameDelivery[] = [];
+  #frames: FrameRecord[] = [];
   #groupLabels = new Map<number, number>();
 
   constructor(private readonly relayAddress: string) {}
@@ -77,11 +102,11 @@ export class Lesson3 implements Lesson {
     return label;
   }
 
-  #copyGroup(group: GroupRecord): GroupRecord {
-    return { ...group };
+  #copyFrame(frame: FrameRecord): FrameRecord {
+    return { ...frame };
   }
 
-  #copyHistory(): ObjectDelivery[] {
+  #copyHistory(): FrameDelivery[] {
     return this.#history.map((entry) => ({
       ...entry,
       deliveredTo: [...entry.deliveredTo],
@@ -92,13 +117,13 @@ export class Lesson3 implements Lesson {
     groupId: number,
     groupLabel: number,
     objectId: number,
-    text: string,
-  ): ObjectDelivery {
+    image: string,
+  ): FrameDelivery {
     let entry = this.#history.find(
       (item) => item.groupId === groupId && item.objectId === objectId,
     );
     if (!entry) {
-      entry = { groupId, groupLabel, objectId, text, deliveredTo: [] };
+      entry = { groupId, groupLabel, objectId, image, deliveredTo: [] };
       this.#history.push(entry);
       this.#history.sort((a, b) => a.groupId - b.groupId || a.objectId - b.objectId);
       if (this.#history.length > HISTORY_LIMIT) {
@@ -108,29 +133,29 @@ export class Lesson3 implements Lesson {
     return entry;
   }
 
-  async #publishGroup(objects: string[]): Promise<GroupRecord> {
+  async #publishNextFrame(): Promise<FrameRecord> {
     if (!this.#publisher) {
       throw new Error("relay not connected");
     }
-    const groupId = await this.#publisher.sendGroup(objects);
+    const seq = this.#nextFrame + 1;
+    const payload = Buffer.from(makeFrameSvg(seq));
+    const groupId = await this.#publisher.send(payload);
+    this.#nextFrame = seq;
     const groupLabel = this.#groupLabel(groupId);
-    const group: GroupRecord = {
+    const frame: FrameRecord = {
       groupId,
       groupLabel,
-      objectCount: objects.length,
+      image: frameImage(payload),
     };
-    this.#groups.push(group);
-    this.#groupsPublished += 1;
-    this.#objectsPublished += objects.length;
+    this.#frames.push(frame);
     this.#broadcast({
       type: "published",
-      ...this.#copyGroup(group),
-      groupsPublished: this.#groupsPublished,
-      objectsPublished: this.#objectsPublished,
+      ...this.#copyFrame(frame),
+      framesPublished: this.#frames.length,
       received: { ...this.#received },
-      groups: this.#groups.map((item) => this.#copyGroup(item)),
+      frames: this.#frames.map((item) => this.#copyFrame(item)),
     });
-    return group;
+    return frame;
   }
 
   async #receiveLoop(id: SubscriberId): Promise<void> {
@@ -139,14 +164,14 @@ export class Lesson3 implements Lesson {
       try {
         const payload = await subscription.nextObject(1000);
         if (!payload) continue;
-        const text = Buffer.from(payload.data).toString("utf8");
         this.#received[id] += 1;
         const groupLabel = this.#groupLabel(payload.groupId);
+        const image = frameImage(payload.data);
         const entry = this.#upsertDelivery(
           payload.groupId,
           groupLabel,
           payload.objectId,
-          text,
+          image,
         );
         if (!entry.deliveredTo.includes(id)) {
           entry.deliveredTo.push(id);
@@ -156,7 +181,7 @@ export class Lesson3 implements Lesson {
           groupId: payload.groupId,
           groupLabel,
           objectId: payload.objectId,
-          text,
+          image,
           subscriber: id,
           deliveredTo: [...entry.deliveredTo],
           received: { ...this.#received },
@@ -186,26 +211,26 @@ export class Lesson3 implements Lesson {
   }
 
   async #fetchFirstGroup(): Promise<{
-    group: GroupRecord;
-    objects: ObjectDelivery[];
+    frame: FrameRecord;
+    objects: FrameDelivery[];
   }> {
     const subscription = this.#subscriptions.B;
     if (!subscription) {
       throw new Error("Subscriber B has not joined yet");
     }
-    const group = this.#groups[0];
-    if (!group) {
-      throw new Error("Publish a group before fetching it");
+    const frame = this.#frames[0];
+    if (!frame) {
+      throw new Error("Publish a frame before fetching it");
     }
-    const fetched = await subscription.fetchGroup(group.groupId);
-    const updated: ObjectDelivery[] = [];
+    const fetched = await subscription.fetchGroup(frame.groupId);
+    const updated: FrameDelivery[] = [];
     for (const object of fetched) {
-      const text = Buffer.from(object.data).toString("utf8");
+      const image = frameImage(object.data);
       const entry = this.#upsertDelivery(
         object.groupId,
-        group.groupLabel,
+        frame.groupLabel,
         object.objectId,
-        text,
+        image,
       );
       if (!entry.deliveredTo.includes("B")) {
         entry.deliveredTo.push("B");
@@ -215,13 +240,14 @@ export class Lesson3 implements Lesson {
     }
     this.#broadcast({
       type: "fetched",
-      groupId: group.groupId,
-      groupLabel: group.groupLabel,
+      groupId: frame.groupId,
+      groupLabel: frame.groupLabel,
+      image: frame.image,
       objectCount: fetched.length,
       objects: updated,
       received: { ...this.#received },
     });
-    return { group, objects: updated };
+    return { frame, objects: updated };
   }
 
   #broadcast(message: unknown): void {
@@ -232,17 +258,16 @@ export class Lesson3 implements Lesson {
   }
 
   #status(): unknown {
-    const firstGroup = this.#groups[0];
+    const firstGroup = this.#frames[0];
     return {
       type: "status",
       relay: this.relayAddress,
       connected: this.#publisher !== null,
       joined: this.#subscriptions.B !== undefined,
-      groupsPublished: this.#groupsPublished,
-      objectsPublished: this.#objectsPublished,
+      framesPublished: this.#frames.length,
       received: { ...this.#received },
-      groups: this.#groups.map((group) => this.#copyGroup(group)),
-      firstGroup: firstGroup ? this.#copyGroup(firstGroup) : null,
+      frames: this.#frames.map((frame) => this.#copyFrame(frame)),
+      firstFrame: firstGroup ? this.#copyFrame(firstGroup) : null,
       history: this.#copyHistory(),
     };
   }
@@ -265,41 +290,12 @@ export class Lesson3 implements Lesson {
     }
 
     if (request.method === "POST" && pathname === `${this.apiPrefix}/publish`) {
-      let value: { objects?: unknown };
       try {
-        value = (await readJsonBody(request)) as { objects?: unknown };
-      } catch (error) {
-        sendError(response, 400, error instanceof Error ? error.message : String(error));
-        return true;
-      }
-      if (!Array.isArray(value.objects) || value.objects.length === 0) {
-        sendError(response, 400, "objects must be a non-empty array of strings");
-        return true;
-      }
-      if (value.objects.length > MAX_GROUP_OBJECTS) {
-        sendError(response, 400, `a group can have at most ${MAX_GROUP_OBJECTS} objects`);
-        return true;
-      }
-      const objects: string[] = [];
-      for (const item of value.objects) {
-        if (typeof item !== "string") {
-          sendError(response, 400, "each object must be a string");
-          return true;
-        }
-        const text = item.trim();
-        if (!text || Buffer.byteLength(text) > MAX_OBJECT_BYTES) {
-          sendError(response, 400, `each object must be 1-${MAX_OBJECT_BYTES} bytes`);
-          return true;
-        }
-        objects.push(text);
-      }
-      try {
-        const group = await this.#publishGroup(objects);
+        const frame = await this.#publishNextFrame();
         sendJson(response, 200, {
           ok: true,
-          groupId: group.groupId,
-          groupLabel: group.groupLabel,
-          objectCount: group.objectCount,
+          groupId: frame.groupId,
+          groupLabel: frame.groupLabel,
         });
       } catch (error) {
         sendError(response, 500, error instanceof Error ? error.message : String(error));
@@ -322,8 +318,8 @@ export class Lesson3 implements Lesson {
         const result = await this.#fetchFirstGroup();
         sendJson(response, 200, {
           ok: true,
-          groupId: result.group.groupId,
-          groupLabel: result.group.groupLabel,
+          groupId: result.frame.groupId,
+          groupLabel: result.frame.groupLabel,
           objectCount: result.objects.length,
         });
       } catch (error) {

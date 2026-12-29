@@ -191,6 +191,38 @@ button:disabled { opacity: 0.55; cursor: default; }
 .count-line strong { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .last-group { min-height: 20px; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
 .relay-groups { margin: 12px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.frame-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 92px;
+  margin-bottom: 12px;
+  padding: 6px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.preview-empty { margin: 0; color: var(--muted); font-size: 13px; }
+.frame-messages { max-height: 220px; }
+.messages li.frame-entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.frame-meta {
+  color: var(--blue);
+  font-family: "Roboto Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.frame-thumb {
+  display: block;
+  width: 160px;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: #fff;
+}
 .subscriber-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .button-secondary { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
 .button-secondary:hover:not(:disabled) { background: var(--blue-soft); }

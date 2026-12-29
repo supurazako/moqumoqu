@@ -15,11 +15,12 @@ light Google Codelab-style layout with a left sidebar lesson switcher.
   - Both subscribers receive the Objects in order and show `G1 · O0`,
     `G1 · O1` labels alongside the TypeScript using `nextObject()`.
 - **Lesson 3 (`/lesson/3`) — Late join / cache**
-  - Subscriber A is subscribed before Group 1; Subscriber B joins late and
-    misses Group 1.
-  - A new Group is delivered live to both subscribers.
-  - `subscriberB.fetchGroup(groupId)` fetches the cached Group 1 from the
-    relay so B can display `G1 · O0` and `G1 · O1`.
+  - Each generated video frame is published as one Group with one Object.
+  - Subscriber A receives frames live from the start; Subscriber B joins late
+    and misses earlier frames.
+  - New frames are delivered live to both subscribers.
+  - `subscriberB.fetchGroup(groupId)` fetches the cached Frame 1 Group from
+    the relay so B can display the missing frame.
 
 `/` redirects to Lesson 1. Each lesson starts lazily on first access, uses its
 own track (`demo/chat`, `demo/groups` or `demo/cache`), API namespace

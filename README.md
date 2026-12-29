@@ -27,8 +27,9 @@ Encryption or NVS encryption is performed; borrowed boards stay reversible.
 
 Lesson 1 shows one text publish going through the local relay to two
 subscribers (fan-out). Lesson 2 sends multiple Objects in one Group and shows
-their Group/Object IDs. Lesson 3 demonstrates a late-joining subscriber and
-fetching a cached Group from the relay with `fetchGroup()`. Each page pairs
+their Group/Object IDs. Lesson 3 demonstrates a late-joining subscriber missing
+earlier generated frames and fetching a cached Group from the relay with
+`fetchGroup()`. Each page pairs
 the interactive demo with equivalent TypeScript. A Node/TS server runs the
 Rust core through the Node binding and streams lesson events to the browser
 over SSE; the browser does not speak MOQT directly yet.

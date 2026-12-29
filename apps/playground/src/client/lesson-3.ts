@@ -2,17 +2,17 @@ import { renderLessonNav } from "./shared.js";
 
 type SubscriberId = "A" | "B";
 
-interface GroupRecord {
+interface FrameRecord {
   groupId: number;
   groupLabel: number;
-  objectCount: number;
+  image: string;
 }
 
-interface ObjectDelivery {
+interface FrameDelivery {
   groupId: number;
   groupLabel: number;
   objectId: number;
-  text: string;
+  image: string;
   deliveredTo: SubscriberId[];
 }
 
@@ -21,23 +21,20 @@ interface StatusEvent {
   relay: string;
   connected: boolean;
   joined: boolean;
-  groupsPublished: number;
-  objectsPublished: number;
+  framesPublished: number;
   received: Record<SubscriberId, number>;
-  groups: GroupRecord[];
-  firstGroup: GroupRecord | null;
-  history: ObjectDelivery[];
+  frames: FrameRecord[];
+  history: FrameDelivery[];
 }
 
 interface PublishedEvent {
   type: "published";
   groupId: number;
   groupLabel: number;
-  objectCount: number;
-  groupsPublished: number;
-  objectsPublished: number;
+  image: string;
+  framesPublished: number;
   received: Record<SubscriberId, number>;
-  groups: GroupRecord[];
+  frames: FrameRecord[];
 }
 
 interface JoinedEvent {
@@ -51,7 +48,7 @@ interface ReceivedEvent {
   groupId: number;
   groupLabel: number;
   objectId: number;
-  text: string;
+  image: string;
   subscriber: SubscriberId;
   deliveredTo: SubscriberId[];
   received: Record<SubscriberId, number>;
@@ -61,8 +58,9 @@ interface FetchedEvent {
   type: "fetched";
   groupId: number;
   groupLabel: number;
+  image: string;
   objectCount: number;
-  objects: ObjectDelivery[];
+  objects: FrameDelivery[];
   received: Record<SubscriberId, number>;
 }
 
@@ -74,19 +72,15 @@ type ServerEvent =
   | FetchedEvent;
 
 const SUBSCRIBERS: SubscriberId[] = ["A", "B"];
-const MAX_GROUP_OBJECTS = 8;
 
-const form = document.getElementById("publish-form") as HTMLFormElement;
-const input = document.getElementById("group-input") as HTMLTextAreaElement;
-const sendButton = document.getElementById("send-button") as HTMLButtonElement;
-const errorEl = document.getElementById("publish-error")!;
-const groupsPublishedEl = document.getElementById("groups-published")!;
-const objectsPublishedEl = document.getElementById("objects-published")!;
-const lastGroupEl = document.getElementById("last-group")!;
+const publishButton = document.getElementById("publish-button") as HTMLButtonElement;
+const publishErrorEl = document.getElementById("publish-error")!;
+const previewEl = document.getElementById("publisher-preview")!;
+const framesPublishedEl = document.getElementById("frames-published")!;
 const relayStateEl = document.getElementById("relay-state")!;
 const relayDot = document.getElementById("relay-dot")!;
 const relayAddressEl = document.getElementById("relay-address")!;
-const relayGroupsEl = document.getElementById("relay-groups")!;
+const relayFramesEl = document.getElementById("relay-frames")!;
 const joinButton = document.getElementById("join-button") as HTMLButtonElement;
 const joinStatusEl = document.getElementById("join-status")!;
 const fetchButton = document.getElementById("fetch-button") as HTMLButtonElement;
@@ -101,8 +95,8 @@ const messageLists: Record<SubscriberId, HTMLUListElement> = {
   B: document.getElementById("messages-B") as HTMLUListElement,
 };
 
-let deliveryHistory: ObjectDelivery[] = [];
-let groups: GroupRecord[] = [];
+let deliveryHistory: FrameDelivery[] = [];
+let frames: FrameRecord[] = [];
 let joined = false;
 
 renderLessonNav(window.location.pathname);
@@ -115,24 +109,37 @@ function setRelayState(connected: boolean, address?: string): void {
 }
 
 function renderCounts(
-  groupsPublished: number,
-  objectsPublished: number,
+  framesPublished: number,
   received: Record<SubscriberId, number>,
 ): void {
-  groupsPublishedEl.textContent = String(groupsPublished);
-  objectsPublishedEl.textContent = String(objectsPublished);
+  framesPublishedEl.textContent = String(framesPublished);
   for (const id of SUBSCRIBERS) {
     receivedEls[id].textContent = String(received[id]);
   }
 }
 
-function renderGroups(): void {
-  if (groups.length === 0) {
-    relayGroupsEl.textContent = "No groups published yet.";
+function renderPreview(image: string | undefined): void {
+  if (!image) {
+    const empty = document.createElement("p");
+    empty.className = "preview-empty";
+    empty.textContent = "No frames published yet.";
+    previewEl.replaceChildren(empty);
     return;
   }
-  relayGroupsEl.textContent = `Published groups: ${groups
-    .map((group) => `G${group.groupLabel} (${group.objectCount})`)
+  const img = document.createElement("img");
+  img.className = "frame-thumb";
+  img.src = image;
+  img.alt = "Latest published frame";
+  previewEl.replaceChildren(img);
+}
+
+function renderFrames(): void {
+  if (frames.length === 0) {
+    relayFramesEl.textContent = "No frames published yet.";
+    return;
+  }
+  relayFramesEl.textContent = `Published frames: ${frames
+    .map((frame) => `G${frame.groupLabel}`)
     .join(", ")}`;
 }
 
@@ -140,13 +147,13 @@ function renderControls(): void {
   joinButton.disabled = joined;
   joinButton.textContent = joined ? "Joined" : "Join late";
   joinStatusEl.textContent = joined
-    ? "Subscriber B joined after earlier groups."
+    ? "Subscriber B joined after earlier frames."
     : "Subscriber B is not subscribed yet.";
-  const firstGroup = groups[0];
-  fetchButton.disabled = !joined || !firstGroup;
-  fetchButton.textContent = firstGroup
-    ? `Fetch cached G${firstGroup.groupLabel}`
-    : "Fetch cached group";
+  const firstFrame = frames[0];
+  fetchButton.disabled = !joined || !firstFrame;
+  fetchButton.textContent = firstFrame
+    ? `Fetch cached G${firstFrame.groupLabel}`
+    : "Fetch cached frame";
 }
 
 function renderMessages(): void {
@@ -159,9 +166,9 @@ function renderMessages(): void {
       if (id === "B" && !joined) {
         empty.textContent = "Not subscribed yet.";
       } else if (id === "B") {
-        empty.textContent = "Joined late. Waiting for new Objects...";
+        empty.textContent = "Joined late. Waiting for new frames...";
       } else {
-        empty.textContent = "Waiting for a group...";
+        empty.textContent = "Waiting for a frame...";
       }
       list.replaceChildren(empty);
       continue;
@@ -169,13 +176,15 @@ function renderMessages(): void {
     list.replaceChildren(
       ...entries.map((entry) => {
         const item = document.createElement("li");
-        const tag = document.createElement("span");
-        tag.className = "object-tag";
-        tag.textContent = `G${entry.groupLabel} · O${entry.objectId}`;
-        const text = document.createElement("span");
-        text.className = "message-text";
-        text.textContent = entry.text;
-        item.append(tag, text);
+        item.className = "frame-entry";
+        const meta = document.createElement("span");
+        meta.className = "frame-meta";
+        meta.textContent = `G${entry.groupLabel} · O${entry.objectId}`;
+        const img = document.createElement("img");
+        img.className = "frame-thumb";
+        img.src = entry.image;
+        img.alt = `Frame ${entry.groupLabel}`;
+        item.append(meta, img);
         return item;
       }),
     );
@@ -187,13 +196,13 @@ function upsertEntry(
   groupId: number,
   groupLabel: number,
   objectId: number,
-  text: string,
-): ObjectDelivery {
+  image: string,
+): FrameDelivery {
   let entry = deliveryHistory.find(
     (item) => item.groupId === groupId && item.objectId === objectId,
   );
   if (!entry) {
-    entry = { groupId, groupLabel, objectId, text, deliveredTo: [] };
+    entry = { groupId, groupLabel, objectId, image, deliveredTo: [] };
     deliveryHistory.push(entry);
     deliveryHistory.sort(
       (a, b) => a.groupId - b.groupId || a.objectId - b.objectId,
@@ -203,7 +212,7 @@ function upsertEntry(
   return entry;
 }
 
-function addDelivered(entry: ObjectDelivery, subscribers: SubscriberId[]): void {
+function addDelivered(entry: FrameDelivery, subscribers: SubscriberId[]): void {
   for (const id of subscribers) {
     if (!entry.deliveredTo.includes(id)) entry.deliveredTo.push(id);
   }
@@ -212,28 +221,21 @@ function addDelivered(entry: ObjectDelivery, subscribers: SubscriberId[]): void 
 function handleEvent(message: ServerEvent): void {
   if (message.type === "status") {
     joined = message.joined;
-    groups = message.groups;
+    frames = message.frames;
     deliveryHistory = message.history;
     setRelayState(message.connected, message.relay);
-    renderCounts(message.groupsPublished, message.objectsPublished, message.received);
-    const last = groups.at(-1);
-    lastGroupEl.textContent = last
-      ? `Last group: G${last.groupLabel} (${last.objectCount} object${
-          last.objectCount === 1 ? "" : "s"
-        })`
-      : "";
-    renderGroups();
+    renderCounts(message.framesPublished, message.received);
+    renderPreview(frames.at(-1)?.image);
+    renderFrames();
     renderControls();
     renderMessages();
     return;
   }
   if (message.type === "published") {
-    groups = message.groups;
-    renderCounts(message.groupsPublished, message.objectsPublished, message.received);
-    lastGroupEl.textContent = `Last group: G${message.groupLabel} (${message.objectCount} object${
-      message.objectCount === 1 ? "" : "s"
-    })`;
-    renderGroups();
+    frames = message.frames;
+    renderCounts(message.framesPublished, message.received);
+    renderPreview(message.image);
+    renderFrames();
     renderControls();
     return;
   }
@@ -251,7 +253,7 @@ function handleEvent(message: ServerEvent): void {
       message.groupId,
       message.groupLabel,
       message.objectId,
-      message.text,
+      message.image,
     );
     addDelivered(entry, [...message.deliveredTo, message.subscriber]);
     renderMessages();
@@ -266,7 +268,7 @@ function handleEvent(message: ServerEvent): void {
         object.groupId,
         object.groupLabel,
         object.objectId,
-        object.text,
+        object.image,
       );
       addDelivered(entry, object.deliveredTo);
     }
@@ -281,45 +283,26 @@ function handleEvent(message: ServerEvent): void {
   }
 }
 
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const objects = input.value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  if (objects.length === 0) {
-    errorEl.textContent = "Add at least one message (one per line).";
-    return;
-  }
-  if (objects.length > MAX_GROUP_OBJECTS) {
-    errorEl.textContent = `Use at most ${MAX_GROUP_OBJECTS} lines per group.`;
-    return;
-  }
-  sendButton.disabled = true;
-  errorEl.textContent = "";
+publishButton.addEventListener("click", () => {
+  publishButton.disabled = true;
+  publishErrorEl.textContent = "";
   void (async () => {
     try {
-      const response = await fetch("/api/lessons/3/publish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ objects }),
-      });
+      const response = await fetch("/api/lessons/3/publish", { method: "POST" });
       const result = (await response.json()) as { ok: boolean; error?: string };
       if (!response.ok || !result.ok) {
         throw new Error(result.error ?? `publish failed (${response.status})`);
       }
     } catch (error) {
-      errorEl.textContent = error instanceof Error ? error.message : String(error);
+      publishErrorEl.textContent = error instanceof Error ? error.message : String(error);
     } finally {
-      sendButton.disabled = false;
-      input.focus();
+      publishButton.disabled = false;
     }
   })();
 });
 
 joinButton.addEventListener("click", () => {
   joinButton.disabled = true;
-  const previousStatus = joinStatusEl.textContent;
   joinStatusEl.classList.remove("error");
   joinStatusEl.textContent = "Joining...";
   void (async () => {
@@ -335,9 +318,6 @@ joinButton.addEventListener("click", () => {
       joinStatusEl.textContent = error instanceof Error ? error.message : String(error);
       joinButton.disabled = false;
       return;
-    }
-    if (joinStatusEl.textContent === "Joining...") {
-      joinStatusEl.textContent = previousStatus;
     }
     renderControls();
     renderMessages();
@@ -374,7 +354,8 @@ events.onerror = () => {
 };
 
 setRelayState(false);
-renderCounts(0, 0, { A: 0, B: 0 });
-renderGroups();
+renderCounts(0, { A: 0, B: 0 });
+renderPreview(undefined);
+renderFrames();
 renderControls();
 renderMessages();
