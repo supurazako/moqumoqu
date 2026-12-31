@@ -13,6 +13,12 @@
       <span id="bridgeTarget" class="bridge-target"></span>
     </div>
     <div class="controls">
+      <select id="templateSelect" class="template-select" aria-label="Load template">
+        <option value="">Templates</option>
+        <option value="hello">Message board</option>
+        <option value="two-buttons">Two buttons</option>
+        <option value="echo">Echo console</option>
+      </select>
       <button id="run" class="primary" type="button">Run</button>
       <button id="stop" type="button" disabled>Stop</button>
       <span class="divider" aria-hidden="true"></span>
@@ -27,18 +33,38 @@
   <main>
     <div id="blocklyDiv"></div>
     <aside class="side">
-      <section class="panel output-panel">
-        <h2>Output</h2>
-        <div id="output" class="output" role="log" aria-live="polite"></div>
+      <section class="panel stage-panel">
+        <h2>Stage</h2>
+        <div id="stageHost" class="stage-host"></div>
       </section>
-      <section class="panel code-panel">
-        <h2>Generated JavaScript</h2>
-        <pre id="code" class="code"></pre>
+      <section class="panel workspace-panel">
+        <div class="tabs" role="tablist">
+          <button class="tab active" type="button" role="tab" aria-selected="true" data-tab="components">Components</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="code">Code</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="output">Output</button>
+        </div>
+        <div class="tab-panel active" data-tab-panel="components">
+          <div class="component-actions">
+            <button id="addLabel" type="button">+ Label</button>
+            <button id="addButton" type="button">+ Button</button>
+          </div>
+          <div id="componentList" class="component-list"></div>
+        </div>
+        <div class="tab-panel" data-tab-panel="code">
+          <pre id="code" class="code"></pre>
+        </div>
+        <div class="tab-panel" data-tab-panel="output">
+          <div class="output-toolbar">
+            <button id="clearOutput" type="button">Clear</button>
+            <label class="pause-toggle"><input id="pauseOutput" type="checkbox"> Pause</label>
+            <span id="pausedCount" class="paused-count"></span>
+          </div>
+          <div id="output" class="output" role="log" aria-live="polite"></div>
+        </div>
       </section>
     </aside>
   </main>
 
-  <div id="runtimeHost" hidden></div>
   <script src="vendor/blockly.min.js"></script>
   <script src="main.js"></script>
 </body>

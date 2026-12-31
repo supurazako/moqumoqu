@@ -47,7 +47,7 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 360px;
+  max-width: 300px;
 }
 
 .controls {
@@ -76,6 +76,16 @@ button.primary {
 button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.template-select {
+  border: 0;
+  border-radius: 999px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  background: #e0e7ff;
+  color: #312e81;
 }
 
 .divider {
@@ -111,7 +121,7 @@ main {
 }
 
 .side {
-  flex: 0 0 420px;
+  flex: 0 0 430px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -131,7 +141,7 @@ main {
 
 .panel h2 {
   margin: 0;
-  padding: 9px 12px;
+  padding: 8px 12px;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -141,28 +151,190 @@ main {
   border-bottom: 1px solid #334155;
 }
 
-.output-panel {
-  flex: 0 0 210px;
+.stage-panel {
+  flex: 0 0 224px;
 }
 
-.code-panel {
+.stage-host {
   flex: 1 1 auto;
+  min-height: 0;
+  background: #f8fafc;
 }
 
-.output,
+.stage-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #f8fafc;
+}
+
+.workspace-panel {
+  flex: 1 1 auto;
+  background: #0f172a;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px 0;
+  background: #1e293b;
+  border-bottom: 1px solid #334155;
+}
+
+.tab {
+  border-radius: 8px 8px 0 0;
+  padding: 7px 12px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tab.active {
+  background: #0f172a;
+  color: #f1f5f9;
+}
+
+.tab-panel {
+  display: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.tab-panel.active {
+  display: flex;
+}
+
+.component-actions {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #1e293b;
+}
+
+.component-actions button {
+  padding: 6px 12px;
+  font-size: 12px;
+  background: #334155;
+  color: #e2e8f0;
+}
+
+.component-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+}
+
+.component-empty {
+  color: #94a3b8;
+  font-size: 12px;
+  padding: 8px 2px;
+}
+
+.component-row {
+  display: grid;
+  grid-template-columns: 62px 1fr 26px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.component-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 6px;
+  border-radius: 6px;
+  text-align: center;
+  color: #ddd6fe;
+  background: #4c1d95;
+}
+
+.component-id.button {
+  color: #bfdbfe;
+  background: #1e3a8a;
+}
+
+.component-row input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: #e2e8f0;
+  background: #1e293b;
+}
+
+.component-row input:focus {
+  outline: 2px solid #818cf8;
+  outline-offset: 1px;
+}
+
+.icon-button {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+  border-radius: 6px;
+  background: #334155;
+  color: #fca5a5;
+}
+
 .code {
   margin: 0;
   padding: 10px 12px;
+  flex: 1 1 auto;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.output-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #1e293b;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.output-toolbar button {
+  padding: 4px 10px;
+  font-size: 11px;
+  background: #334155;
+  color: #e2e8f0;
+}
+
+.pause-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.paused-count {
+  color: #fbbf24;
+  font-size: 11px;
+}
+
+.output {
+  margin: 0;
+  padding: 10px 12px;
+  flex: 1 1 auto;
   overflow: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.output {
-  flex: 1 1 auto;
 }
 
 .output .line {
@@ -178,21 +350,16 @@ main {
   color: #64748b;
 }
 
-.code {
-  flex: 1 1 auto;
-  white-space: pre;
-}
-
 @media (max-width: 960px) {
   main {
     flex-direction: column;
   }
 
   .side {
-    flex: 0 0 280px;
+    flex: 0 0 340px;
   }
 
-  .output-panel {
-    flex: 0 0 110px;
+  .stage-panel {
+    flex: 0 0 160px;
   }
 }

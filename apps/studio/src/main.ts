@@ -1,13 +1,29 @@
 declare const Blockly: any;
 
+interface StudioComponent {
+  id: string;
+  type: "label" | "button";
+  text: string;
+}
+
+interface StudioProject {
+  version: 2;
+  workspace: unknown;
+  components: StudioComponent[];
+}
+
+type TemplateId = "hello" | "two-buttons" | "echo";
+
 interface RunOutputMessage {
   type?: string;
   text?: unknown;
 }
 
-const STORAGE_KEY = "moqumoqu-studio-project-v1";
+const STORAGE_KEY = "moqumoqu-studio-project-v2";
 const ORDER_ATOMIC = 0;
 const ORDER_NONE = 99;
+const DEFAULT_NAMESPACE = "moqumoqu";
+const DEFAULT_TRACK = "vpl";
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -49,16 +65,25 @@ function displayBridgeUrl(url: string): string {
 
 const BRIDGE_URL = bridgeUrlFromPage();
 const bridgeTarget = byId<HTMLElement>("bridgeTarget");
+const stageHost = byId<HTMLDivElement>("stageHost");
+const componentList = byId<HTMLDivElement>("componentList");
+const addLabelButton = byId<HTMLButtonElement>("addLabel");
+const addButtonButton = byId<HTMLButtonElement>("addButton");
+const templateSelect = byId<HTMLSelectElement>("templateSelect");
 const outputElement = byId<HTMLDivElement>("output");
+const clearOutputButton = byId<HTMLButtonElement>("clearOutput");
+const pauseOutputCheckbox = byId<HTMLInputElement>("pauseOutput");
+const pausedCount = byId<HTMLSpanElement>("pausedCount");
 const codeElement = byId<HTMLPreElement>("code");
 const runtimeStatus = byId<HTMLSpanElement>("runtimeStatus");
-const runtimeHost = byId<HTMLDivElement>("runtimeHost");
 const runButton = byId<HTMLButtonElement>("run");
 const stopButton = byId<HTMLButtonElement>("stop");
 const newButton = byId<HTMLButtonElement>("newProject");
 const saveButton = byId<HTMLButtonElement>("saveProject");
 const loadButton = byId<HTMLButtonElement>("loadProject");
 const loadFileInput = byId<HTMLInputElement>("loadFile");
+const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".tab"));
+const tabPanels = Array.from(document.querySelectorAll<HTMLElement>(".tab-panel"));
 
 bridgeTarget.textContent = displayBridgeUrl(BRIDGE_URL);
 bridgeTarget.title = displayBridgeUrl(BRIDGE_URL);
@@ -74,13 +99,59 @@ if (!jsGenerator) {
   throw new Error("Blockly JavaScript generator failed to load");
 }
 
+let components: StudioComponent[] = [];
+let loading = true;
+let saveTimer: number | undefined;
+let currentCode = "";
+let outputPaused = false;
+let pausedLines: Array<{ text: string; isError: boolean }> = [];
+let isRunning = false;
+let stageFrame: HTMLIFrameElement | null = null;
+let activeRunCode: string | null = null;
+
+function cloneComponents(list: StudioComponent[]): StudioComponent[] {
+  return list.map((component) => ({ ...component }));
+}
+
+function helloComponents(): StudioComponent[] {
+  return [
+    { id: "label1", type: "label", text: "Hello MOQ from Studio" },
+    { id: "button1", type: "button", text: "Send hello" },
+  ];
+}
+
+function twoButtonComponents(): StudioComponent[] {
+  return [
+    { id: "label1", type: "label", text: "Last message" },
+    { id: "button1", type: "button", text: "Hello" },
+    { id: "button2", type: "button", text: "Bye" },
+  ];
+}
+
+function echoComponents(): StudioComponent[] {
+  return [
+    { id: "label1", type: "label", text: "Waiting for message" },
+    { id: "button1", type: "button", text: "Send ping" },
+  ];
+}
+
+function componentOptions(type?: "label" | "button"): [string, string][] {
+  const matching = type
+    ? components.filter((component) => component.type === type)
+    : components;
+  if (matching.length === 0) {
+    return [["(no component)", ""]];
+  }
+  return matching.map((component) => [component.id, component.id]);
+}
+
 const blockDefinitions = [
   {
     type: "studio_publish",
     message0: "publish namespace %1 track %2 text %3",
     args0: [
-      { type: "field_input", name: "NAMESPACE", text: "moqumoqu" },
-      { type: "field_input", name: "TRACK", text: "vpl" },
+      { type: "field_input", name: "NAMESPACE", text: DEFAULT_NAMESPACE },
+      { type: "field_input", name: "TRACK", text: DEFAULT_TRACK },
       { type: "field_input", name: "TEXT", text: "Hello MOQ from Studio" },
     ],
     previousStatement: null,
@@ -92,8 +163,8 @@ const blockDefinitions = [
     type: "studio_subscribe",
     message0: "subscribe namespace %1 track %2",
     args0: [
-      { type: "field_input", name: "NAMESPACE", text: "moqumoqu" },
-      { type: "field_input", name: "TRACK", text: "vpl" },
+      { type: "field_input", name: "NAMESPACE", text: DEFAULT_NAMESPACE },
+      { type: "field_input", name: "TRACK", text: DEFAULT_TRACK },
     ],
     previousStatement: null,
     nextStatement: null,
@@ -104,8 +175,8 @@ const blockDefinitions = [
     type: "studio_on_message",
     message0: "when message arrives on namespace %1 track %2 %3",
     args0: [
-      { type: "field_input", name: "NAMESPACE", text: "moqumoqu" },
-      { type: "field_input", name: "TRACK", text: "vpl" },
+      { type: "field_input", name: "NAMESPACE", text: DEFAULT_NAMESPACE },
+      { type: "field_input", name: "TRACK", text: DEFAULT_TRACK },
       { type: "input_statement", name: "DO" },
     ],
     colour: 270,
@@ -131,6 +202,43 @@ const blockDefinitions = [
   },
 ];
 Blockly.common.defineBlocksWithJsonArray(blockDefinitions);
+
+Blockly.Blocks["studio_set_text"] = {
+  init(this: any): void {
+    this.appendDummyInput()
+      .appendField("set")
+      .appendField(new Blockly.FieldDropdown(() => componentOptions()), "COMPONENT")
+      .appendField("text to");
+    this.appendValueInput("VALUE").setCheck("String");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setColour(270);
+    this.setTooltip("Set the text of a label or button");
+  },
+};
+
+Blockly.Blocks["studio_on_click"] = {
+  init(this: any): void {
+    this.appendDummyInput()
+      .appendField("when")
+      .appendField(new Blockly.FieldDropdown(() => componentOptions("button")), "COMPONENT")
+      .appendField("clicked");
+    this.appendStatementInput("DO");
+    this.setColour(270);
+    this.setTooltip("Run these blocks when the button is clicked");
+  },
+};
+
+Blockly.Blocks["studio_get_text"] = {
+  init(this: any): void {
+    this.appendDummyInput()
+      .appendField(new Blockly.FieldDropdown(() => componentOptions()), "COMPONENT")
+      .appendField("text");
+    this.setOutput(true, "String");
+    this.setColour(270);
+    this.setTooltip("Get the current text of a label or button");
+  },
+};
 
 function quote(value: unknown): string {
   return JSON.stringify(String(value ?? ""));
@@ -173,6 +281,23 @@ registerGenerator("studio_message_text", () => {
   return ["lastMessage", ORDER_ATOMIC];
 });
 
+registerGenerator("studio_set_text", (block) => {
+  const component = quote(block.getFieldValue("COMPONENT"));
+  const value = jsGenerator.valueToCode(block, "VALUE", ORDER_NONE) || "''";
+  return `ui.setText(${component}, ${value});\n`;
+});
+
+registerGenerator("studio_on_click", (block) => {
+  const component = quote(block.getFieldValue("COMPONENT"));
+  const childCode = jsGenerator.statementToCode(block, "DO");
+  return `ui.onClick(${component}, () => {\n${childCode}});\n`;
+});
+
+registerGenerator("studio_get_text", (block) => {
+  const component = quote(block.getFieldValue("COMPONENT"));
+  return [`ui.getText(${component})`, ORDER_ATOMIC];
+});
+
 const toolbox = {
   kind: "categoryToolbox",
   contents: [
@@ -185,6 +310,16 @@ const toolbox = {
         { kind: "block", type: "studio_subscribe" },
         { kind: "block", type: "studio_on_message" },
         { kind: "block", type: "studio_message_text" },
+      ],
+    },
+    {
+      kind: "category",
+      name: "UI",
+      colour: "290",
+      contents: [
+        { kind: "block", type: "studio_set_text" },
+        { kind: "block", type: "studio_on_click" },
+        { kind: "block", type: "studio_get_text" },
       ],
     },
     {
@@ -270,41 +405,208 @@ function newBlock(type: string, fields?: Record<string, string>): any {
   return block;
 }
 
-function attachText(block: any, inputName: string, text: string): void {
+function makeSayText(text: string): any {
+  const say = newBlock("studio_say");
   const textBlock = newBlock("text", { TEXT: text });
-  block.getInput(inputName).connection.connect(textBlock.outputConnection);
+  say.getInput("VALUE").connection.connect(textBlock.outputConnection);
+  return say;
 }
 
-function createInitialWorkspace(): void {
-  const subscribe = newBlock("studio_subscribe", {
-    NAMESPACE: "moqumoqu",
-    TRACK: "vpl",
-  });
-  const sayHello = newBlock("studio_say");
-  const publish = newBlock("studio_publish", {
-    NAMESPACE: "moqumoqu",
-    TRACK: "vpl",
-    TEXT: "Hello MOQ from Studio",
-  });
-  attachText(sayHello, "VALUE", "Hello MOQ from Studio");
-  subscribe.nextConnection.connect(sayHello.previousConnection);
-  sayHello.nextConnection.connect(publish.previousConnection);
-  subscribe.moveBy(40, 40);
-
-  const onMessage = newBlock("studio_on_message", {
-    NAMESPACE: "moqumoqu",
-    TRACK: "vpl",
-  });
-  const sayMessage = newBlock("studio_say");
-  const messageText = newBlock("studio_message_text");
-  sayMessage.getInput("VALUE").connection.connect(messageText.outputConnection);
-  onMessage.getInput("DO").connection.connect(sayMessage.previousConnection);
-  onMessage.moveBy(40, 380);
+function makeSetText(componentId: string, value: any): any {
+  const block = newBlock("studio_set_text");
+  block.setFieldValue(componentId, "COMPONENT");
+  block.getInput("VALUE").connection.connect(value.outputConnection);
+  return block;
 }
 
-let loading = true;
-let saveTimer: number | undefined;
-let currentCode = "";
+function attachDo(parent: any, first: any): void {
+  parent.getInput("DO").connection.connect(first.previousConnection);
+}
+
+function applyTemplate(templateId: TemplateId, persist: boolean = true): void {
+  if (isRunning) {
+    stopRuntime();
+  }
+  loading = true;
+  Blockly.Events.disable();
+  try {
+    workspace.clear();
+    if (templateId === "two-buttons") {
+      components = cloneComponents(twoButtonComponents());
+    } else if (templateId === "echo") {
+      components = cloneComponents(echoComponents());
+    } else {
+      components = cloneComponents(helloComponents());
+    }
+
+    const subscribe = newBlock("studio_subscribe", {
+      NAMESPACE: DEFAULT_NAMESPACE,
+      TRACK: DEFAULT_TRACK,
+    });
+    subscribe.moveBy(40, 30);
+
+    const onMessage = newBlock("studio_on_message", {
+      NAMESPACE: DEFAULT_NAMESPACE,
+      TRACK: DEFAULT_TRACK,
+    });
+    if (templateId === "echo") {
+      const sayMessage = newBlock("studio_say");
+      const messageForSay = newBlock("studio_message_text");
+      sayMessage.getInput("VALUE").connection.connect(messageForSay.outputConnection);
+      const setLabel = makeSetText("label1", newBlock("studio_message_text"));
+      sayMessage.nextConnection.connect(setLabel.previousConnection);
+      attachDo(onMessage, sayMessage);
+    } else {
+      const setLabel = makeSetText("label1", newBlock("studio_message_text"));
+      attachDo(onMessage, setLabel);
+    }
+    onMessage.moveBy(20, 160);
+
+    if (templateId === "two-buttons") {
+      const onClickOne = newBlock("studio_on_click");
+      onClickOne.setFieldValue("button1", "COMPONENT");
+      attachDo(
+        onClickOne,
+        newBlock("studio_publish", {
+          NAMESPACE: DEFAULT_NAMESPACE,
+          TRACK: DEFAULT_TRACK,
+          TEXT: "Hello",
+        })
+      );
+      onClickOne.moveBy(20, 340);
+
+      const onClickTwo = newBlock("studio_on_click");
+      onClickTwo.setFieldValue("button2", "COMPONENT");
+      attachDo(
+        onClickTwo,
+        newBlock("studio_publish", {
+          NAMESPACE: DEFAULT_NAMESPACE,
+          TRACK: DEFAULT_TRACK,
+          TEXT: "Bye",
+        })
+      );
+      onClickTwo.moveBy(20, 470);
+    } else {
+      const onClick = newBlock("studio_on_click");
+      onClick.setFieldValue("button1", "COMPONENT");
+      const message = templateId === "echo" ? "ping" : "Hello MOQ from Studio";
+      attachDo(
+        onClick,
+        newBlock("studio_publish", {
+          NAMESPACE: DEFAULT_NAMESPACE,
+          TRACK: DEFAULT_TRACK,
+          TEXT: message,
+        })
+      );
+      onClick.moveBy(20, 340);
+    }
+  } finally {
+    Blockly.Events.enable();
+  }
+  loading = false;
+  renderComponentList();
+  updateCodePreview();
+  sendStagePreview();
+  if (persist) {
+    saveLocal();
+  }
+}
+
+function renderComponentList(): void {
+  componentList.replaceChildren();
+  if (components.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "component-empty";
+    empty.textContent = "No components yet.";
+    componentList.appendChild(empty);
+    return;
+  }
+  for (const component of components) {
+    const row = document.createElement("div");
+    row.className = "component-row";
+
+    const id = document.createElement("span");
+    id.className = component.type === "button" ? "component-id button" : "component-id";
+    id.textContent = component.id;
+    id.title = component.type;
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = component.text;
+    input.setAttribute("aria-label", "Text for " + component.id);
+    input.addEventListener("input", () => {
+      component.text = input.value;
+      scheduleSave();
+      sendStagePreview();
+    });
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "icon-button";
+    remove.textContent = "×";
+    remove.title = "Remove " + component.id;
+    remove.setAttribute("aria-label", "Remove " + component.id);
+    remove.addEventListener("click", () => removeComponent(component.id));
+
+    row.append(id, input, remove);
+    componentList.appendChild(row);
+  }
+}
+
+function nextComponentId(type: "label" | "button"): string {
+  let index = 1;
+  while (components.some((component) => component.id === type + index)) {
+    index += 1;
+  }
+  return type + index;
+}
+
+function addComponent(type: "label" | "button"): void {
+  const id = nextComponentId(type);
+  components.push({
+    id,
+    type,
+    text: type === "label" ? "New label" : "Button",
+  });
+  renderComponentList();
+  scheduleSave();
+  sendStagePreview();
+}
+
+function removeComponent(id: string): void {
+  components = components.filter((component) => component.id !== id);
+  renderComponentList();
+  scheduleSave();
+  sendStagePreview();
+}
+
+function serializeProject(): StudioProject {
+  return {
+    version: 2,
+    workspace: Blockly.serialization.workspaces.save(workspace),
+    components: cloneComponents(components),
+  };
+}
+
+function normalizeComponents(value: unknown): StudioComponent[] {
+  if (!Array.isArray(value)) {
+    return cloneComponents(helloComponents());
+  }
+  const result: StudioComponent[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const raw = item as { id?: unknown; type?: unknown; text?: unknown };
+    const type = raw.type === "button" ? "button" : raw.type === "label" ? "label" : null;
+    const id = String(raw.id ?? "").trim();
+    if (!type || !id) {
+      continue;
+    }
+    result.push({ id, type, text: String(raw.text ?? "") });
+  }
+  return result;
+}
 
 function generateCode(): string {
   const generated = jsGenerator.workspaceToCode(workspace) || "";
@@ -323,8 +625,7 @@ function updateCodePreview(): void {
 
 function saveLocal(): void {
   try {
-    const state = Blockly.serialization.workspaces.save(workspace);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeProject()));
   } catch (error) {
     console.warn("Failed to save project locally:", error);
   }
@@ -345,28 +646,57 @@ function updateFromWorkspace(): void {
   scheduleSave();
 }
 
+function loadProjectFromObject(parsed: any): boolean {
+  if (!parsed || typeof parsed !== "object") {
+    return false;
+  }
+  const legacyWorkspace = !parsed.version && parsed.blocks;
+  if (parsed.version === 2 && parsed.workspace) {
+    loading = true;
+    Blockly.Events.disable();
+    try {
+      components = normalizeComponents(parsed.components);
+      workspace.clear();
+      Blockly.serialization.workspaces.load(parsed.workspace, workspace);
+    } finally {
+      Blockly.Events.enable();
+    }
+    loading = false;
+    renderComponentList();
+    updateCodePreview();
+    sendStagePreview();
+    return true;
+  }
+  if (legacyWorkspace) {
+    loading = true;
+    Blockly.Events.disable();
+    try {
+      components = cloneComponents(helloComponents());
+      workspace.clear();
+      Blockly.serialization.workspaces.load(parsed, workspace);
+    } finally {
+      Blockly.Events.enable();
+    }
+    loading = false;
+    renderComponentList();
+    updateCodePreview();
+    sendStagePreview();
+    return true;
+  }
+  return false;
+}
+
 function loadStoredProject(): boolean {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
       return false;
     }
-    const state = JSON.parse(raw);
-    Blockly.serialization.workspaces.load(state, workspace);
-    return true;
+    return loadProjectFromObject(JSON.parse(raw));
   } catch (error) {
     console.warn("Failed to load stored project:", error);
     return false;
   }
-}
-
-function resetWorkspace(): void {
-  loading = true;
-  workspace.clear();
-  createInitialWorkspace();
-  loading = false;
-  updateCodePreview();
-  saveLocal();
 }
 
 workspace.addChangeListener((event: any) => {
@@ -377,12 +707,33 @@ workspace.addChangeListener((event: any) => {
 });
 
 if (!loadStoredProject()) {
-  createInitialWorkspace();
+  applyTemplate("hello", false);
 }
-loading = false;
-updateCodePreview();
 
-function appendOutput(text: string, isError: boolean = false): void {
+function selectTab(name: string): void {
+  for (const tab of tabs) {
+    const active = tab.dataset.tab === name;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+  for (const panel of tabPanels) {
+    panel.classList.toggle("active", panel.dataset.tabPanel === name);
+  }
+}
+
+for (const tab of tabs) {
+  tab.addEventListener("click", () => {
+    selectTab(tab.dataset.tab || "components");
+  });
+}
+
+function updatePausedCount(): void {
+  pausedCount.textContent = pausedLines.length > 0
+    ? "(" + pausedLines.length + " paused)"
+    : "";
+}
+
+function appendOutputLine(text: string, isError: boolean = false): void {
   const line = document.createElement("div");
   line.className = isError ? "line error" : "line";
   line.textContent = text;
@@ -393,17 +744,78 @@ function appendOutput(text: string, isError: boolean = false): void {
   outputElement.scrollTop = outputElement.scrollHeight;
 }
 
+function appendOutput(text: string, isError: boolean = false): void {
+  if (outputPaused) {
+    pausedLines.push({ text, isError });
+    while (pausedLines.length > 200) {
+      pausedLines.shift();
+    }
+    updatePausedCount();
+    return;
+  }
+  appendOutputLine(text, isError);
+}
+
 function setRuntimeStatus(text: string): void {
   runtimeStatus.textContent = text;
 }
 
-let runtimeFrame: HTMLIFrameElement | null = null;
+function postToStage(message: unknown): void {
+  if (!stageFrame || !stageFrame.contentWindow) {
+    return;
+  }
+  stageFrame.contentWindow.postMessage(message, "*");
+}
+
+function sendStagePreview(): void {
+  if (!isRunning) {
+    postToStage({
+      type: "preview",
+      components: cloneComponents(components),
+    });
+  }
+}
+
+function mountStage(runCode: string | null): void {
+  activeRunCode = runCode;
+  if (stageFrame) {
+    stageFrame.remove();
+    stageFrame = null;
+  }
+  const iframe = document.createElement("iframe");
+  iframe.className = "stage-frame";
+  iframe.src = "runtime.html";
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.title = "App preview";
+  stageFrame = iframe;
+  iframe.addEventListener("load", () => {
+    if (stageFrame !== iframe || !iframe.contentWindow) {
+      return;
+    }
+    if (activeRunCode !== null) {
+      iframe.contentWindow.postMessage(
+        {
+          type: "run",
+          bridgeUrl: BRIDGE_URL,
+          code: activeRunCode,
+          components: cloneComponents(components),
+        },
+        "*"
+      );
+    } else {
+      iframe.contentWindow.postMessage(
+        { type: "preview", components: cloneComponents(components) },
+        "*"
+      );
+    }
+  });
+  stageHost.replaceChildren(iframe);
+}
 
 function stopRuntime(appendMessage?: string): void {
-  if (runtimeFrame) {
-    runtimeFrame.remove();
-    runtimeFrame = null;
-  }
+  isRunning = false;
+  activeRunCode = null;
+  mountStage(null);
   runButton.disabled = false;
   stopButton.disabled = true;
   setRuntimeStatus("stopped");
@@ -413,35 +825,25 @@ function stopRuntime(appendMessage?: string): void {
 }
 
 function runApp(): void {
-  stopRuntime();
   updateCodePreview();
   if (!currentCode) {
-    appendOutput("Code generation failed; see the Generated JavaScript panel.", true);
+    selectTab("output");
+    appendOutput("Code generation failed; see the Code tab.", true);
     return;
   }
   outputElement.replaceChildren();
-  const iframe = document.createElement("iframe");
-  iframe.src = "runtime.html";
-  iframe.setAttribute("sandbox", "allow-scripts");
-  iframe.style.display = "none";
-  runtimeFrame = iframe;
+  pausedLines = [];
+  updatePausedCount();
+  selectTab("output");
+  isRunning = true;
   runButton.disabled = true;
   stopButton.disabled = false;
   setRuntimeStatus("starting");
-  iframe.addEventListener("load", () => {
-    if (runtimeFrame !== iframe || !iframe.contentWindow) {
-      return;
-    }
-    iframe.contentWindow.postMessage(
-      { type: "run", bridgeUrl: BRIDGE_URL, code: currentCode },
-      "*"
-    );
-  });
-  runtimeHost.appendChild(iframe);
+  mountStage(currentCode);
 }
 
 window.addEventListener("message", (event: MessageEvent) => {
-  if (!runtimeFrame || event.source !== runtimeFrame.contentWindow) {
+  if (!stageFrame || event.source !== stageFrame.contentWindow) {
     return;
   }
   const data = event.data as RunOutputMessage | null;
@@ -460,15 +862,29 @@ window.addEventListener("message", (event: MessageEvent) => {
 runButton.addEventListener("click", runApp);
 stopButton.addEventListener("click", () => stopRuntime("Stopped."));
 
+addLabelButton.addEventListener("click", () => addComponent("label"));
+addButtonButton.addEventListener("click", () => addComponent("button"));
+
 newButton.addEventListener("click", () => {
   if (window.confirm("Reset the current project?")) {
-    resetWorkspace();
+    applyTemplate("hello");
   }
 });
 
+templateSelect.addEventListener("change", () => {
+  const value = templateSelect.value as TemplateId | "";
+  templateSelect.value = "";
+  if (!value) {
+    return;
+  }
+  if (!window.confirm("Replace the current project with this template?")) {
+    return;
+  }
+  applyTemplate(value);
+});
+
 saveButton.addEventListener("click", () => {
-  const state = Blockly.serialization.workspaces.save(workspace);
-  const blob = new Blob([JSON.stringify(state, null, 2) + "\n"], {
+  const blob = new Blob([JSON.stringify(serializeProject(), null, 2) + "\n"], {
     type: "application/json",
   });
   const url = URL.createObjectURL(blob);
@@ -492,11 +908,39 @@ loadFileInput.addEventListener("change", async () => {
     return;
   }
   try {
-    const state = JSON.parse(await file.text());
-    Blockly.serialization.workspaces.load(state, workspace);
-    updateCodePreview();
+    if (isRunning) {
+      stopRuntime();
+    }
+    const parsed = JSON.parse(await file.text());
+    if (!loadProjectFromObject(parsed)) {
+      throw new Error("not a Studio project file");
+    }
     saveLocal();
   } catch (error) {
+    selectTab("output");
     appendOutput("Failed to load project: " + String(error), true);
   }
 });
+
+clearOutputButton.addEventListener("click", () => {
+  outputElement.replaceChildren();
+  pausedLines = [];
+  updatePausedCount();
+});
+
+pauseOutputCheckbox.addEventListener("change", () => {
+  outputPaused = pauseOutputCheckbox.checked;
+  if (!outputPaused && pausedLines.length > 0) {
+    const lines = pausedLines;
+    pausedLines = [];
+    updatePausedCount();
+    for (const line of lines) {
+      appendOutputLine(line.text, line.isError);
+    }
+  } else {
+    updatePausedCount();
+  }
+});
+
+selectTab("components");
+mountStage(null);

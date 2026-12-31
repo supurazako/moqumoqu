@@ -8,14 +8,21 @@ full Blockly workspace and runs it in a sandboxed iframe connected to
 
 - Blockly with MOQ blocks plus standard Logic / Loops / Math / Text / Variables
   / Functions blocks
+- Stage preview with `label` and `button` components
+- Components tab to add/remove components and edit their text
 - MOQ blocks:
   - `publish namespace ... track ... text ...`
   - `subscribe namespace ... track ...`
   - `when message arrives on namespace ... track ...`
   - `message text`
-- `Output` blocks (`say ...`, `message text`) that write to the Studio Output
-  panel
-- Generated JavaScript preview
+- UI blocks:
+  - `set <component> text to ...`
+  - `when <button> clicked`
+  - `<component> text`
+- Output blocks (`say ...`) that write to the Studio Output panel
+- Generated JavaScript preview in the Code tab
+- Output tab with Clear and Pause
+- Starter templates: Message board, Two buttons, Echo console
 - Run / Stop execution in a sandboxed iframe (`sandbox="allow-scripts"`)
 - Project auto-save to `localStorage`, plus Save / Load JSON and New project
 - Blockly is bundled locally (`public/vendor/blockly.min.js`) so Studio does
@@ -69,19 +76,25 @@ in the header. For a remote browser, bind the bridge WebSocket listener with
 
 ## Runtime and sandbox
 
-Clicking **Run**:
+The Stage panel is a sandboxed `iframe` (`sandbox="allow-scripts"`) running
+`runtime.html`. While stopped it renders a design preview of the project's
+label and button components. Clicking **Run**:
 
 1. Generates JavaScript with Blockly's JavaScript generator.
-2. Creates a hidden `iframe` with `sandbox="allow-scripts"` and loads
-   `runtime.html`.
-3. Sends the generated code and bridge URL to the iframe.
-4. The iframe opens a WebSocket to `vpl-bridge` and executes the generated code
-   with `moq`, `say`, and `console` helpers.
+2. Replaces the Stage iframe with a fresh runtime.
+3. Sends the generated code, components, and bridge URL to the iframe.
+4. The iframe renders the components, opens a WebSocket to `vpl-bridge`, and
+   executes the generated code with `moq`, `ui`, `say`, and `console` helpers.
 
 Generated MOQ statements queue operations internally instead of using `await`,
 so they work inside standard Blockly function/procedure code. The iframe has an
-opaque origin and cannot access Studio's DOM or storage. `console.log`,
-`console.warn`, and `console.error` are forwarded to the Output panel.
+opaque origin and cannot access Studio's DOM or storage. Component clicks stay
+inside the iframe. `console.log`, `console.warn`, and `console.error` are
+forwarded to the Output panel.
+
+Project files use format version 2: `{ version: 2, workspace, components }`.
+Legacy workspace-only files are still accepted and receive the default
+components.
 
 Studio is currently a local development tool. Only run projects you trust:
 sandboxed code can still make network requests allowed by the browser.
@@ -97,11 +110,17 @@ moq.onMessage(namespace, track, (message) => {
   lastMessage = message;
   // generated handler blocks
 });
+ui.setText("label1", value);
+ui.onClick("button1", () => {
+  // generated click handler blocks
+});
+ui.getText("label1");
 say(value);
 ```
 
 `runtime.ts` implements `moq.publish`, `moq.subscribe`, `moq.onMessage`,
-`say`, and the `vpl-bridge` WebSocket JSON protocol.
+`ui.setText`, `ui.onClick`, `ui.getText`, `say`, component rendering, and the
+`vpl-bridge` WebSocket JSON protocol.
 
 ## Layout
 
@@ -124,7 +143,8 @@ apps/studio/
 
 ## Next steps
 
-- UI blocks / canvas for app builder output
+- Component properties panel and more components (input, canvas, colour)
+- Raw JavaScript escape hatch and standalone HTML export
 - Project sharing / export as standalone HTML
 - Runtime bridge URL UI (instead of query parameters)
 - Replace the local static server with serving from the release tooling or

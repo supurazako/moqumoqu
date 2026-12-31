@@ -15,6 +15,12 @@
     timer: number;
   }
 
+  interface StudioComponent {
+    id?: unknown;
+    type?: unknown;
+    text?: unknown;
+  }
+
   interface BridgeMessage {
     type?: string;
     namespace?: unknown;
@@ -27,8 +33,12 @@
     type?: string;
     bridgeUrl?: unknown;
     code?: unknown;
+    components?: unknown;
   }
 
+  const stage = document.getElementById("stage") as HTMLDivElement;
+  const elements = new Map<string, HTMLElement>();
+  const clickHandlers = new Map<string, Array<() => void>>();
   let socket: WebSocket | null = null;
   let pending: PendingRequest | null = null;
   let connectionPromise: Promise<void> = Promise.resolve();
@@ -71,6 +81,94 @@
   function say(value: unknown): void {
     post({ type: "output", text: formatValue(value) });
   }
+
+  function renderComponents(components: unknown): void {
+    const list = Array.isArray(components) ? (components as StudioComponent[]) : [];
+    elements.clear();
+    clickHandlers.clear();
+    stage.replaceChildren();
+    for (const component of list) {
+      if (!component || typeof component !== "object") {
+        continue;
+      }
+      const id = String(component.id ?? "");
+      if (!id) {
+        continue;
+      }
+      const text = String(component.text ?? "");
+      if (component.type === "button") {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "app-button";
+        button.dataset.id = id;
+        button.textContent = text;
+        button.addEventListener("click", () => {
+          const callbacks = clickHandlers.get(id);
+          if (!callbacks) {
+            return;
+          }
+          for (const callback of callbacks) {
+            try {
+              callback();
+            } catch (error) {
+              reportError(error);
+            }
+          }
+        });
+        elements.set(id, button);
+        stage.appendChild(button);
+      } else if (component.type === "label") {
+        const label = document.createElement("div");
+        label.className = "app-label";
+        label.dataset.id = id;
+        label.textContent = text;
+        elements.set(id, label);
+        stage.appendChild(label);
+      }
+    }
+    if (elements.size === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-stage";
+      empty.textContent = "Add a label or button in the Components tab.";
+      stage.appendChild(empty);
+    }
+  }
+
+  function missingComponent(id: unknown): void {
+    reportError(new Error("unknown component: " + String(id ?? "")));
+  }
+
+  const ui = {
+    setText(id: string, value: unknown): void {
+      const element = elements.get(id);
+      if (!element) {
+        missingComponent(id);
+        return;
+      }
+      element.textContent = formatValue(value);
+    },
+    getText(id: string): string {
+      const element = elements.get(id);
+      if (!element) {
+        missingComponent(id);
+        return "";
+      }
+      return element.textContent ?? "";
+    },
+    onClick(id: string, callback: unknown): void {
+      if (typeof callback !== "function") {
+        reportError(new Error("onClick needs a function"));
+        return;
+      }
+      if (!elements.has(id)) {
+        missingComponent(id);
+        return;
+      }
+      const callbacks = clickHandlers.get(id) ?? [];
+      callbacks.push(callback as () => void);
+      clickHandlers.set(id, callbacks);
+    },
+  };
 
   function handleSocketMessage(text: string): void {
     let data: BridgeMessage;
@@ -229,7 +327,16 @@
 
   window.addEventListener("message", (event: MessageEvent) => {
     const data = event.data as RunMessage | null;
-    if (!data || data.type !== "run" || started) {
+    if (!data || typeof data !== "object") {
+      return;
+    }
+    if (data.type === "preview") {
+      if (!started) {
+        renderComponents(data.components);
+      }
+      return;
+    }
+    if (data.type !== "run" || started) {
       return;
     }
     started = true;
@@ -237,6 +344,7 @@
       reportError(new Error("invalid run message"));
       return;
     }
+    renderComponents(data.components);
     const connection = connect(data.bridgeUrl);
     connectionPromise = connection;
     connection.catch(() => {});
@@ -253,8 +361,8 @@
     };
     try {
       const body = '"use strict";\nlet lastMessage = "";\n' + data.code + "\n";
-      const factory = new Function("moq", "say", body);
-      factory(moq, say);
+      const factory = new Function("moq", "say", "ui", body);
+      factory(moq, say, ui);
     } catch (error) {
       reportError(error);
     }
