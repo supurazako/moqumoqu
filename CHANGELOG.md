@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2 - 2026-12-31
+
+- UIFlow2 wrapper: replace raw connection errors with actionable
+  `vpl-bridge` host/IP/firewall guidance, return `disconnected` from
+  `bridge status` when unreachable, and report bridge token failures.
+- Re-embedded the updated wrapper in `Moqumoqu.m5b2` and the sample `.m5f2`
+  projects.
+- Release assets: publish the UIFlow2 and macOS arm64 bundles as 0.1.2; the
+  Arduino library remains 0.1.1.
+
 ## 0.1.1 - 2026-12-29
 
 - Arduino library: add `TextPublish` example (publish-only / button A).

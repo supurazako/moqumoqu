@@ -42,8 +42,8 @@ not speak MOQT directly yet.
 - [Blockly page](examples/vpl-demo/README.md)
 - [UIFlow2 custom blocks and samples](examples/vpl-demo/uiflow/README.md)
 - Release downloads:
-  - [UIFlow2 custom blocks and samples zip](https://github.com/supurazako/moqumoqu/releases/download/v0.1.1/Moqumoqu-UIFlow-0.1.1.zip)
-  - [macOS Apple Silicon local stack (relay + vpl-bridge)](https://github.com/supurazako/moqumoqu/releases/download/v0.1.1/Moqumoqu-macOS-arm64-0.1.1.zip)
+  - [UIFlow2 custom blocks and samples zip](https://github.com/supurazako/moqumoqu/releases/download/v0.1.2/Moqumoqu-UIFlow-0.1.2.zip)
+  - [macOS Apple Silicon local stack (relay + vpl-bridge)](https://github.com/supurazako/moqumoqu/releases/download/v0.1.2/Moqumoqu-macOS-arm64-0.1.2.zip)
 
 `vpl-bridge` connects a Blockly page and UIFlow2 programs on Basic/Tab5 to the
 relay over WebSocket/HTTP. UIFlow2 custom blocks use the experimental `alpha2`
