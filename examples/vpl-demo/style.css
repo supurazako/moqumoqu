@@ -70,10 +70,13 @@ main {
   flex: 1 1 auto;
   min-height: 0;
   padding: 12px;
+  display: flex;
+  gap: 12px;
 }
 
 #blocklyDiv {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   height: 100%;
   min-height: 420px;
   border-radius: 12px;
@@ -82,9 +85,67 @@ main {
   box-shadow: 0 2px 12px rgb(15 23 42 / 12%);
 }
 
+#inbox {
+  flex: 0 0 280px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 12px;
+  background: white;
+  box-shadow: 0 2px 12px rgb(15 23 42 / 12%);
+  overflow: hidden;
+}
+
+#inbox h2 {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 15px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+#messages {
+  list-style: none;
+  margin: 0;
+  padding: 10px 14px;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  font-size: 13px;
+}
+
+#messages li {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #eff6ff;
+  word-break: break-word;
+}
+
+#messages li .source {
+  display: block;
+  margin-bottom: 2px;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+#messages:empty::before {
+  content: "No messages yet";
+  color: #94a3b8;
+}
+
 footer {
   padding: 8px 18px;
   background: #e2e8f0;
   font-size: 14px;
   min-height: 36px;
+}
+
+@media (max-width: 800px) {
+  main {
+    flex-direction: column;
+  }
+
+  #inbox {
+    flex: 0 0 180px;
+  }
 }

@@ -21,12 +21,12 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use moqumoqu_client::{
+    ClientProfile,
     connect::ConnectOptions,
     session::{Session, TrackPublisher},
-    ClientProfile,
 };
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex as AsyncMutex, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 use tokio_tungstenite::{
     accept_hdr_async,
     tungstenite::{
@@ -57,10 +57,15 @@ impl Target {
     }
 }
 
+struct TrackSubscription {
+    queue: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    broadcast: broadcast::Sender<Vec<u8>>,
+}
+
 struct BridgeState {
     session: Option<Arc<Session>>,
     publishers: HashMap<Target, Arc<TrackPublisher>>,
-    subscriptions: HashMap<Target, Arc<Mutex<VecDeque<Vec<u8>>>>>,
+    subscriptions: HashMap<Target, TrackSubscription>,
 }
 
 struct Bridge {
@@ -100,9 +105,8 @@ impl Bridge {
     fn token_matches(&self, provided: Option<&str>) -> bool {
         match self.token.as_deref() {
             None => true,
-            Some(expected) => provided.is_some_and(|token| {
-                constant_time_eq(token.as_bytes(), expected.as_bytes())
-            }),
+            Some(expected) => provided
+                .is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes())),
         }
     }
 
@@ -196,13 +200,17 @@ impl Bridge {
     }
 
     async fn publish_event(&self, message: &str) -> Result<u64, String> {
-        self.publish_to(&self.event_target, message.as_bytes()).await
+        self.publish_to(&self.event_target, message.as_bytes())
+            .await
     }
 
-    async fn subscribe_to(&self, target: &Target) -> Result<(), String> {
+    async fn subscribe_broadcast(
+        &self,
+        target: &Target,
+    ) -> Result<broadcast::Receiver<Vec<u8>>, String> {
         let mut state = self.state.lock().await;
-        if state.subscriptions.contains_key(target) {
-            return Ok(());
+        if let Some(subscription) = state.subscriptions.get(target) {
+            return Ok(subscription.broadcast.subscribe());
         }
         let session = state
             .session
@@ -214,17 +222,32 @@ impl Bridge {
             .await
             .map_err(|error| error.to_string())?;
         let queue = Arc::new(Mutex::new(VecDeque::new()));
-        state.subscriptions.insert(target.clone(), queue.clone());
+        let (broadcast, _) = broadcast::channel(64);
+        let broadcast_for_task = broadcast.clone();
+        state.subscriptions.insert(
+            target.clone(),
+            TrackSubscription {
+                queue: queue.clone(),
+                broadcast: broadcast.clone(),
+            },
+        );
         tokio::spawn(async move {
             while let Ok(object) = subscription.next_object().await {
-                let mut queue = queue.lock().unwrap();
-                if queue.len() >= 32 {
-                    queue.pop_front();
+                {
+                    let mut queue = queue.lock().unwrap();
+                    if queue.len() >= 32 {
+                        queue.pop_front();
+                    }
+                    queue.push_back(object.payload.clone());
                 }
-                queue.push_back(object.payload);
+                let _ = broadcast_for_task.send(object.payload);
             }
         });
-        Ok(())
+        Ok(broadcast.subscribe())
+    }
+
+    async fn subscribe_to(&self, target: &Target) -> Result<(), String> {
+        self.subscribe_broadcast(target).await.map(|_| ())
     }
 
     async fn poll_from(&self, target: &Target) -> Result<Vec<Vec<u8>>, String> {
@@ -233,7 +256,7 @@ impl Bridge {
             state
                 .subscriptions
                 .get(target)
-                .cloned()
+                .map(|subscription| subscription.queue.clone())
                 .ok_or_else(|| "not subscribed".to_string())?
         };
         let mut queue = queue.lock().unwrap();
@@ -318,11 +341,7 @@ fn parse_json_object(body: &[u8]) -> Result<serde_json::Value, String> {
     Ok(value)
 }
 
-fn string_field(
-    value: &serde_json::Value,
-    name: &str,
-    default: &str,
-) -> Result<String, String> {
+fn string_field(value: &serde_json::Value, name: &str, default: &str) -> Result<String, String> {
     match value.get(name) {
         None => Ok(default.to_string()),
         Some(serde_json::Value::String(text)) => Ok(text.clone()),
@@ -330,10 +349,7 @@ fn string_field(
     }
 }
 
-fn target_from_json(
-    value: &serde_json::Value,
-    default: &Target,
-) -> Result<Target, String> {
+fn target_from_json(value: &serde_json::Value, default: &Target) -> Result<Target, String> {
     let namespace = string_field(value, "namespace", &default.namespace)?;
     let track = string_field(value, "track", &default.track)?;
     validate_name("namespace", &namespace)?;
@@ -343,6 +359,149 @@ fn target_from_json(
 
 fn json_error(error: impl Into<String>) -> String {
     serde_json::json!({"ok": false, "error": error.into()}).to_string()
+}
+
+fn ws_error(error: impl Into<String>) -> String {
+    serde_json::json!({"type": "error", "ok": false, "error": error.into()}).to_string()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WsJsonCommand {
+    Publish { target: Target, text: String },
+    Subscribe { target: Target },
+    Unsubscribe { target: Target },
+}
+
+fn parse_ws_json_command(
+    value: &serde_json::Value,
+    default: &Target,
+) -> Result<WsJsonCommand, String> {
+    if !value.is_object() {
+        return Err("message must be a JSON object".to_string());
+    }
+    let message_type = value
+        .get("type")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| "JSON message needs a string `type` field".to_string())?;
+    let target = target_from_json(value, default)?;
+    match message_type {
+        "publish" => {
+            let text = value
+                .get("text")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| "publish needs a string `text` field".to_string())?;
+            if text.len() > MAX_PUBLISH_BYTES {
+                return Err("text is too long".to_string());
+            }
+            Ok(WsJsonCommand::Publish {
+                target,
+                text: text.to_string(),
+            })
+        }
+        "subscribe" => Ok(WsJsonCommand::Subscribe { target }),
+        "unsubscribe" => Ok(WsJsonCommand::Unsubscribe { target }),
+        other => Err(format!("unknown message type: {other}")),
+    }
+}
+
+async fn handle_ws_json_command(
+    value: serde_json::Value,
+    bridge: &Bridge,
+    forwarders: &mut HashMap<Target, tokio::task::JoinHandle<()>>,
+    out_tx: &mpsc::UnboundedSender<String>,
+) {
+    let command = match parse_ws_json_command(&value, &bridge.default_target) {
+        Ok(command) => command,
+        Err(error) => {
+            let _ = out_tx.send(ws_error(error));
+            return;
+        }
+    };
+    match command {
+        WsJsonCommand::Publish { target, text } => {
+            let response = match bridge.publish_to(&target, text.as_bytes()).await {
+                Ok(group) => serde_json::json!({
+                    "type": "ack",
+                    "action": "publish",
+                    "namespace": target.namespace,
+                    "track": target.track,
+                    "group": group,
+                    "bytes": text.len(),
+                })
+                .to_string(),
+                Err(error) => ws_error(error),
+            };
+            let _ = out_tx.send(response);
+        }
+        WsJsonCommand::Subscribe { target } => {
+            if !forwarders.contains_key(&target) {
+                match bridge.subscribe_broadcast(&target).await {
+                    Ok(mut receiver) => {
+                        let out = out_tx.clone();
+                        let forward_target = target.clone();
+                        let handle = tokio::spawn(async move {
+                            loop {
+                                match receiver.recv().await {
+                                    Ok(payload) => {
+                                        let message = serde_json::json!({
+                                            "type": "message",
+                                            "namespace": forward_target.namespace,
+                                            "track": forward_target.track,
+                                            "text": String::from_utf8_lossy(&payload).to_string(),
+                                        })
+                                        .to_string();
+                                        if out.send(message).is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                    Err(broadcast::error::RecvError::Closed) => {
+                                        let _ = out.send(
+                                            serde_json::json!({
+                                                "type": "subscription_closed",
+                                                "namespace": forward_target.namespace,
+                                                "track": forward_target.track,
+                                            })
+                                            .to_string(),
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                        });
+                        forwarders.insert(target.clone(), handle);
+                    }
+                    Err(error) => {
+                        let _ = out_tx.send(ws_error(error));
+                        return;
+                    }
+                }
+            }
+            let _ = out_tx.send(
+                serde_json::json!({
+                    "type": "ack",
+                    "action": "subscribe",
+                    "namespace": target.namespace,
+                    "track": target.track,
+                })
+                .to_string(),
+            );
+        }
+        WsJsonCommand::Unsubscribe { target } => {
+            if let Some(handle) = forwarders.remove(&target) {
+                handle.abort();
+            }
+            let _ = out_tx.send(
+                serde_json::json!({
+                    "type": "ack",
+                    "action": "unsubscribe",
+                    "namespace": target.namespace,
+                    "track": target.track,
+                })
+                .to_string(),
+            );
+        }
+    }
 }
 
 async fn serve_websocket(
@@ -377,6 +536,8 @@ async fn serve_websocket(
             };
             let (mut tx, mut rx) = ws.split();
             let mut events = bridge.subscribe_events();
+            let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+            let mut forwarders: HashMap<Target, tokio::task::JoinHandle<()>> = HashMap::new();
             loop {
                 tokio::select! {
                     frame = rx.next() => {
@@ -388,6 +549,17 @@ async fn serve_websocket(
                             Ok(WsMessage::Close(_)) | Err(_) => break,
                             Ok(_) => continue,
                         };
+                        if text.trim_start().starts_with('{') {
+                            match serde_json::from_str::<serde_json::Value>(&text) {
+                                Ok(value) => {
+                                    handle_ws_json_command(value, &bridge, &mut forwarders, &out_tx).await;
+                                }
+                                Err(error) => {
+                                    let _ = out_tx.send(ws_error(format!("invalid JSON: {error}")));
+                                }
+                            }
+                            continue;
+                        }
                         let response = match validate_command(text.as_str()) {
                             Ok(command) => match bridge.publish(command.as_bytes()).await {
                                 Ok(group) => format!("ok group {group}: {command}"),
@@ -396,14 +568,14 @@ async fn serve_websocket(
                             Err(error) => format!("error: {error}"),
                         };
                         log::info!("{response}");
-                        if tx.send(WsMessage::Text(response.into())).await.is_err() {
+                        if out_tx.send(response).is_err() {
                             break;
                         }
                     }
                     event = events.recv() => {
                         match event {
                             Ok(text) => {
-                                if tx.send(WsMessage::Text(text.into())).await.is_err() {
+                                if out_tx.send(text).is_err() {
                                     break;
                                 }
                             }
@@ -411,7 +583,18 @@ async fn serve_websocket(
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
+                    out = out_rx.recv() => {
+                        let Some(text) = out else {
+                            break;
+                        };
+                        if tx.send(WsMessage::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
                 }
+            }
+            for (_, handle) in forwarders {
+                handle.abort();
             }
             log::info!("WebSocket client disconnected: {peer}");
         });
@@ -421,7 +604,9 @@ async fn serve_websocket(
 fn extract_command_body(content_type: &str, body: &[u8]) -> Result<String, String> {
     let text = std::str::from_utf8(body).map_err(|_| "body must be UTF-8".to_string())?;
     let trimmed = text.trim();
-    if content_type.to_ascii_lowercase().contains("application/json")
+    if content_type
+        .to_ascii_lowercase()
+        .contains("application/json")
         || trimmed.starts_with('{')
     {
         let value: serde_json::Value =
@@ -599,7 +784,13 @@ async fn handle_http_request(
             };
             let name = match value.get("name") {
                 Some(serde_json::Value::String(name)) => name,
-                _ => return (400, JSON, json_error("JSON body needs a string `name` field")),
+                _ => {
+                    return (
+                        400,
+                        JSON,
+                        json_error("JSON body needs a string `name` field"),
+                    );
+                }
             };
             if let Err(error) = validate_event_name(name) {
                 return (400, JSON, json_error(error));
@@ -665,7 +856,13 @@ async fn handle_http_request(
             };
             let text = match value.get("text") {
                 Some(serde_json::Value::String(text)) => text,
-                _ => return (400, JSON, json_error("JSON body needs a string `text` field")),
+                _ => {
+                    return (
+                        400,
+                        JSON,
+                        json_error("JSON body needs a string `text` field"),
+                    );
+                }
             };
             if text.len() > MAX_PUBLISH_BYTES {
                 return (400, JSON, json_error("text is too long"));
@@ -737,10 +934,7 @@ async fn handle_http_request(
     }
 }
 
-async fn handle_http_connection(
-    stream: &mut TcpStream,
-    bridge: &Bridge,
-) -> Result<(), String> {
+async fn handle_http_connection(stream: &mut TcpStream, bridge: &Bridge) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
 
     let (method, path, content_type, authorization, body) = read_http_request(stream).await?;
@@ -771,14 +965,14 @@ async fn handle_http_connection(
         .write_all(response.as_bytes())
         .await
         .map_err(|error| error.to_string())?;
-    stream
-        .shutdown()
-        .await
-        .map_err(|error| error.to_string())?;
+    stream.shutdown().await.map_err(|error| error.to_string())?;
     Ok(())
 }
 
-async fn serve_http(bind: SocketAddr, bridge: Arc<Bridge>) -> Result<(), Box<dyn Error + Send + Sync>> {
+async fn serve_http(
+    bind: SocketAddr,
+    bridge: Arc<Bridge>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let listener = TcpListener::bind(bind).await?;
     log::info!(
         "VPL bridge HTTP listening on http://{bind} (POST /command, /publish, /subscribe, /poll)"
@@ -814,9 +1008,7 @@ struct RelayConfig {
     event_track: String,
 }
 
-async fn connect_session(
-    config: &RelayConfig,
-) -> Result<Session, Box<dyn Error + Send + Sync>> {
+async fn connect_session(config: &RelayConfig) -> Result<Session, Box<dyn Error + Send + Sync>> {
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut transport = noq::TransportConfig::default();
@@ -1026,7 +1218,10 @@ mod tests {
         let default = Target::new("moqumoqu", "vpl");
         let value: serde_json::Value =
             serde_json::from_str(r#"{"namespace":"demo","track":"chat"}"#).unwrap();
-        assert_eq!(target_from_json(&value, &default), Ok(Target::new("demo", "chat")));
+        assert_eq!(
+            target_from_json(&value, &default),
+            Ok(Target::new("demo", "chat"))
+        );
         let value: serde_json::Value = serde_json::from_str(r#"{}"#).unwrap();
         assert_eq!(target_from_json(&value, &default), Ok(default.clone()));
         let value: serde_json::Value = serde_json::from_str(r#"{"track":""}"#).unwrap();
@@ -1048,8 +1243,15 @@ mod tests {
         let (status, _, _) =
             handle_http_request("POST", "/command", "text/plain", None, b"unknown", &bridge).await;
         assert_eq!(status, 400);
-        let (status, _, _) =
-            handle_http_request("POST", "/command", "text/plain", None, b"text hello", &bridge).await;
+        let (status, _, _) = handle_http_request(
+            "POST",
+            "/command",
+            "text/plain",
+            None,
+            b"text hello",
+            &bridge,
+        )
+        .await;
         assert_eq!(status, 503);
     }
 
@@ -1122,8 +1324,7 @@ mod tests {
             Target::new("moqumoqu", "vpl-events"),
             Some("bridge-token-1234".to_string()),
         );
-        let (status, _, _) =
-            handle_http_request("GET", "/health", "", None, b"", &bridge).await;
+        let (status, _, _) = handle_http_request("GET", "/health", "", None, b"", &bridge).await;
         assert_eq!(status, 401);
         let (status, _, _) = handle_http_request(
             "GET",
@@ -1152,7 +1353,10 @@ mod tests {
             query_param(Some("token=bridge-token-1234&x=1"), "token"),
             Some("bridge-token-1234".to_string())
         );
-        assert_eq!(query_param(Some("token=a%2Fb"), "token"), Some("a/b".to_string()));
+        assert_eq!(
+            query_param(Some("token=a%2Fb"), "token"),
+            Some("a/b".to_string())
+        );
     }
 
     #[tokio::test]
@@ -1200,5 +1404,53 @@ mod tests {
         )
         .await;
         assert_eq!(status, 503);
+    }
+
+    #[test]
+    fn parses_websocket_json_commands() {
+        let default = Target::new("moqumoqu", "vpl");
+        let publish: serde_json::Value = serde_json::from_str(
+            r#"{"type":"publish","namespace":"demo","track":"chat","text":"hello"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_ws_json_command(&publish, &default),
+            Ok(WsJsonCommand::Publish {
+                target: Target::new("demo", "chat"),
+                text: "hello".to_string(),
+            })
+        );
+        let subscribe: serde_json::Value =
+            serde_json::from_str(r#"{"type":"subscribe","track":"chat"}"#).unwrap();
+        assert_eq!(
+            parse_ws_json_command(&subscribe, &default),
+            Ok(WsJsonCommand::Subscribe {
+                target: Target::new("moqumoqu", "chat"),
+            })
+        );
+        let unsubscribe: serde_json::Value =
+            serde_json::from_str(r#"{"type":"unsubscribe"}"#).unwrap();
+        assert_eq!(
+            parse_ws_json_command(&unsubscribe, &default),
+            Ok(WsJsonCommand::Unsubscribe {
+                target: default.clone(),
+            })
+        );
+
+        let missing_type: serde_json::Value = serde_json::from_str(r#"{"text":"hello"}"#).unwrap();
+        assert!(parse_ws_json_command(&missing_type, &default).is_err());
+        let unknown_type: serde_json::Value = serde_json::from_str(r#"{"type":"status"}"#).unwrap();
+        assert!(parse_ws_json_command(&unknown_type, &default).is_err());
+        let missing_text: serde_json::Value =
+            serde_json::from_str(r#"{"type":"publish"}"#).unwrap();
+        assert!(parse_ws_json_command(&missing_text, &default).is_err());
+        let long_text = serde_json::json!({
+            "type": "publish",
+            "text": "x".repeat(MAX_PUBLISH_BYTES + 1),
+        });
+        assert!(parse_ws_json_command(&long_text, &default).is_err());
+        let bad_track: serde_json::Value =
+            serde_json::from_str(r#"{"type":"subscribe","track":""}"#).unwrap();
+        assert!(parse_ws_json_command(&bad_track, &default).is_err());
     }
 }

@@ -5,9 +5,46 @@ Blockly page and UIFlow2 samples; the device VPL agents below live in the
 private companion `moqumoqu-demos` checkout. For the UIFlow2 host-bridge path,
 start with [`uiflow/README.md`](uiflow/README.md).
 
+## Browser-only two-tab demo
+
+No M5Stack is needed for the first pub/sub demo.
+
+1. Start the relay and `vpl-bridge` (see [Run](#run) below).
+2. Serve this directory:
+   ```sh
+   python3 -m http.server 8000 --directory examples/vpl-demo
+   ```
+3. Open <http://127.0.0.1:8000/> in two browser tabs and press **Run** in each.
+   Each tab subscribes to `moqumoqu/vpl` (the bridge's default track) and
+   publishes `Hello MOQ from VPL`; the other tab receives it in the **Messages**
+   panel and through its `when message arrives` blocks.
+4. Edit the namespace, track, or text in the blocks, or add more MOQ blocks
+   from the toolbox. To use another namespace/track from a fresh relay, publish
+   once before subscribing (or start the bridge with `--namespace` / `--track`
+   matching the block fields). The page connects to `ws://<page-host>:9001/`
+   by default. Use `?bridge=<host:port>` to point at another bridge and
+   `?token=<token>` when the bridge has token authentication enabled.
+
+### Browser WebSocket pub/sub protocol
+
+In addition to the legacy plain-text `text ...` / `clear` commands, the
+bridge accepts JSON messages on the WebSocket:
+
+- `{"type":"publish","namespace":"demo","track":"chat","text":"hello"}`
+  publishes one Object and replies with an `ack` message.
+- `{"type":"subscribe","namespace":"demo","track":"chat"}` subscribes this
+  WebSocket client to the track. Each delivered Object is pushed as
+  `{"type":"message","namespace":"demo","track":"chat","text":"hello"}`.
+- `{"type":"unsubscribe","namespace":"demo","track":"chat"}` stops pushes to
+  this client.
+
+Multiple WebSocket clients can subscribe to the same track and each receives
+its own copy of delivered Objects. `namespace` and `track` are optional and
+default to the bridge's configured target.
+
 ```text
 Blockly page (browser)
-        |  WebSocket: text <message> / clear
+        |  WebSocket: text <message> / clear, JSON publish / subscribe
         v
 vpl-bridge (host, existing MOQT client)
         |  MOQT PUBLISH on moqumoqu/vpl
@@ -68,10 +105,10 @@ it with the UIFlow2 `send event` block (`POST /event`):
    `connect bridge` host to the PC's LAN IP). Buttons A/B/C send
    `button_a`/`button_b`/`button_c`.
 3. Press button A. The bridge broadcasts `event:button_a=1` to the browser
-   and publishes it on `moqumoqu/vpl-events`. The browser's default
-   `when device event button_a` handler runs `show text "Button A pressed"`
-   and `show event value`, which publish `text Button A pressed` and `text 1`
-   on `moqumoqu/vpl`. The browser footer shows the bridge reply; subscribers
+   and publishes it on `moqumoqu/vpl-events`. Add a `when device event
+   button_a` hat block in the workspace; its handler can use `show text` or
+   `show event value` to publish `text Button A pressed` / `text 1` on
+   `moqumoqu/vpl`. The browser footer shows the bridge reply; subscribers
    receive `event:button_a=1` on `moqumoqu/vpl-events` and the text commands
    on `moqumoqu/vpl`.
 

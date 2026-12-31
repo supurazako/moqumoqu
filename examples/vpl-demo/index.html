@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MOQT VPL prototype - M5Stack</title>
+  <title>Moqumoqu VPL (prototype)</title>
   <link rel="stylesheet" href="style.css">
   <script src="https://unpkg.com/blockly@13.5.1/blockly.min.js"></script>
 </head>
 <body>
   <header>
-    <h1>M5Stack MOQT blocks</h1>
+    <h1>Moqumoqu VPL</h1>
     <div class="controls">
       <button id="run" type="button">Run</button>
       <button id="stop" type="button" disabled>Stop</button>
@@ -18,6 +18,10 @@
   </header>
   <main>
     <div id="blocklyDiv"></div>
+    <aside id="inbox" aria-label="Received messages">
+      <h2>Messages</h2>
+      <ul id="messages"></ul>
+    </aside>
   </main>
   <footer>
     <span id="message">Ready</span>
