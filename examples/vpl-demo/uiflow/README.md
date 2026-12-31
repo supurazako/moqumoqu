@@ -121,8 +121,7 @@ need `Authorization: Bearer <token>`; WebSocket clients need `?token=<token>`.
    flash it. Back up borrowed boards before replacing their firmware.
 2. Open <https://uiflow2.m5stack.com/> and connect the board (USB WebTerminal
    or the Access Code shown on screen).
-3. Load `moqumoqu_moqt_basic.m5f2` via
-   **File Operations → Import Project**. Its `customList` embeds the
+3. Load `moqumoqu_moqt_basic.m5f2` via **Import Project**. Its `customList` embeds the
    Moqumoqu block definition, so the custom blocks are restored with the
    project.
 4. Edit the `connect bridge` block so the host is the Mac's LAN IP, port is
