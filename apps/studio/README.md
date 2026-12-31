@@ -32,6 +32,9 @@ full Blockly workspace and runs it in a sandboxed iframe connected to
 
 ## Icons
 
+Studio's own buttons and tabs (Run/Stop, Save/Load, Full screen, tabs, etc.)
+also use the bundled SVG icon set.
+
 Button icons are selected from a curated set in the Components tab and stored
 as `icon` ids on button components:
 

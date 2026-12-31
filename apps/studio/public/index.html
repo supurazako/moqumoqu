@@ -13,18 +13,21 @@
       <span id="bridgeTarget" class="bridge-target"></span>
     </div>
     <div class="controls">
-      <select id="templateSelect" class="template-select" aria-label="Load template">
-        <option value="">Templates</option>
-        <option value="hello">Message board</option>
-        <option value="two-buttons">Two buttons</option>
-        <option value="echo">Echo console</option>
-      </select>
-      <button id="run" class="primary" type="button">Run</button>
-      <button id="stop" type="button" disabled>Stop</button>
+      <span class="select-with-icon">
+        <span class="ui-icon" data-icon-slot="template" aria-hidden="true"></span>
+        <select id="templateSelect" class="template-select" aria-label="Load template">
+          <option value="">Templates</option>
+          <option value="hello">Message board</option>
+          <option value="two-buttons">Two buttons</option>
+          <option value="echo">Echo console</option>
+        </select>
+      </span>
+      <button id="run" class="primary" type="button" data-ui-icon="player-play">Run</button>
+      <button id="stop" type="button" data-ui-icon="player-stop">Stop</button>
       <span class="divider" aria-hidden="true"></span>
-      <button id="newProject" type="button">New</button>
-      <button id="saveProject" type="button">Save</button>
-      <button id="loadProject" type="button">Load</button>
+      <button id="newProject" type="button" data-ui-icon="file-plus">New</button>
+      <button id="saveProject" type="button" data-ui-icon="device-floppy">Save</button>
+      <button id="loadProject" type="button" data-ui-icon="folder-open">Load</button>
       <span id="runtimeStatus" class="status">stopped</span>
     </div>
     <input id="loadFile" type="file" accept=".json,application/json" hidden>
@@ -36,20 +39,20 @@
       <section class="panel stage-panel" id="stagePanel">
         <div class="panel-header">
           <h2>Stage</h2>
-          <button id="expandStage" type="button" class="stage-expand">Full screen</button>
+          <button id="expandStage" type="button" class="stage-expand" data-ui-icon="maximize">Full screen</button>
         </div>
         <div id="stageHost" class="stage-host"></div>
       </section>
       <section class="panel workspace-panel">
         <div class="tabs" role="tablist">
-          <button class="tab active" type="button" role="tab" aria-selected="true" data-tab="components">Components</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="code">Code</button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="output">Output</button>
+          <button class="tab active" type="button" role="tab" aria-selected="true" data-tab="components"><span class="ui-icon" data-icon-slot="layout-grid" aria-hidden="true"></span>Components</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="code"><span class="ui-icon" data-icon-slot="code" aria-hidden="true"></span>Code</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="output"><span class="ui-icon" data-icon-slot="terminal-2" aria-hidden="true"></span>Output</button>
         </div>
         <div class="tab-panel active" data-tab-panel="components">
           <div class="component-actions">
-            <button id="addLabel" type="button">+ Label</button>
-            <button id="addButton" type="button">+ Button</button>
+            <button id="addLabel" type="button" data-ui-icon="plus">Label</button>
+            <button id="addButton" type="button" data-ui-icon="plus">Button</button>
           </div>
           <div id="componentList" class="component-list"></div>
         </div>
@@ -58,8 +61,8 @@
         </div>
         <div class="tab-panel" data-tab-panel="output">
           <div class="output-toolbar">
-            <button id="clearOutput" type="button">Clear</button>
-            <label class="pause-toggle"><input id="pauseOutput" type="checkbox"> Pause</label>
+            <button id="clearOutput" type="button" data-ui-icon="trash">Clear</button>
+            <label class="pause-toggle"><input id="pauseOutput" type="checkbox"><span class="ui-icon" data-icon-slot="player-pause" aria-hidden="true"></span>Pause</label>
             <span id="pausedCount" class="paused-count"></span>
           </div>
           <div id="output" class="output" role="log" aria-live="polite"></div>

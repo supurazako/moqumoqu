@@ -90,6 +90,7 @@ const tabPanels = Array.from(document.querySelectorAll<HTMLElement>(".tab-panel"
 
 bridgeTarget.textContent = displayBridgeUrl(BRIDGE_URL);
 bridgeTarget.title = displayBridgeUrl(BRIDGE_URL);
+decorateUiIcons();
 
 if (typeof Blockly === "undefined") {
   outputElement.textContent = "Blockly failed to load.";
@@ -116,7 +117,11 @@ let stageExpanded = false;
 function setStageExpanded(expanded: boolean): void {
   stageExpanded = expanded;
   stagePanel.classList.toggle("expanded", expanded);
-  expandStageButton.textContent = expanded ? "Close" : "Full screen";
+  setButtonContent(
+    expandStageButton,
+    expanded ? "Close" : "Full screen",
+    expanded ? "minimize" : "maximize"
+  );
   expandStageButton.setAttribute(
     "aria-label",
     expanded ? "Close full screen stage" : "Full screen stage"
@@ -616,7 +621,7 @@ function renderComponentList(): void {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "icon-button";
-    remove.textContent = "×";
+    remove.innerHTML = iconMarkup("trash") || "×";
     remove.title = "Remove " + component.id;
     remove.setAttribute("aria-label", "Remove " + component.id);
     remove.addEventListener("click", () => removeComponent(component.id));
@@ -686,6 +691,50 @@ function iconMarkup(id: string): string {
   }
   return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
     inner + "</svg>";
+}
+
+function createUiIcon(iconId: string): HTMLSpanElement | null {
+  const markup = iconMarkup(iconId);
+  if (!markup) {
+    return null;
+  }
+  const span = document.createElement("span");
+  span.className = "ui-icon";
+  span.setAttribute("aria-hidden", "true");
+  span.innerHTML = markup;
+  return span;
+}
+
+function applyButtonContent(button: HTMLButtonElement, label: string, iconId: string): void {
+  button.replaceChildren();
+  const icon = createUiIcon(iconId);
+  if (icon) {
+    button.appendChild(icon);
+  }
+  const text = document.createElement("span");
+  text.textContent = label;
+  button.appendChild(text);
+  button.dataset.label = label;
+  button.dataset.uiIcon = iconId;
+}
+
+function setButtonContent(button: HTMLButtonElement, label: string, iconId: string): void {
+  applyButtonContent(button, label, iconId);
+}
+
+function decorateUiIcons(): void {
+  for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-ui-icon]"))) {
+    const iconId = button.dataset.uiIcon || "";
+    const label = button.dataset.label || (button.textContent || "").trim();
+    applyButtonContent(button, label, iconId);
+  }
+  for (const slot of Array.from(document.querySelectorAll<HTMLElement>("[data-icon-slot]"))) {
+    const markup = iconMarkup(slot.dataset.iconSlot || "");
+    if (markup) {
+      slot.innerHTML = markup;
+      slot.setAttribute("aria-hidden", "true");
+    }
+  }
 }
 
 function normalizeComponents(value: unknown): StudioComponent[] {

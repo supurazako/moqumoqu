@@ -66,6 +66,25 @@ button {
   cursor: pointer;
   background: #e2e8f0;
   color: #1e293b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.ui-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1em;
+  height: 1em;
+  flex: 0 0 auto;
+}
+
+.ui-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 button.primary {
@@ -78,14 +97,24 @@ button:disabled {
   cursor: default;
 }
 
-.template-select {
-  border: 0;
+.select-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border-radius: 999px;
-  padding: 7px 12px;
-  font-size: 13px;
-  font-weight: 600;
+  padding: 0 10px 0 12px;
   background: #e0e7ff;
   color: #312e81;
+}
+
+.template-select {
+  border: 0;
+  border-radius: 0;
+  padding: 7px 0;
+  font-size: 13px;
+  font-weight: 600;
+  background: transparent;
+  color: inherit;
 }
 
 .divider {
@@ -217,6 +246,14 @@ main {
   color: #94a3b8;
   font-size: 12px;
   font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tab .ui-icon {
+  width: 14px;
+  height: 14px;
 }
 
 .tab.active {
@@ -355,6 +392,11 @@ main {
   color: #fca5a5;
 }
 
+.icon-button svg {
+  width: 14px;
+  height: 14px;
+}
+
 .code {
   margin: 0;
   padding: 10px 12px;
@@ -388,6 +430,11 @@ main {
   align-items: center;
   gap: 4px;
   cursor: pointer;
+}
+
+.pause-toggle .ui-icon {
+  width: 12px;
+  height: 12px;
 }
 
 .paused-count {
