@@ -53,21 +53,38 @@ class Moqumoqu:
             headers["Authorization"] = "Bearer " + self._token
         return headers
 
+    def _connection_error(self, error):
+        return OSError(
+            "Moqumoqu: cannot reach vpl-bridge at %s. "
+            "Check the Mac LAN IP, Wi-Fi/LAN, and firewall. (%s)"
+            % (self._base, error)
+        )
+
+    def _check_status(self, status, text):
+        if status == 401:
+            raise OSError(
+                "Moqumoqu bridge unauthorized: check the bridge token"
+            )
+        if status != 200:
+            raise OSError("Moqumoqu bridge error %d: %s" % (status, text))
+
     def _post(self, path, payload):
         body = ujson.dumps(payload)
-        response = requests2.post(
-            self._base + path,
-            data=body,
-            headers=self._headers(),
-            timeout=5,
-        )
+        try:
+            response = requests2.post(
+                self._base + path,
+                data=body,
+                headers=self._headers(),
+                timeout=5,
+            )
+        except OSError as error:
+            raise self._connection_error(error)
         try:
             status = response.status_code
             text = response.text
         finally:
             response.close()
-        if status != 200:
-            raise OSError("Moqumoqu bridge error %d: %s" % (status, text))
+        self._check_status(status, text)
         return ujson.loads(text)
 
     def publish(self, namespace: str = "demo", track: str = "chat", text: str = "hello"):
@@ -150,14 +167,16 @@ class Moqumoqu:
         label:
             en: '%1 bridge status'
         """
-        response = requests2.get(
-            self._base + "/status", headers=self._headers(), timeout=5
-        )
+        try:
+            response = requests2.get(
+                self._base + "/status", headers=self._headers(), timeout=5
+            )
+        except OSError:
+            return "disconnected"
         try:
             status = response.status_code
             text = response.text
         finally:
             response.close()
-        if status != 200:
-            raise OSError("Moqumoqu bridge error %d: %s" % (status, text))
+        self._check_status(status, text)
         return text.strip()
