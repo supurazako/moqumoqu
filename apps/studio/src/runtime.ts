@@ -114,6 +114,21 @@
     return (element.querySelector(".app-button-text") as HTMLElement | null) || element;
   }
 
+  function readComponentText(element: HTMLElement): string {
+    if (element.dataset.kind === "input") {
+      return (element as HTMLInputElement).value;
+    }
+    return labelTextTarget(element).textContent ?? "";
+  }
+
+  function writeComponentText(element: HTMLElement, value: string): void {
+    if (element.dataset.kind === "input") {
+      (element as HTMLInputElement).value = value;
+      return;
+    }
+    labelTextTarget(element).textContent = value;
+  }
+
   function renderIcon(id: string): HTMLSpanElement | null {
     const icons = (window as StudioWindow).MOQUMOQU_ICONS || {};
     const inner = icons[id];
@@ -179,6 +194,16 @@
         label.textContent = text;
         elements.set(id, label);
         stage.appendChild(label);
+      } else if (component.type === "input") {
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "app-input";
+        input.dataset.id = id;
+        input.dataset.kind = "input";
+        input.value = text;
+        input.placeholder = "Type here";
+        elements.set(id, input);
+        stage.appendChild(input);
       }
     }
     if (elements.size === 0) {
@@ -200,7 +225,7 @@
         missingComponent(id);
         return;
       }
-      labelTextTarget(element).textContent = formatValue(value);
+      writeComponentText(element, formatValue(value));
     },
     getText(id: string): string {
       const element = elements.get(id);
@@ -208,7 +233,7 @@
         missingComponent(id);
         return "";
       }
-      return labelTextTarget(element).textContent ?? "";
+      return readComponentText(element);
     },
     onClick(id: string, callback: unknown): void {
       if (typeof callback !== "function") {

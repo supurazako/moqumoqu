@@ -473,6 +473,11 @@ main {
   background: #1e3a8a;
 }
 
+.component-id.input {
+  color: #a7f3d0;
+  background: #064e3b;
+}
+
 .component-row input {
   width: 100%;
   min-width: 0;

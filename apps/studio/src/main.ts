@@ -2,7 +2,7 @@ declare const Blockly: any;
 
 interface StudioComponent {
   id: string;
-  type: "label" | "button";
+  type: "label" | "button" | "input";
   text: string;
   icon?: string;
 }
@@ -13,7 +13,7 @@ interface StudioProject {
   components: StudioComponent[];
 }
 
-type TemplateId = "hello" | "two-buttons" | "echo";
+type TemplateId = "hello" | "chat" | "two-buttons" | "echo";
 
 interface RunOutputMessage {
   type?: string;
@@ -108,6 +108,7 @@ const stageBannerRun = byId<HTMLButtonElement>("stageBannerRun");
 const componentList = byId<HTMLDivElement>("componentList");
 const addLabelButton = byId<HTMLButtonElement>("addLabel");
 const addButtonButton = byId<HTMLButtonElement>("addButton");
+const addInputButton = byId<HTMLButtonElement>("addInput");
 const templateSelect = byId<HTMLSelectElement>("templateSelect");
 const outputElement = byId<HTMLDivElement>("output");
 const clearOutputButton = byId<HTMLButtonElement>("clearOutput");
@@ -182,6 +183,14 @@ function twoButtonComponents(): StudioComponent[] {
   ];
 }
 
+function chatComponents(): StudioComponent[] {
+  return [
+    { id: "label1", type: "label", text: "Waiting for messages" },
+    { id: "input1", type: "input", text: "" },
+    { id: "button1", type: "button", text: "Send", icon: "send" },
+  ];
+}
+
 function echoComponents(): StudioComponent[] {
   return [
     { id: "label1", type: "label", text: "Waiting for message" },
@@ -212,6 +221,19 @@ const blockDefinitions = [
     nextStatement: null,
     colour: 270,
     tooltip: "Publish a text Object to a MOQT track",
+  },
+  {
+    type: "studio_publish_value",
+    message0: "publish namespace %1 track %2 message %3",
+    args0: [
+      { type: "field_input", name: "NAMESPACE", text: DEFAULT_NAMESPACE },
+      { type: "field_input", name: "TRACK", text: DEFAULT_TRACK },
+      { type: "input_value", name: "TEXT", check: "String" },
+    ],
+    previousStatement: null,
+    nextStatement: null,
+    colour: 270,
+    tooltip: "Publish a computed text Object to a MOQT track",
   },
   {
     type: "studio_subscribe",
@@ -315,6 +337,13 @@ registerGenerator("studio_publish", (block) => {
   return `moq.publish(${namespace}, ${track}, ${text});\n`;
 });
 
+registerGenerator("studio_publish_value", (block) => {
+  const namespace = quote(block.getFieldValue("NAMESPACE"));
+  const track = quote(block.getFieldValue("TRACK"));
+  const value = jsGenerator.valueToCode(block, "TEXT", ORDER_NONE) || "''";
+  return `moq.publish(${namespace}, ${track}, String(${value}));\n`;
+});
+
 registerGenerator("studio_subscribe", (block) => {
   const namespace = quote(block.getFieldValue("NAMESPACE"));
   const track = quote(block.getFieldValue("TRACK"));
@@ -364,6 +393,18 @@ const toolbox = {
       colour: "270",
       contents: [
         { kind: "block", type: "studio_publish" },
+        {
+          kind: "block",
+          type: "studio_publish_value",
+          inputs: {
+            TEXT: {
+              shadow: {
+                type: "text",
+                fields: { TEXT: "hello" },
+              },
+            },
+          },
+        },
         { kind: "block", type: "studio_subscribe" },
         { kind: "block", type: "studio_on_message" },
         { kind: "block", type: "studio_message_text" },
@@ -490,6 +531,8 @@ function applyTemplate(templateId: TemplateId, persist: boolean = true): void {
     workspace.clear();
     if (templateId === "two-buttons") {
       components = cloneComponents(twoButtonComponents());
+    } else if (templateId === "chat") {
+      components = cloneComponents(chatComponents());
     } else if (templateId === "echo") {
       components = cloneComponents(echoComponents());
     } else {
@@ -543,6 +586,20 @@ function applyTemplate(templateId: TemplateId, persist: boolean = true): void {
         })
       );
       onClickTwo.moveBy(20, 470);
+    } else if (templateId === "chat") {
+      const onClick = newBlock("studio_on_click");
+      onClick.setFieldValue("button1", "COMPONENT");
+      const publishValue = newBlock("studio_publish_value", {
+        NAMESPACE: DEFAULT_NAMESPACE,
+        TRACK: DEFAULT_TRACK,
+      });
+      const getInputText = newBlock("studio_get_text");
+      getInputText.setFieldValue("input1", "COMPONENT");
+      publishValue.getInput("TEXT").connection.connect(getInputText.outputConnection);
+      const clearInput = makeSetText("input1", newBlock("text", { TEXT: "" }));
+      publishValue.nextConnection.connect(clearInput.previousConnection);
+      attachDo(onClick, publishValue);
+      onClick.moveBy(20, 340);
     } else {
       const onClick = newBlock("studio_on_click");
       onClick.setFieldValue("button1", "COMPONENT");
@@ -627,7 +684,11 @@ function renderComponentList(): void {
     row.className = "component-row";
 
     const id = document.createElement("span");
-    id.className = component.type === "button" ? "component-id button" : "component-id";
+    id.className = component.type === "button"
+      ? "component-id button"
+      : component.type === "input"
+        ? "component-id input"
+        : "component-id";
     id.textContent = component.id;
     id.title = component.type;
 
@@ -637,6 +698,9 @@ function renderComponentList(): void {
     const input = document.createElement("input");
     input.type = "text";
     input.value = component.text;
+    if (component.type === "input") {
+      input.placeholder = "Initial text";
+    }
     input.setAttribute("aria-label", "Text for " + component.id);
     input.addEventListener("input", () => {
       component.text = input.value;
@@ -669,7 +733,7 @@ function renderComponentList(): void {
   }
 }
 
-function nextComponentId(type: "label" | "button"): string {
+function nextComponentId(type: "label" | "button" | "input"): string {
   let index = 1;
   while (components.some((component) => component.id === type + index)) {
     index += 1;
@@ -677,12 +741,12 @@ function nextComponentId(type: "label" | "button"): string {
   return type + index;
 }
 
-function addComponent(type: "label" | "button"): void {
+function addComponent(type: "label" | "button" | "input"): void {
   const id = nextComponentId(type);
   const component: StudioComponent = {
     id,
     type,
-    text: type === "label" ? "New label" : "Button",
+    text: type === "label" ? "New label" : type === "button" ? "Button" : "",
   };
   if (type === "button") {
     component.icon = "plus";
@@ -786,7 +850,13 @@ function normalizeComponents(value: unknown): StudioComponent[] {
       continue;
     }
     const raw = item as { id?: unknown; type?: unknown; text?: unknown; icon?: unknown };
-    const type = raw.type === "button" ? "button" : raw.type === "label" ? "label" : null;
+    const type = raw.type === "button"
+      ? "button"
+      : raw.type === "label"
+        ? "label"
+        : raw.type === "input"
+          ? "input"
+          : null;
     const id = String(raw.id ?? "").trim();
     if (!type || !id) {
       continue;
@@ -1111,6 +1181,7 @@ stopButton.addEventListener("click", () => stopRuntime("Stopped."));
 
 addLabelButton.addEventListener("click", () => addComponent("label"));
 addButtonButton.addEventListener("click", () => addComponent("button"));
+addInputButton.addEventListener("click", () => addComponent("input"));
 
 newButton.addEventListener("click", () => {
   if (window.confirm("Reset the current project?")) {

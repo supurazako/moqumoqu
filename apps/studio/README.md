@@ -8,25 +8,26 @@ full Blockly workspace and runs it in a sandboxed iframe connected to
 
 - Blockly with MOQ blocks plus standard Logic / Loops / Math / Text / Variables
   / Functions blocks
-- Stage preview with `label` and `button` components
+- Stage preview with `label`, `button`, and text `input` components
 - Stage header status chips for App state and Bridge state
 - Stage error banner with a Run again button for code and bridge errors
 - Buttons render an optional SVG icon next to their text
 - Full screen Stage button (also closes with Escape) for a larger app preview
-- Components tab to add/remove components and edit their text
+- Components tab to add/remove components and edit their text / initial input value
 - MOQ blocks:
-  - `publish namespace ... track ... text ...`
+  - `publish namespace ... track ... text ...` (fixed text)
+  - `publish namespace ... track ... message ...` (computed value, e.g. input text)
   - `subscribe namespace ... track ...`
   - `when message arrives on namespace ... track ...`
   - `message text`
 - UI blocks:
-  - `set <component> text to ...`
+  - `set <component> text to ...` (labels, buttons, and input values)
   - `when <button> clicked`
-  - `<component> text`
+  - `<component> text` (reads label/button text or input value)
 - Output blocks (`say ...`) that write to the Studio Output panel
 - Generated JavaScript preview in the Code tab
 - Output tab with Clear and Pause
-- Starter templates: Message board, Two buttons, Echo console
+- Starter templates: Message board, Chat, Two buttons, Echo console
 - Run / Stop execution in a sandboxed iframe (`sandbox="allow-scripts"`)
 - Project auto-save to `localStorage`, plus Save / Load JSON and New project
 - Blockly is bundled locally (`public/vendor/blockly.min.js`) so Studio does
@@ -122,6 +123,7 @@ Custom generators are registered on `Blockly.JavaScript` in `src/main.ts`:
 
 ```js
 moq.publish(namespace, track, text);
+moq.publish(namespace, track, String(value)); // computed text
 moq.subscribe(namespace, track);
 moq.onMessage(namespace, track, (message) => {
   lastMessage = message;
@@ -161,7 +163,7 @@ apps/studio/
 
 ## Next steps
 
-- Component properties panel and more components (input, canvas, colour)
+- Component properties panel and more components (canvas, colour)
 - Runtime blocks to change button icons dynamically
 - Raw JavaScript escape hatch and standalone HTML export
 - Project sharing / export as standalone HTML
