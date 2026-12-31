@@ -59,8 +59,31 @@
     return error instanceof Error ? error.message : String(error);
   }
 
+  function displayBridgeUrl(url: string): string {
+    try {
+      const parsed = new URL(url);
+      parsed.searchParams.delete("token");
+      return parsed.toString();
+    } catch {
+      return url;
+    }
+  }
+
   function reportError(error: unknown): void {
     post({ type: "error", text: errorText(error) });
+  }
+
+  function reportAppError(error: unknown): void {
+    const text = errorText(error);
+    post({ type: "error", text });
+    post({ type: "app_status", state: "error" });
+    post({ type: "runtime_error", text });
+  }
+
+  function reportBridgeError(text: string, state: "error" | "offline" = "error"): void {
+    post({ type: "bridge_status", state });
+    post({ type: "bridge_error", text });
+    post({ type: "error", text });
   }
 
   function formatValue(value: unknown): string {
@@ -143,7 +166,7 @@
             try {
               callback();
             } catch (error) {
-              reportError(error);
+              reportAppError(error);
             }
           }
         });
@@ -218,7 +241,7 @@
           try {
             handler.callback(messageText);
           } catch (error) {
-            reportError(error);
+            reportAppError(error);
           }
         }
       }
@@ -242,7 +265,7 @@
       return;
     }
     if (data.type === "subscription_closed") {
-      reportError(new Error("subscription closed; press Run again"));
+      reportBridgeError("Subscription closed. Press Run again.", "error");
     }
   }
 
@@ -277,16 +300,31 @@
   }
 
   function connect(bridgeUrl: string): Promise<void> {
-    post({ type: "status", text: "connecting" });
+    post({ type: "bridge_status", state: "connecting" });
+    const display = displayBridgeUrl(bridgeUrl);
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(bridgeUrl);
       socket = ws;
       let settled = false;
+      let opened = false;
+      let failed = false;
+      const fail = (state: "error" | "offline", message: string): void => {
+        if (failed) {
+          return;
+        }
+        failed = true;
+        reportBridgeError(message, state);
+      };
       const timer = window.setTimeout(() => {
         if (settled) {
           return;
         }
         settled = true;
+        fail(
+          "error",
+          "Timed out connecting to vpl-bridge at " + display +
+            ". Check that relay and vpl-bridge are running."
+        );
         reject(new Error("bridge connection timed out"));
         try {
           ws.close();
@@ -300,24 +338,38 @@
           return;
         }
         settled = true;
+        opened = true;
         clearTimeout(timer);
-        post({ type: "status", text: "connected" });
+        post({ type: "bridge_status", state: "connected" });
         resolve();
       };
       ws.onerror = () => {
-        post({ type: "status", text: "error" });
+        if (opened) {
+          return;
+        }
         if (!settled) {
           settled = true;
           clearTimeout(timer);
-          reject(new Error("bridge connection failed"));
         }
+        fail(
+          "error",
+          "Cannot reach vpl-bridge at " + display +
+            ". Check that relay and vpl-bridge are running."
+        );
+        reject(new Error("bridge connection failed"));
       };
       ws.onclose = () => {
-        post({ type: "status", text: "disconnected" });
         if (!settled) {
           settled = true;
           clearTimeout(timer);
+          fail(
+            "error",
+            "Cannot reach vpl-bridge at " + display +
+              ". Check that relay and vpl-bridge are running."
+          );
           reject(new Error("bridge connection closed"));
+        } else if (opened) {
+          fail("offline", "Bridge connection closed. Check relay/vpl-bridge and run again.");
         }
         if (pending) {
           const current = pending;
@@ -351,10 +403,10 @@
   installConsole();
 
   window.addEventListener("error", (event) => {
-    reportError(new Error(event.message || "runtime error"));
+    reportAppError(new Error(event.message || "runtime error"));
   });
   window.addEventListener("unhandledrejection", (event) => {
-    reportError(event.reason);
+    reportAppError(event.reason);
   });
   window.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
@@ -400,8 +452,9 @@
       const body = '"use strict";\nlet lastMessage = "";\n' + data.code + "\n";
       const factory = new Function("moq", "say", "ui", body);
       factory(moq, say, ui);
+      post({ type: "app_status", state: "running" });
     } catch (error) {
-      reportError(error);
+      reportAppError(error);
     }
   });
 })();

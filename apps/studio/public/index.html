@@ -28,7 +28,6 @@
       <button id="newProject" type="button" data-ui-icon="file-plus">New</button>
       <button id="saveProject" type="button" data-ui-icon="device-floppy">Save</button>
       <button id="loadProject" type="button" data-ui-icon="folder-open">Load</button>
-      <span id="runtimeStatus" class="status">stopped</span>
     </div>
     <input id="loadFile" type="file" accept=".json,application/json" hidden>
   </header>
@@ -39,9 +38,26 @@
       <section class="panel stage-panel" id="stagePanel">
         <div class="panel-header">
           <h2>Stage</h2>
+          <div class="stage-status">
+            <span id="appStatus" class="status-chip" data-tone="muted" title="Application state">
+              <span class="ui-icon" id="appStatusIcon" aria-hidden="true"></span>
+              <span id="appStatusText">App: Ready</span>
+            </span>
+            <span id="bridgeStatus" class="status-chip" data-tone="muted" title="Bridge connection state">
+              <span class="ui-icon" id="bridgeStatusIcon" aria-hidden="true"></span>
+              <span id="bridgeStatusText">Bridge: —</span>
+            </span>
+          </div>
           <button id="expandStage" type="button" class="stage-expand" data-ui-icon="maximize">Full screen</button>
         </div>
-        <div id="stageHost" class="stage-host"></div>
+        <div class="stage-host-wrap">
+          <div id="stageBanner" class="stage-banner" role="alert" hidden>
+            <span class="ui-icon" id="stageBannerIcon" aria-hidden="true"></span>
+            <span id="stageBannerText" class="stage-banner-text"></span>
+            <button id="stageBannerRun" type="button" data-ui-icon="player-play">Run again</button>
+          </div>
+          <div id="stageHost" class="stage-host"></div>
+        </div>
       </section>
       <section class="panel workspace-panel">
         <div class="tabs" role="tablist">

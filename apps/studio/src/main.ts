@@ -18,7 +18,33 @@ type TemplateId = "hello" | "two-buttons" | "echo";
 interface RunOutputMessage {
   type?: string;
   text?: unknown;
+  state?: unknown;
 }
+
+type AppState = "idle" | "starting" | "running" | "error";
+type BridgeState = "none" | "connecting" | "connected" | "offline" | "error";
+
+interface StatusChipInfo {
+  label: string;
+  icon: string;
+  tone: "muted" | "warn" | "ok" | "error";
+  spin?: boolean;
+}
+
+const APP_STATUS: Record<AppState, StatusChipInfo> = {
+  idle: { label: "App: Ready", icon: "circle-check", tone: "muted" },
+  starting: { label: "App: Starting", icon: "loader-2", tone: "warn", spin: true },
+  running: { label: "App: Running", icon: "player-play", tone: "ok" },
+  error: { label: "App: Error", icon: "alert-triangle", tone: "error" },
+};
+
+const BRIDGE_STATUS: Record<BridgeState, StatusChipInfo> = {
+  none: { label: "Bridge: —", icon: "minus", tone: "muted" },
+  connecting: { label: "Bridge: Connecting", icon: "loader-2", tone: "warn", spin: true },
+  connected: { label: "Bridge: Connected", icon: "plug-connected", tone: "ok" },
+  offline: { label: "Bridge: Offline", icon: "plug-off", tone: "error" },
+  error: { label: "Bridge: Error", icon: "plug-off", tone: "error" },
+};
 
 const STORAGE_KEY = "moqumoqu-studio-project-v2";
 const ORDER_ATOMIC = 0;
@@ -69,6 +95,16 @@ const bridgeTarget = byId<HTMLElement>("bridgeTarget");
 const stageHost = byId<HTMLDivElement>("stageHost");
 const stagePanel = byId<HTMLElement>("stagePanel");
 const expandStageButton = byId<HTMLButtonElement>("expandStage");
+const appStatus = byId<HTMLSpanElement>("appStatus");
+const appStatusIcon = byId<HTMLSpanElement>("appStatusIcon");
+const appStatusText = byId<HTMLSpanElement>("appStatusText");
+const bridgeStatus = byId<HTMLSpanElement>("bridgeStatus");
+const bridgeStatusIcon = byId<HTMLSpanElement>("bridgeStatusIcon");
+const bridgeStatusText = byId<HTMLSpanElement>("bridgeStatusText");
+const stageBanner = byId<HTMLDivElement>("stageBanner");
+const stageBannerIcon = byId<HTMLSpanElement>("stageBannerIcon");
+const stageBannerText = byId<HTMLSpanElement>("stageBannerText");
+const stageBannerRun = byId<HTMLButtonElement>("stageBannerRun");
 const componentList = byId<HTMLDivElement>("componentList");
 const addLabelButton = byId<HTMLButtonElement>("addLabel");
 const addButtonButton = byId<HTMLButtonElement>("addButton");
@@ -78,7 +114,6 @@ const clearOutputButton = byId<HTMLButtonElement>("clearOutput");
 const pauseOutputCheckbox = byId<HTMLInputElement>("pauseOutput");
 const pausedCount = byId<HTMLSpanElement>("pausedCount");
 const codeElement = byId<HTMLPreElement>("code");
-const runtimeStatus = byId<HTMLSpanElement>("runtimeStatus");
 const runButton = byId<HTMLButtonElement>("run");
 const stopButton = byId<HTMLButtonElement>("stop");
 const newButton = byId<HTMLButtonElement>("newProject");
@@ -913,8 +948,31 @@ function appendOutput(text: string, isError: boolean = false): void {
   appendOutputLine(text, isError);
 }
 
-function setRuntimeStatus(text: string): void {
-  runtimeStatus.textContent = text;
+function setAppState(state: AppState): void {
+  const info = APP_STATUS[state];
+  appStatus.dataset.tone = info.tone;
+  appStatus.classList.toggle("spin", Boolean(info.spin));
+  appStatusIcon.innerHTML = iconMarkup(info.icon);
+  appStatusText.textContent = info.label;
+}
+
+function setBridgeState(state: BridgeState): void {
+  const info = BRIDGE_STATUS[state];
+  bridgeStatus.dataset.tone = info.tone;
+  bridgeStatus.classList.toggle("spin", Boolean(info.spin));
+  bridgeStatusIcon.innerHTML = iconMarkup(info.icon);
+  bridgeStatusText.textContent = info.label;
+}
+
+function showStageBanner(message: string): void {
+  stageBannerText.textContent = message;
+  stageBannerIcon.innerHTML = iconMarkup("alert-triangle");
+  stageBanner.hidden = false;
+}
+
+function hideStageBanner(): void {
+  stageBanner.hidden = true;
+  stageBannerText.textContent = "";
 }
 
 function postToStage(message: unknown): void {
@@ -975,7 +1033,9 @@ function stopRuntime(appendMessage?: string): void {
   mountStage(null);
   runButton.disabled = false;
   stopButton.disabled = true;
-  setRuntimeStatus("stopped");
+  setAppState("idle");
+  setBridgeState("none");
+  hideStageBanner();
   if (appendMessage) {
     appendOutput(appendMessage);
   }
@@ -986,16 +1046,21 @@ function runApp(): void {
   if (!currentCode) {
     selectTab("output");
     appendOutput("Code generation failed; see the Code tab.", true);
+    setAppState("error");
+    setBridgeState("none");
+    showStageBanner("Code generation failed. Check the Code tab.");
     return;
   }
   outputElement.replaceChildren();
   pausedLines = [];
   updatePausedCount();
   selectTab("output");
+  hideStageBanner();
   isRunning = true;
   runButton.disabled = true;
   stopButton.disabled = false;
-  setRuntimeStatus("starting");
+  setAppState("starting");
+  setBridgeState("connecting");
   mountStage(currentCode);
 }
 
@@ -1011,8 +1076,17 @@ window.addEventListener("message", (event: MessageEvent) => {
     appendOutput(String(data.text ?? ""));
   } else if (data.type === "error") {
     appendOutput("Error: " + String(data.text ?? "unknown error"), true);
-  } else if (data.type === "status") {
-    setRuntimeStatus(String(data.text ?? ""));
+  } else if (data.type === "app_status") {
+    if (data.state === "running" || data.state === "error") {
+      setAppState(data.state);
+    }
+  } else if (data.type === "bridge_status") {
+    const state = String(data.state ?? "");
+    if (state === "connecting" || state === "connected" || state === "offline" || state === "error") {
+      setBridgeState(state);
+    }
+  } else if (data.type === "runtime_error" || data.type === "bridge_error") {
+    showStageBanner(String(data.text ?? "Unknown error"));
   } else if (data.type === "stage_escape") {
     setStageExpanded(false);
   }
@@ -1029,6 +1103,7 @@ window.addEventListener("keydown", (event: KeyboardEvent) => {
 });
 
 runButton.addEventListener("click", runApp);
+stageBannerRun.addEventListener("click", runApp);
 stopButton.addEventListener("click", () => stopRuntime("Stopped."));
 
 addLabelButton.addEventListener("click", () => addComponent("label"));
@@ -1112,4 +1187,7 @@ pauseOutputCheckbox.addEventListener("change", () => {
 });
 
 selectTab("components");
+setAppState("idle");
+setBridgeState("none");
+hideStageBanner();
 mountStage(null);

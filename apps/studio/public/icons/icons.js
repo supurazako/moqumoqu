@@ -60,4 +60,9 @@ window.MOQUMOQU_ICONS = {
   "moq-relay": "<circle cx=\"4\" cy=\"12\" r=\"2\"/><circle cx=\"12\" cy=\"12\" r=\"2\"/><circle cx=\"20\" cy=\"12\" r=\"2\"/><path d=\"M6 12h4\"/><path d=\"M14 12h4\"/><path d=\"M9 9l3 3l-3 3\"/><path d=\"M17 9l3 3l-3 3\"/>",
   "moq-fanout": "<circle cx=\"4\" cy=\"12\" r=\"2\"/><circle cx=\"20\" cy=\"6\" r=\"2\"/><circle cx=\"20\" cy=\"12\" r=\"2\"/><circle cx=\"20\" cy=\"18\" r=\"2\"/><path d=\"M6 12h4\"/><path d=\"M10 12l8 -6\"/><path d=\"M10 12h8\"/><path d=\"M10 12l8 6\"/>",
   "moq-bridge": "<rect x=\"3\" y=\"9\" width=\"7\" height=\"6\" rx=\"1\"/><rect x=\"14\" y=\"9\" width=\"7\" height=\"6\" rx=\"1\"/><path d=\"M10 12h4\"/><path d=\"M12 9v6\"/>",
+  "loader-2": "<path d=\"M12 3a9 9 0 1 0 9 9\"/>",
+  "plug-connected": "<path d=\"M7 12l5 5l-1.5 1.5a3.536 3.536 0 1 1 -5 -5l1.5 -1.5\"/> <path d=\"M17 12l-5 -5l1.5 -1.5a3.536 3.536 0 1 1 5 5l-1.5 1.5\"/> <path d=\"M3 21l2.5 -2.5\"/> <path d=\"M18.5 5.5l2.5 -2.5\"/> <path d=\"M10 11l-2 2\"/> <path d=\"M13 14l-2 2\"/>",
+  "plug-off": "<path d=\"M16.123 16.092l-.177 .177a5.81 5.81 0 1 1 -8.215 -8.215l.159 -.159\"/> <path d=\"M4 20l3.5 -3.5\"/> <path d=\"M15 4l-3.5 3.5\"/> <path d=\"M20 9l-3.5 3.5\"/> <path d=\"M3 3l18 18\"/>",
+  "alert-triangle": "<path d=\"M12 9v4\"/> <path d=\"M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0\"/> <path d=\"M12 16h.01\"/>",
+  "circle-check": "<path d=\"M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0\"/> <path d=\"M9 12l2 2l4 -4\"/>",
 };
