@@ -324,6 +324,11 @@
   window.addEventListener("unhandledrejection", (event) => {
     reportError(event.reason);
   });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      post({ type: "stage_escape" });
+    }
+  });
 
   window.addEventListener("message", (event: MessageEvent) => {
     const data = event.data as RunMessage | null;

@@ -33,8 +33,11 @@
   <main>
     <div id="blocklyDiv"></div>
     <aside class="side">
-      <section class="panel stage-panel">
-        <h2>Stage</h2>
+      <section class="panel stage-panel" id="stagePanel">
+        <div class="panel-header">
+          <h2>Stage</h2>
+          <button id="expandStage" type="button" class="stage-expand">Full screen</button>
+        </div>
         <div id="stageHost" class="stage-host"></div>
       </section>
       <section class="panel workspace-panel">

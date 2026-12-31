@@ -66,6 +66,8 @@ function displayBridgeUrl(url: string): string {
 const BRIDGE_URL = bridgeUrlFromPage();
 const bridgeTarget = byId<HTMLElement>("bridgeTarget");
 const stageHost = byId<HTMLDivElement>("stageHost");
+const stagePanel = byId<HTMLElement>("stagePanel");
+const expandStageButton = byId<HTMLButtonElement>("expandStage");
 const componentList = byId<HTMLDivElement>("componentList");
 const addLabelButton = byId<HTMLButtonElement>("addLabel");
 const addButtonButton = byId<HTMLButtonElement>("addButton");
@@ -108,6 +110,17 @@ let pausedLines: Array<{ text: string; isError: boolean }> = [];
 let isRunning = false;
 let stageFrame: HTMLIFrameElement | null = null;
 let activeRunCode: string | null = null;
+let stageExpanded = false;
+
+function setStageExpanded(expanded: boolean): void {
+  stageExpanded = expanded;
+  stagePanel.classList.toggle("expanded", expanded);
+  expandStageButton.textContent = expanded ? "Close" : "Full screen";
+  expandStageButton.setAttribute(
+    "aria-label",
+    expanded ? "Close full screen stage" : "Full screen stage"
+  );
+}
 
 function cloneComponents(list: StudioComponent[]): StudioComponent[] {
   return list.map((component) => ({ ...component }));
@@ -856,6 +869,18 @@ window.addEventListener("message", (event: MessageEvent) => {
     appendOutput("Error: " + String(data.text ?? "unknown error"), true);
   } else if (data.type === "status") {
     setRuntimeStatus(String(data.text ?? ""));
+  } else if (data.type === "stage_escape") {
+    setStageExpanded(false);
+  }
+});
+
+expandStageButton.addEventListener("click", () => {
+  setStageExpanded(!stageExpanded);
+});
+
+window.addEventListener("keydown", (event: KeyboardEvent) => {
+  if (event.key === "Escape" && stageExpanded) {
+    setStageExpanded(false);
   }
 });
 

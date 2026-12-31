@@ -9,6 +9,7 @@ full Blockly workspace and runs it in a sandboxed iframe connected to
 - Blockly with MOQ blocks plus standard Logic / Loops / Math / Text / Variables
   / Functions blocks
 - Stage preview with `label` and `button` components
+- Full screen Stage button (also closes with Escape) for a larger app preview
 - Components tab to add/remove components and edit their text
 - MOQ blocks:
   - `publish namespace ... track ... text ...`

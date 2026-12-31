@@ -139,20 +139,48 @@ main {
   box-shadow: 0 2px 12px rgb(15 23 42 / 12%);
 }
 
-.panel h2 {
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 12px;
+  background: #1e293b;
+  border-bottom: 1px solid #334155;
+}
+
+.panel-header h2 {
+  flex: 1 1 auto;
   margin: 0;
-  padding: 8px 12px;
+  padding: 4px 0;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: #cbd5e1;
-  background: #1e293b;
-  border-bottom: 1px solid #334155;
+  border: 0;
+  background: transparent;
+}
+
+.stage-expand {
+  padding: 4px 10px;
+  font-size: 11px;
+  background: #334155;
+  color: #e2e8f0;
 }
 
 .stage-panel {
   flex: 0 0 224px;
+}
+
+.stage-panel.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  flex: none;
+  border-radius: 0;
+  background: #f8fafc;
+  color: #0f172a;
 }
 
 .stage-host {
