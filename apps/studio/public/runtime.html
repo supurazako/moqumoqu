@@ -47,6 +47,21 @@
       color: white;
       cursor: pointer;
       align-self: flex-start;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45em;
+    }
+
+    .app-button-icon {
+      display: inline-flex;
+      width: 1.15em;
+      height: 1.15em;
+      flex: 0 0 auto;
+    }
+
+    .app-button-icon svg {
+      width: 100%;
+      height: 100%;
     }
 
     .app-button:active {
@@ -61,6 +76,7 @@
 </head>
 <body>
   <div id="stage" class="stage"></div>
+  <script src="icons/icons.js"></script>
   <script src="runtime.js"></script>
 </body>
 </html>

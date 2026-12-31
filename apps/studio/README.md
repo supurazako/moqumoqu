@@ -9,6 +9,7 @@ full Blockly workspace and runs it in a sandboxed iframe connected to
 - Blockly with MOQ blocks plus standard Logic / Loops / Math / Text / Variables
   / Functions blocks
 - Stage preview with `label` and `button` components
+- Buttons render an optional SVG icon next to their text
 - Full screen Stage button (also closes with Escape) for a larger app preview
 - Components tab to add/remove components and edit their text
 - MOQ blocks:
@@ -28,6 +29,16 @@ full Blockly workspace and runs it in a sandboxed iframe connected to
 - Project auto-save to `localStorage`, plus Save / Load JSON and New project
 - Blockly is bundled locally (`public/vendor/blockly.min.js`) so Studio does
   not need a CDN
+
+## Icons
+
+Button icons are selected from a curated set in the Components tab and stored
+as `icon` ids on button components:
+
+- `moq-*` icons are original Moqumoqu icons (MIT OR Apache-2.0).
+- Other icons are selected outline SVGs from
+  [Tabler Icons](https://github.com/tabler/tabler-icons) (MIT License),
+  bundled in `public/icons/icons.js` with `public/icons/TABLER-LICENSE.txt`.
 
 ## Run
 
@@ -133,6 +144,7 @@ apps/studio/
 │   ├── runtime.html
 │   ├── runtime.js       # compiled from src/runtime.ts
 │   ├── main.js          # compiled from src/main.ts
+│   ├── icons/           # bundled SVG icons + Tabler Icons license
 │   └── vendor/          # Blockly 13.5.1 (Apache-2.0)
 ├── src/
 │   ├── main.ts          # Blockly setup, code preview, project I/O, Run/Stop
@@ -145,6 +157,7 @@ apps/studio/
 ## Next steps
 
 - Component properties panel and more components (input, canvas, colour)
+- Runtime blocks to change button icons dynamically
 - Raw JavaScript escape hatch and standalone HTML export
 - Project sharing / export as standalone HTML
 - Runtime bridge URL UI (instead of query parameters)

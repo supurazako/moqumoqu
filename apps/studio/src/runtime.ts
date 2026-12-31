@@ -19,6 +19,11 @@
     id?: unknown;
     type?: unknown;
     text?: unknown;
+    icon?: unknown;
+  }
+
+  interface StudioWindow extends Window {
+    MOQUMOQU_ICONS?: Record<string, string>;
   }
 
   interface BridgeMessage {
@@ -82,6 +87,26 @@
     post({ type: "output", text: formatValue(value) });
   }
 
+  function labelTextTarget(element: HTMLElement): HTMLElement {
+    return (element.querySelector(".app-button-text") as HTMLElement | null) || element;
+  }
+
+  function renderIcon(id: string): HTMLSpanElement | null {
+    const icons = (window as StudioWindow).MOQUMOQU_ICONS || {};
+    const inner = icons[id];
+    if (!inner) {
+      return null;
+    }
+    const span = document.createElement("span");
+    span.className = "app-button-icon";
+    span.setAttribute("aria-hidden", "true");
+    span.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+      inner +
+      "</svg>";
+    return span;
+  }
+
   function renderComponents(components: unknown): void {
     const list = Array.isArray(components) ? (components as StudioComponent[]) : [];
     elements.clear();
@@ -101,7 +126,14 @@
         button.type = "button";
         button.className = "app-button";
         button.dataset.id = id;
-        button.textContent = text;
+        const icon = typeof component.icon === "string" ? renderIcon(component.icon) : null;
+        if (icon) {
+          button.appendChild(icon);
+        }
+        const text = document.createElement("span");
+        text.className = "app-button-text";
+        text.textContent = String(component.text ?? "");
+        button.appendChild(text);
         button.addEventListener("click", () => {
           const callbacks = clickHandlers.get(id);
           if (!callbacks) {
@@ -145,7 +177,7 @@
         missingComponent(id);
         return;
       }
-      element.textContent = formatValue(value);
+      labelTextTarget(element).textContent = formatValue(value);
     },
     getText(id: string): string {
       const element = elements.get(id);
@@ -153,7 +185,7 @@
         missingComponent(id);
         return "";
       }
-      return element.textContent ?? "";
+      return labelTextTarget(element).textContent ?? "";
     },
     onClick(id: string, callback: unknown): void {
       if (typeof callback !== "function") {

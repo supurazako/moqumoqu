@@ -267,7 +267,49 @@ main {
   grid-template-columns: 62px 1fr 26px;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+}
+
+.component-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.button-style-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.icon-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 5px 6px;
+  font-size: 12px;
+  color: #e2e8f0;
+  background: #1e293b;
+}
+
+.icon-preview {
+  display: inline-flex;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  color: #c4b5fd;
+  background: #1e293b;
+}
+
+.icon-preview svg {
+  width: 16px;
+  height: 16px;
 }
 
 .component-id {

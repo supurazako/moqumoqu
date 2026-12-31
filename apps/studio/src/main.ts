@@ -4,6 +4,7 @@ interface StudioComponent {
   id: string;
   type: "label" | "button";
   text: string;
+  icon?: string;
 }
 
 interface StudioProject {
@@ -129,22 +130,22 @@ function cloneComponents(list: StudioComponent[]): StudioComponent[] {
 function helloComponents(): StudioComponent[] {
   return [
     { id: "label1", type: "label", text: "Hello MOQ from Studio" },
-    { id: "button1", type: "button", text: "Send hello" },
+    { id: "button1", type: "button", text: "Send hello", icon: "send" },
   ];
 }
 
 function twoButtonComponents(): StudioComponent[] {
   return [
     { id: "label1", type: "label", text: "Last message" },
-    { id: "button1", type: "button", text: "Hello" },
-    { id: "button2", type: "button", text: "Bye" },
+    { id: "button1", type: "button", text: "Hello", icon: "heart" },
+    { id: "button2", type: "button", text: "Bye", icon: "flag" },
   ];
 }
 
 function echoComponents(): StudioComponent[] {
   return [
     { id: "label1", type: "label", text: "Waiting for message" },
-    { id: "button1", type: "button", text: "Send ping" },
+    { id: "button1", type: "button", text: "Send ping", icon: "broadcast" },
   ];
 }
 
@@ -525,6 +526,50 @@ function applyTemplate(templateId: TemplateId, persist: boolean = true): void {
   }
 }
 
+function makeIconSelect(component: StudioComponent, preview: HTMLElement): HTMLSelectElement {
+  const select = document.createElement("select");
+  select.className = "icon-select";
+  select.setAttribute("aria-label", "Icon for " + component.id);
+
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "No icon";
+  select.appendChild(none);
+
+  const all = iconIds();
+  const custom = all.filter((id) => id.startsWith("moq-"));
+  const tabler = all.filter((id) => !id.startsWith("moq-"));
+  const addGroup = (label: string, ids: string[]): void => {
+    if (ids.length === 0) {
+      return;
+    }
+    const group = document.createElement("optgroup");
+    group.label = label;
+    for (const id of ids) {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = iconDisplayName(id);
+      group.appendChild(option);
+    }
+    select.appendChild(group);
+  };
+  addGroup("MOQ", custom);
+  addGroup("Tabler", tabler);
+
+  select.value = component.icon && all.includes(component.icon) ? component.icon : "";
+  select.addEventListener("change", () => {
+    if (select.value) {
+      component.icon = select.value;
+    } else {
+      delete component.icon;
+    }
+    preview.innerHTML = component.icon ? iconMarkup(component.icon) : "";
+    scheduleSave();
+    sendStagePreview();
+  });
+  return select;
+}
+
 function renderComponentList(): void {
   componentList.replaceChildren();
   if (components.length === 0) {
@@ -543,6 +588,9 @@ function renderComponentList(): void {
     id.textContent = component.id;
     id.title = component.type;
 
+    const fields = document.createElement("div");
+    fields.className = "component-fields";
+
     const input = document.createElement("input");
     input.type = "text";
     input.value = component.text;
@@ -552,6 +600,18 @@ function renderComponentList(): void {
       scheduleSave();
       sendStagePreview();
     });
+    fields.appendChild(input);
+
+    if (component.type === "button") {
+      const styleRow = document.createElement("div");
+      styleRow.className = "button-style-row";
+      const preview = document.createElement("span");
+      preview.className = "icon-preview";
+      preview.innerHTML = component.icon ? iconMarkup(component.icon) : "";
+      const select = makeIconSelect(component, preview);
+      styleRow.append(select, preview);
+      fields.appendChild(styleRow);
+    }
 
     const remove = document.createElement("button");
     remove.type = "button";
@@ -561,7 +621,7 @@ function renderComponentList(): void {
     remove.setAttribute("aria-label", "Remove " + component.id);
     remove.addEventListener("click", () => removeComponent(component.id));
 
-    row.append(id, input, remove);
+    row.append(id, fields, remove);
     componentList.appendChild(row);
   }
 }
@@ -576,11 +636,15 @@ function nextComponentId(type: "label" | "button"): string {
 
 function addComponent(type: "label" | "button"): void {
   const id = nextComponentId(type);
-  components.push({
+  const component: StudioComponent = {
     id,
     type,
     text: type === "label" ? "New label" : "Button",
-  });
+  };
+  if (type === "button") {
+    component.icon = "plus";
+  }
+  components.push(component);
   renderComponentList();
   scheduleSave();
   sendStagePreview();
@@ -601,22 +665,53 @@ function serializeProject(): StudioProject {
   };
 }
 
+interface StudioWindow extends Window {
+  MOQUMOQU_ICONS?: Record<string, string>;
+}
+
+function iconIds(): string[] {
+  const icons = (window as StudioWindow).MOQUMOQU_ICONS || {};
+  return Object.keys(icons);
+}
+
+function iconDisplayName(id: string): string {
+  return id.startsWith("moq-") ? id.slice("moq-".length) : id;
+}
+
+function iconMarkup(id: string): string {
+  const icons = (window as StudioWindow).MOQUMOQU_ICONS || {};
+  const inner = icons[id];
+  if (!inner) {
+    return "";
+  }
+  return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+    inner + "</svg>";
+}
+
 function normalizeComponents(value: unknown): StudioComponent[] {
   if (!Array.isArray(value)) {
     return cloneComponents(helloComponents());
   }
+  const knownIcons = new Set(iconIds());
   const result: StudioComponent[] = [];
   for (const item of value) {
     if (!item || typeof item !== "object") {
       continue;
     }
-    const raw = item as { id?: unknown; type?: unknown; text?: unknown };
+    const raw = item as { id?: unknown; type?: unknown; text?: unknown; icon?: unknown };
     const type = raw.type === "button" ? "button" : raw.type === "label" ? "label" : null;
     const id = String(raw.id ?? "").trim();
     if (!type || !id) {
       continue;
     }
-    result.push({ id, type, text: String(raw.text ?? "") });
+    const icon = typeof raw.icon === "string" && knownIcons.has(raw.icon)
+      ? raw.icon
+      : undefined;
+    const component: StudioComponent = { id, type, text: String(raw.text ?? "") };
+    if (type === "button" && icon) {
+      component.icon = icon;
+    }
+    result.push(component);
   }
   return result;
 }
