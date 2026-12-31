@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moqumoqu Personal Stream</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Moqumoqu Personal Stream</h1>
+      <p class="subtitle">Publish and receive text Objects over local MOQT</p>
+    </div>
+    <div class="connection">
+      <span id="statusDot" class="status-dot" aria-hidden="true"></span>
+      <span id="statusText">connecting...</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="card-head">
+        <h2>Messages</h2>
+        <span id="identity" class="identity"></span>
+      </div>
+      <ul id="messages" class="messages" aria-live="polite"></ul>
+      <form id="sendForm" class="send-form" autocomplete="off">
+        <input id="textInput" type="text" placeholder="Type a message..." aria-label="Message" disabled>
+        <button id="sendButton" type="submit" disabled>Send</button>
+      </form>
+      <p id="errorLine" class="error-line" hidden></p>
+    </section>
+    <p class="hint">Open this page in another tab or another device connected to the same bridge to see messages arrive.</p>
+  </main>
+
+  <script type="module">
+    import { connect } from "../../bindings/web/dist/index.js";
+
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("token") || undefined;
+    const bridgeParam = params.get("bridge");
+    let url;
+    if (bridgeParam) {
+      url = bridgeParam.includes("://")
+        ? bridgeParam
+        : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${bridgeParam}/`;
+    }
+
+    const namespace = params.get("namespace") || "moqumoqu";
+    const track = params.get("track") || "vpl";
+    const name = "Browser-" + Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0");
+
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+    const identity = document.getElementById("identity");
+    const messages = document.getElementById("messages");
+    const sendForm = document.getElementById("sendForm");
+    const textInput = document.getElementById("textInput");
+    const sendButton = document.getElementById("sendButton");
+    const errorLine = document.getElementById("errorLine");
+
+    identity.textContent = `You are ${name}`;
+
+    function setStatus(state) {
+      statusText.textContent = state;
+      statusDot.dataset.state = state;
+      const ready = state === "connected";
+      textInput.disabled = !ready;
+      sendButton.disabled = !ready;
+    }
+
+    function showError(message) {
+      errorLine.hidden = false;
+      errorLine.textContent = message;
+    }
+
+    function clearError() {
+      errorLine.hidden = true;
+      errorLine.textContent = "";
+    }
+
+    function appendMessage(message) {
+      const item = document.createElement("li");
+      item.className = "message";
+      const body = document.createElement("span");
+      body.textContent = message.text;
+      const meta = document.createElement("span");
+      meta.className = "message-meta";
+      meta.textContent = `${message.namespace}/${message.track}`;
+      item.append(body, meta);
+      messages.appendChild(item);
+      while (messages.children.length > 100) {
+        messages.removeChild(messages.firstChild);
+      }
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    try {
+      const client = await connect({ url, token });
+      client.onStatus(setStatus);
+      client.onMessage(appendMessage);
+      await client.subscribe(namespace, track);
+
+      sendForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const text = textInput.value.trim();
+        if (!text) {
+          return;
+        }
+        clearError();
+        try {
+          await client.publish(namespace, track, `${name}: ${text}`);
+          textInput.value = "";
+        } catch (error) {
+          showError(String(error.message || error));
+        }
+      });
+    } catch (error) {
+      setStatus("error");
+      showError(`Cannot connect to bridge: ${error.message || error}`);
+    }
+  </script>
+</body>
+</html>
