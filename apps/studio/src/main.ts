@@ -227,10 +227,13 @@ const blockDefinitions = [
   },
   {
     type: "studio_on_message",
-    message0: "when message arrives on namespace %1 track %2 %3",
+    message0: "when message arrives on namespace %1 track %2",
     args0: [
       { type: "field_input", name: "NAMESPACE", text: DEFAULT_NAMESPACE },
       { type: "field_input", name: "TRACK", text: DEFAULT_TRACK },
+    ],
+    message1: "%1",
+    args1: [
       { type: "input_statement", name: "DO" },
     ],
     colour: 270,
