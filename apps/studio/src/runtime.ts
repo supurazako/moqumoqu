@@ -1,0 +1,262 @@
+(function () {
+  "use strict";
+
+  type MessageHandler = (message: string) => void;
+
+  interface SubscriptionHandler {
+    namespace: string;
+    track: string;
+    callback: MessageHandler;
+  }
+
+  interface PendingRequest {
+    resolve: (value: unknown) => void;
+    reject: (error: Error) => void;
+    timer: number;
+  }
+
+  interface BridgeMessage {
+    type?: string;
+    namespace?: unknown;
+    track?: unknown;
+    text?: unknown;
+    error?: unknown;
+  }
+
+  interface RunMessage {
+    type?: string;
+    bridgeUrl?: unknown;
+    code?: unknown;
+  }
+
+  let socket: WebSocket | null = null;
+  let pending: PendingRequest | null = null;
+  let connectionPromise: Promise<void> = Promise.resolve();
+  let commandChain: Promise<void> = Promise.resolve();
+  const handlers: SubscriptionHandler[] = [];
+  let started = false;
+
+  function post(message: unknown): void {
+    window.parent.postMessage(message, "*");
+  }
+
+  function errorText(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  function reportError(error: unknown): void {
+    post({ type: "error", text: errorText(error) });
+  }
+
+  function formatValue(value: unknown): string {
+    if (typeof value === "string") {
+      return value;
+    }
+    if (value === undefined) {
+      return "undefined";
+    }
+    if (value === null) {
+      return "null";
+    }
+    if (typeof value === "object") {
+      try {
+        return JSON.stringify(value);
+      } catch {
+        return String(value);
+      }
+    }
+    return String(value);
+  }
+
+  function say(value: unknown): void {
+    post({ type: "output", text: formatValue(value) });
+  }
+
+  function handleSocketMessage(text: string): void {
+    let data: BridgeMessage;
+    try {
+      data = JSON.parse(text) as BridgeMessage;
+    } catch {
+      return;
+    }
+    if (data.type === "message") {
+      const namespace = String(data.namespace ?? "");
+      const track = String(data.track ?? "");
+      const messageText = String(data.text ?? "");
+      for (const handler of handlers) {
+        if (handler.namespace === namespace && handler.track === track) {
+          try {
+            handler.callback(messageText);
+          } catch (error) {
+            reportError(error);
+          }
+        }
+      }
+      return;
+    }
+    if (data.type === "ack" || data.type === "error") {
+      if (!pending) {
+        if (data.type === "error") {
+          reportError(new Error(String(data.error ?? "bridge error")));
+        }
+        return;
+      }
+      const current = pending;
+      pending = null;
+      clearTimeout(current.timer);
+      if (data.type === "error") {
+        current.reject(new Error(String(data.error ?? "bridge error")));
+      } else {
+        current.resolve(data);
+      }
+      return;
+    }
+    if (data.type === "subscription_closed") {
+      reportError(new Error("subscription closed; press Run again"));
+    }
+  }
+
+  function sendRaw(payload: unknown): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        reject(new Error("bridge is not connected"));
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        if (pending && pending.reject === reject) {
+          pending = null;
+        }
+        reject(new Error("bridge reply timed out"));
+      }, 5000);
+      pending = { resolve, reject, timer };
+      socket.send(JSON.stringify(payload));
+    });
+  }
+
+  function enqueue(payload: unknown): Promise<unknown> {
+    const task = commandChain.then(async () => {
+      await connectionPromise;
+      return sendRaw(payload);
+    });
+    commandChain = task.then(
+      () => undefined,
+      () => undefined
+    );
+    task.catch((error: unknown) => reportError(error));
+    return task;
+  }
+
+  function connect(bridgeUrl: string): Promise<void> {
+    post({ type: "status", text: "connecting" });
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(bridgeUrl);
+      socket = ws;
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        reject(new Error("bridge connection timed out"));
+        try {
+          ws.close();
+        } catch {
+          // ignore close errors
+        }
+      }, 5000);
+
+      ws.onopen = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        post({ type: "status", text: "connected" });
+        resolve();
+      };
+      ws.onerror = () => {
+        post({ type: "status", text: "error" });
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error("bridge connection failed"));
+        }
+      };
+      ws.onclose = () => {
+        post({ type: "status", text: "disconnected" });
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error("bridge connection closed"));
+        }
+        if (pending) {
+          const current = pending;
+          pending = null;
+          clearTimeout(current.timer);
+          current.reject(new Error("bridge connection closed"));
+        }
+      };
+      ws.onmessage = (event) => handleSocketMessage(String(event.data));
+    });
+  }
+
+  function installConsole(): void {
+    const nativeLog = console.log.bind(console);
+    const nativeWarn = console.warn.bind(console);
+    const nativeError = console.error.bind(console);
+    console.log = (...args: unknown[]) => {
+      post({ type: "output", text: args.map(formatValue).join(" ") });
+      nativeLog(...args);
+    };
+    console.warn = (...args: unknown[]) => {
+      post({ type: "output", text: args.map(formatValue).join(" ") });
+      nativeWarn(...args);
+    };
+    console.error = (...args: unknown[]) => {
+      post({ type: "error", text: args.map(formatValue).join(" ") });
+      nativeError(...args);
+    };
+  }
+
+  installConsole();
+
+  window.addEventListener("error", (event) => {
+    reportError(new Error(event.message || "runtime error"));
+  });
+  window.addEventListener("unhandledrejection", (event) => {
+    reportError(event.reason);
+  });
+
+  window.addEventListener("message", (event: MessageEvent) => {
+    const data = event.data as RunMessage | null;
+    if (!data || data.type !== "run" || started) {
+      return;
+    }
+    started = true;
+    if (typeof data.bridgeUrl !== "string" || typeof data.code !== "string") {
+      reportError(new Error("invalid run message"));
+      return;
+    }
+    const connection = connect(data.bridgeUrl);
+    connectionPromise = connection;
+    connection.catch(() => {});
+    const moq = {
+      publish(namespace: string, track: string, text: string): Promise<unknown> {
+        return enqueue({ type: "publish", namespace, track, text });
+      },
+      subscribe(namespace: string, track: string): Promise<unknown> {
+        return enqueue({ type: "subscribe", namespace, track });
+      },
+      onMessage(namespace: string, track: string, callback: MessageHandler): void {
+        handlers.push({ namespace, track, callback });
+      },
+    };
+    try {
+      const body = '"use strict";\nlet lastMessage = "";\n' + data.code + "\n";
+      const factory = new Function("moq", "say", body);
+      factory(moq, say);
+    } catch (error) {
+      reportError(error);
+    }
+  });
+})();

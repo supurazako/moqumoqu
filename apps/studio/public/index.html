@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moqumoqu Studio</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Moqumoqu Studio</h1>
+      <span id="bridgeTarget" class="bridge-target"></span>
+    </div>
+    <div class="controls">
+      <button id="run" class="primary" type="button">Run</button>
+      <button id="stop" type="button" disabled>Stop</button>
+      <span class="divider" aria-hidden="true"></span>
+      <button id="newProject" type="button">New</button>
+      <button id="saveProject" type="button">Save</button>
+      <button id="loadProject" type="button">Load</button>
+      <span id="runtimeStatus" class="status">stopped</span>
+    </div>
+    <input id="loadFile" type="file" accept=".json,application/json" hidden>
+  </header>
+
+  <main>
+    <div id="blocklyDiv"></div>
+    <aside class="side">
+      <section class="panel output-panel">
+        <h2>Output</h2>
+        <div id="output" class="output" role="log" aria-live="polite"></div>
+      </section>
+      <section class="panel code-panel">
+        <h2>Generated JavaScript</h2>
+        <pre id="code" class="code"></pre>
+      </section>
+    </aside>
+  </main>
+
+  <div id="runtimeHost" hidden></div>
+  <script src="vendor/blockly.min.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

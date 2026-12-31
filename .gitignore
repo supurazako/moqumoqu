@@ -10,6 +10,7 @@ bindings/node/dist/
 bindings/node/moqumoqu-node.node
 apps/playground/dist/
 apps/playground/public/*.js
+apps/studio/public/*.js
 apps/playground/.runtime/
 crates/relay/tests/fixtures/test-cert.der
 /dist/
