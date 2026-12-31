@@ -111,7 +111,7 @@ const addButtonButton = byId<HTMLButtonElement>("addButton");
 const templateSelect = byId<HTMLSelectElement>("templateSelect");
 const outputElement = byId<HTMLDivElement>("output");
 const clearOutputButton = byId<HTMLButtonElement>("clearOutput");
-const pauseOutputCheckbox = byId<HTMLInputElement>("pauseOutput");
+const pauseOutputButton = byId<HTMLButtonElement>("pauseOutput");
 const pausedCount = byId<HTMLSpanElement>("pausedCount");
 const codeElement = byId<HTMLPreElement>("code");
 const runButton = byId<HTMLButtonElement>("run");
@@ -1172,8 +1172,14 @@ clearOutputButton.addEventListener("click", () => {
   updatePausedCount();
 });
 
-pauseOutputCheckbox.addEventListener("change", () => {
-  outputPaused = pauseOutputCheckbox.checked;
+pauseOutputButton.addEventListener("click", () => {
+  outputPaused = !outputPaused;
+  pauseOutputButton.setAttribute("aria-pressed", String(outputPaused));
+  setButtonContent(
+    pauseOutputButton,
+    outputPaused ? "Resume" : "Pause",
+    outputPaused ? "player-play" : "player-pause"
+  );
   if (!outputPaused && pausedLines.length > 0) {
     const lines = pausedLines;
     pausedLines = [];

@@ -533,16 +533,9 @@ main {
   color: #e2e8f0;
 }
 
-.pause-toggle {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-}
-
-.pause-toggle .ui-icon {
-  width: 12px;
-  height: 12px;
+#pauseOutput[aria-pressed="true"] {
+  background: #78350f;
+  color: #fde68a;
 }
 
 .paused-count {
