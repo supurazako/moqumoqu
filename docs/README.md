@@ -9,6 +9,7 @@ User-facing setup and usage instructions:
 - [Guides index](guides/README.md)
 - [Arduino library](../arduino/Moqumoqu/README.md)
 - [Local TypeScript playground](../apps/playground/README.md)
+- [Moqumoqu Studio](../apps/studio/README.md)
 - [Local relay and host tools](guides/relay.md)
 - [VPL and UIFlow2 host bridge](guides/vpl-and-uiflow.md)
 
@@ -36,6 +37,7 @@ use the design documents and component READMEs for current behavior.
 - [M5Stack roadmap](research/m5stack-roadmap.md)
 - [Provisioning DX notes](research/provisioning-dx.md)
 - [M5Stack library DX and VPL research](research/vpl-and-m5stack-dx.md)
+- [VPL app-builder prior art and Studio direction](research/vpl-studio-prior-art.md)
 - [UIFlow integration investigation](research/uiflow-integration.md)
 - [WebTransport and 0-RTT investigation](research/transport-investigation.md)
 - Relay milestones: [M1 goal](research/relay-goal.md),
