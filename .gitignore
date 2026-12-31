@@ -12,3 +12,4 @@ apps/playground/dist/
 apps/playground/public/*.js
 apps/playground/.runtime/
 crates/relay/tests/fixtures/test-cert.der
+/dist/

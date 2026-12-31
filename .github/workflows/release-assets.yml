@@ -1,0 +1,79 @@
+name: Release assets
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version suffix for asset names
+        required: false
+        default: "0.1.1"
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_VERSION: ${{ github.event.release.tag_name || inputs.version || '0.1.1' }}
+
+jobs:
+  uiflow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build UIFlow2 zip
+        run: |
+          version="${RELEASE_VERSION#v}"
+          python3 tools/package_uiflow.py \
+            --version "$version" \
+            --out "dist/Moqumoqu-UIFlow-$version.zip"
+          unzip -l "dist/Moqumoqu-UIFlow-$version.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uiflow-zip
+          path: dist/*.zip
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Apple Silicon runner
+        run: |
+          uname -m
+          test "$(uname -m)" = "arm64"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build macOS binaries
+        run: |
+          cargo build --release -p relay -p vpl-bridge
+          ./target/release/relay --help
+          ./target/release/vpl-bridge --help
+      - name: Package macOS zip
+        run: |
+          version="${RELEASE_VERSION#v}"
+          mkdir -p dist/moqumoqu-macos-arm64
+          cp target/release/relay target/release/vpl-bridge dist/moqumoqu-macos-arm64/
+          cp tools/release/macos/README.txt dist/moqumoqu-macos-arm64/README.txt
+          cp LICENSE LICENSE-MIT LICENSE-APACHE dist/moqumoqu-macos-arm64/
+          chmod +x dist/moqumoqu-macos-arm64/relay dist/moqumoqu-macos-arm64/vpl-bridge
+          (cd dist && zip -r "../Moqumoqu-macOS-arm64-$version.zip" moqumoqu-macos-arm64)
+          unzip -l "Moqumoqu-macOS-arm64-$version.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: Moqumoqu-macOS-arm64-*.zip
+
+  publish:
+    if: github.event_name == 'release'
+    needs: [uiflow, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach assets to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.zip --clobber
