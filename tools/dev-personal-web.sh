@@ -34,8 +34,9 @@ cargo build -p relay -p webtransport-gateway >/dev/null
 
 # Local development certificate for WebTransport. Browsers accept it with
 # serverCertificateHashes because it is ECDSA P-256 and valid for at most 14 days.
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
-  -out "$tmp_dir/wt-key.pem" >/dev/null 2>&1
+# Use the portable curve name and explicitly encode a named-curve PKCS#8 key.
+openssl ecparam -name prime256v1 -param_enc named_curve -genkey -noout |
+  openssl pkcs8 -topk8 -nocrypt -out "$tmp_dir/wt-key.pem"
 openssl req -x509 -new -key "$tmp_dir/wt-key.pem" \
   -out "$tmp_dir/wt-cert.pem" -days 7 \
   -subj "/CN=localhost" \
