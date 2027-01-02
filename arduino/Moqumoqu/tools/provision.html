@@ -25,8 +25,8 @@ certificate are sent directly over USB to the board and are not uploaded anywher
 If the relay is on this computer, the certificate is fetched over localhost. If
 the relay is on another computer, enter the setup code printed in the relay's
 startup log; the page verifies the fetched certificate against that code before
-using it. This page writes the same NVS configuration as
-<code>tools/provision.py</code>.</p>
+using it. This page writes the same NVS configuration as the maintainer CLI
+<code>tools/provision.py</code>; Python is not required for normal use.</p>
 
 <label for="ssid">Wi-Fi SSID</label>
 <input id="ssid" autocomplete="off" placeholder="your-wifi-ssid">

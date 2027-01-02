@@ -27,9 +27,11 @@
   upload credentials.
 - `provision.html`: browser Web Serial provisioner for the NVS-based
   `TextNotify` path (recommended). Fetches and verifies the relay certificate
-  the same way, and sends the same Wi-Fi/relay/certificate commands as
-  `tools/provision.py` over USB without Python. Hold button A while resetting
-  the board to clear the stored configuration and re-enter provisioning mode.
+  the same way, and sends the same Wi-Fi/relay/certificate commands as the
+  maintainer CLI `tools/provision.py` over USB, without requiring Python. Hold
+  button A while resetting the board to clear the stored configuration and
+  re-enter provisioning mode. Python is only needed for repository development
+  automation and HIL tests, not for normal provisioning.
 
 Typical flow:
 

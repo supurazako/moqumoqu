@@ -37,8 +37,8 @@ Copy `firmware/.env.example` to `firmware/.env` and fill in:
 - `QUIC_SERVER_CERT_PATH`: absolute path to `relay-identity/relay-cert.der`
 
 These values are **not compiled into the firmware**. They are sent to the
-device's NVS over the serial console by `tools/provision.py` during first-boot
-provisioning (or after `--reset`). Build and flash from `firmware/`:
+device's NVS over the serial console during first-boot provisioning (or after
+`--reset`). Build and flash from `firmware/`:
 
 ```sh
 make build
@@ -46,7 +46,9 @@ espflash flash --non-interactive -p /dev/ttyACM0 \
     target/xtensa-esp32-espidf/debug/firmware
 ```
 
-Then provision the waiting device from the repository root:
+Then provision the waiting device. The browser Web Serial page
+`arduino/Moqumoqu/tools/provision.html` works without installing Python. For a
+scripted development setup, the repository also includes a Python CLI:
 
 ```sh
 ./tools/provision.py --port /dev/ttyACM0 --env-file firmware/.env

@@ -12,7 +12,7 @@ No M5Stack is needed for the first pub/sub demo.
 1. Start the relay and `vpl-bridge` (see [Run](#run) below).
 2. Serve this directory:
    ```sh
-   python3 -m http.server 8000 --directory examples/vpl-demo
+   node tools/serve-static.mjs 8000 examples/vpl-demo
    ```
 3. Open <http://127.0.0.1:8000/> in two browser tabs and press **Run** in each.
    Each tab subscribes to `moqumoqu/vpl` (the bridge's default track) and
@@ -99,7 +99,7 @@ The Blockly page has a `when device event %1` hat block. A device can trigger
 it with the UIFlow2 `send event` block (`POST /event`):
 
 1. Start the relay and `vpl-bridge`, then serve/open this page (for example
-   `python3 -m http.server 8000 --directory examples/vpl-demo` and open
+   `node tools/serve-static.mjs 8000 examples/vpl-demo` and open
    <http://127.0.0.1:8000/>).
 2. Run `uiflow/moqumoqu_vpl_event_basic.m5f2` on Basic (edit the
    `connect bridge` host to the PC's LAN IP). Buttons A/B/C send
@@ -144,7 +144,7 @@ Build it once from the `moqumoqu` checkout with
 Terminal 3 - serve this directory and open the page in a browser:
 
 ```sh
-python3 -m http.server 8000 --directory examples/vpl-demo
+node tools/serve-static.mjs 8000 examples/vpl-demo
 # open http://127.0.0.1:8000/
 ```
 

@@ -1,5 +1,7 @@
-// Generate MoqumoquConfig.h with:
-//   python3 tools/make_arduino_config.py --env-file firmware/.env \
+// Generate MoqumoquConfig.h with the browser config generator
+// (arduino/Moqumoqu/tools/moqumoqu-config-generator.html), or from the
+// repository root:
+//   node tools/make-arduino-config.mjs --env-file firmware/.env \
 //       --out arduino/Moqumoqu/extras/TextNotifyConfig/MoqumoquConfig.h
 //
 // For development sketches only. Keep production credentials in NVS.
