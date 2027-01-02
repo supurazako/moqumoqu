@@ -30,6 +30,8 @@ export interface ChannelOptions {
 export interface ChannelMessage {
   channel: string;
   text: string;
+  /** Raw Object payload bytes when provided by the transport. */
+  bytes?: Uint8Array;
   groupId?: bigint;
 }
 
@@ -131,6 +133,9 @@ export class MoqumoquChannel {
           channel: name,
           text: message.text,
         };
+        if (message.bytes !== undefined) {
+          channelMessage.bytes = message.bytes;
+        }
         if (message.groupId !== undefined) {
           channelMessage.groupId = message.groupId;
         }
@@ -174,6 +179,16 @@ export class MoqumoquChannel {
       throw new Error(`channel "${this.name}" was opened without publish`);
     }
     await this.session.publish(DEFAULT_NAMESPACE, this.name, text);
+  }
+
+  async publishBytes(payload: Uint8Array): Promise<void> {
+    if (this.closed) {
+      throw new Error(`channel "${this.name}" is closed`);
+    }
+    if (!this.canPublish) {
+      throw new Error(`channel "${this.name}" was opened without publish`);
+    }
+    await this.session.publishBytes(DEFAULT_NAMESPACE, this.name, payload);
   }
 
   /**
@@ -229,8 +244,9 @@ export class MoqumoquChannel {
 }
 
 /**
- * L0 app client: connect once, open channels, send and receive text.
- * Use `client.moqt` (or `connectMoqt`) when MOQT-level control is needed.
+ * L0 app client: connect once, open channels, send and receive text or raw
+ * binary payloads. Use `client.moqt` (or `connectMoqt`) when MOQT-level control
+ * is needed.
  */
 export class MoqumoquClient {
   readonly moqt: MoqtSession;

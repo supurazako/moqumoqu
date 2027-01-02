@@ -187,9 +187,10 @@ async function readStreamBytes(readable: ReadableStream): Promise<Uint8Array> {
 /**
  * One browser MOQT draft-22 session over WebTransport.
  *
- * The client supports text Objects on any number of tracks within one
- * session. A track is advertised with `publishTrack` before `publish` sends
- * Objects on it; `subscribe` can be called for an existing track.
+ * The client supports text and raw binary Objects on any number of tracks
+ * within one session. A track is advertised with `publishTrack` before
+ * `publish`/`publishBytes` sends Objects on it; `subscribe` can be called for
+ * an existing track.
  */
 export class MoqtSession {
   private readonly url: string | URL;
@@ -326,6 +327,17 @@ export class MoqtSession {
   }
 
   async publish(namespace: string, track: string, text: string): Promise<void> {
+    await this.publishBytes(namespace, track, encoder.encode(text));
+  }
+
+  async publishBytes(
+    namespace: string,
+    track: string,
+    payload: Uint8Array
+  ): Promise<void> {
+    if (!(payload instanceof Uint8Array)) {
+      throw new TypeError("publishBytes payload must be a Uint8Array");
+    }
     const transport = this.requireConnected();
     await this.publishTrack(namespace, track);
     const published = this.publishedTracks.get(trackKey(namespace, track));
@@ -334,11 +346,7 @@ export class MoqtSession {
     }
     const groupId = published.nextGroupId;
     published.nextGroupId += 1n;
-    const bytes = moq.encode_object_stream(
-      published.alias,
-      groupId,
-      encoder.encode(text)
-    );
+    const bytes = moq.encode_object_stream(published.alias, groupId, payload);
     const stream = await transport.createUnidirectionalStream();
     const writer = stream.getWriter();
     try {
@@ -637,6 +645,7 @@ export class MoqtSession {
         namespace: subscription.namespace,
         track: subscription.track,
         text: decoder.decode(payload),
+        bytes: payload,
         groupId,
       };
       for (const listener of this.messageListeners) {

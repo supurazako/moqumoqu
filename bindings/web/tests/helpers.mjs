@@ -91,8 +91,10 @@ export class FakeWebTransport {
     this.closed = new Promise(() => {});
     this.closedByClient = false;
     this.uniWrites = [];
+    let incomingController;
     this.incomingUnidirectionalStreams = new ReadableStream({
       start(controller) {
+        incomingController = controller;
         controller.enqueue(
           new ReadableStream({
             start(streamController) {
@@ -100,9 +102,9 @@ export class FakeWebTransport {
             },
           })
         );
-        controller.close();
       },
     });
+    this.incomingController = incomingController;
   }
 
   createBidirectionalStream() {
@@ -118,6 +120,17 @@ export class FakeWebTransport {
         },
         close() {},
         abort() {},
+      })
+    );
+  }
+
+  pushIncomingData(bytes) {
+    this.incomingController.enqueue(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
       })
     );
   }

@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moqumoqu Live Video</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1 id="heading">Moqumoqu Live Video</h1>
+      <p id="subtitle" class="subtitle">Local 1-bit video over MOQT + WebTransport</p>
+    </div>
+    <div class="connection">
+      <span id="statusDot" class="status-dot" aria-hidden="true"></span>
+      <span id="statusText">connecting...</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="card-head">
+        <h2 id="panelTitle">Live video</h2>
+        <a id="roleLink" class="role-link" href="?role=viewer">Open viewer</a>
+      </div>
+      <canvas id="videoCanvas" width="160" height="120" aria-label="Live 1-bit video"></canvas>
+      <p id="stats" class="stats">No frames yet</p>
+      <div id="publisherControls" class="controls" hidden>
+        <button id="cameraButton" type="button">Use camera</button>
+      </div>
+      <p id="errorLine" class="error-line" hidden></p>
+      <p id="hint" class="hint"></p>
+    </section>
+  </main>
+
+  <script type="module">
+    import { connect } from "../../bindings/web/dist/index.js";
+    import {
+      VIDEO_FPS,
+      VIDEO_HEIGHT,
+      VIDEO_RAW_BYTES,
+      VIDEO_WIDTH,
+      decodeRle,
+      encodeRle,
+      packRgba,
+      unpackRgba,
+    } from "./frames.js";
+
+    const params = new URLSearchParams(window.location.search);
+    const role = params.get("role") === "viewer" ? "viewer" : "publisher";
+    const wtUrl = params.get("wt") || `https://${window.location.hostname}:14435/`;
+    const channelName = params.get("channel") || "video";
+
+    const heading = document.getElementById("heading");
+    const subtitle = document.getElementById("subtitle");
+    const panelTitle = document.getElementById("panelTitle");
+    const roleLink = document.getElementById("roleLink");
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+    const canvas = document.getElementById("videoCanvas");
+    const stats = document.getElementById("stats");
+    const publisherControls = document.getElementById("publisherControls");
+    const cameraButton = document.getElementById("cameraButton");
+    const errorLine = document.getElementById("errorLine");
+    const hint = document.getElementById("hint");
+
+    const otherParams = new URLSearchParams(window.location.search);
+    otherParams.set("role", role === "publisher" ? "viewer" : "publisher");
+    roleLink.href = `?${otherParams.toString()}`;
+    roleLink.textContent = role === "publisher" ? "Open viewer" : "Open publisher";
+
+    const ctx = canvas.getContext("2d", {
+      willReadFrequently: role === "publisher",
+    });
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+
+    function setStatus(state, detail) {
+      statusDot.dataset.state = state;
+      statusText.textContent = detail || state;
+    }
+
+    function showError(message) {
+      errorLine.hidden = false;
+      errorLine.textContent = message;
+    }
+
+    function clearError() {
+      errorLine.hidden = true;
+      errorLine.textContent = "";
+    }
+
+    function pingPong(value, span) {
+      if (span <= 0) {
+        return 0;
+      }
+      const period = span * 2;
+      const wrapped = ((value % period) + period) % period;
+      return wrapped <= span ? wrapped : period - wrapped;
+    }
+
+    function drawGeneratedFrame(sequence) {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+      ctx.fillStyle = "#fff";
+      ctx.strokeStyle = "#fff";
+
+      const block = 28;
+      const x = pingPong(sequence * 4, VIDEO_WIDTH - block);
+      const y = pingPong(sequence * 3 + 18, VIDEO_HEIGHT - block);
+      ctx.fillRect(x, y, block, block);
+
+      ctx.fillRect((sequence * 3) % (VIDEO_WIDTH - 24), 5, 24, 5);
+
+      ctx.beginPath();
+      ctx.lineWidth = 3;
+      ctx.arc(
+        VIDEO_WIDTH - 22 - pingPong(sequence * 2, VIDEO_WIDTH - 44),
+        VIDEO_HEIGHT / 2,
+        10,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, 0.5, VIDEO_WIDTH - 1, VIDEO_HEIGHT - 1);
+
+      ctx.font =
+        "bold 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+      ctx.textBaseline = "top";
+      ctx.fillText(`FRAME ${sequence}`, 6, VIDEO_HEIGHT - 20);
+    }
+
+    let cameraStream = null;
+    let cameraVideo = null;
+    let cameraAllowed = false;
+
+    function stopCamera() {
+      if (cameraStream) {
+        for (const track of cameraStream.getTracks()) {
+          track.stop();
+        }
+      }
+      cameraStream = null;
+      cameraVideo = null;
+      cameraButton.textContent = "Use camera";
+    }
+
+    async function toggleCamera() {
+      if (!cameraAllowed || cameraButton.disabled) return;
+      if (cameraStream) {
+        stopCamera();
+        return;
+      }
+      if (
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== "function"
+      ) {
+        showError("Camera capture is not available in this browser.");
+        return;
+      }
+      cameraButton.disabled = true;
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: false,
+        });
+        if (!cameraAllowed) {
+          for (const track of stream.getTracks()) track.stop();
+          return;
+        }
+        const video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+        await video.play();
+        if (!cameraAllowed) {
+          for (const track of stream.getTracks()) track.stop();
+          return;
+        }
+        cameraStream = stream;
+        cameraVideo = video;
+        cameraButton.textContent = "Use generated canvas";
+        clearError();
+      } catch (error) {
+        if (stream) {
+          for (const track of stream.getTracks()) {
+            track.stop();
+          }
+        }
+        showError(`Camera unavailable: ${error.message || error}`);
+      } finally {
+        cameraButton.disabled = !cameraAllowed;
+      }
+    }
+
+    async function runPublisher() {
+      heading.textContent = "Moqumoqu Live Video Publisher";
+      subtitle.textContent = `Publishing ${VIDEO_WIDTH}x${VIDEO_HEIGHT} 1-bit frames on ${channelName}`;
+      panelTitle.textContent = "Publisher";
+      hint.textContent =
+        "Open the viewer in another tab or browser window. Frames are generated locally; no audio is sent.";
+      let client;
+      try {
+        client = await connect({ url: wtUrl });
+      } catch (error) {
+        setStatus("error");
+        showError(`Cannot connect: ${error.message || error}`);
+        return;
+      }
+      client.onStatus((state) => setStatus(state));
+
+      let channel;
+      try {
+        channel = await client.channel(channelName, { subscribe: false });
+      } catch (error) {
+        setStatus("error");
+        showError(`Cannot publish: ${error.message || error}`);
+        client.close();
+        return;
+      }
+
+      let running = true;
+      cameraAllowed = true;
+      publisherControls.hidden = false;
+      cameraButton.addEventListener("click", toggleCamera);
+      let sequence = 0;
+      let published = 0;
+      let lastBytes = 0;
+      window.addEventListener("pagehide", () => {
+        running = false;
+        cameraAllowed = false;
+        cameraButton.disabled = true;
+        stopCamera();
+        client.close();
+      });
+
+      const frameInterval = 1000 / VIDEO_FPS;
+      while (running) {
+        const started = performance.now();
+        if (cameraVideo && cameraVideo.readyState >= 2) {
+          ctx.drawImage(cameraVideo, 0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+        } else {
+          drawGeneratedFrame(sequence);
+        }
+        const rgba = ctx.getImageData(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT).data;
+        const raw = packRgba(rgba, VIDEO_WIDTH, VIDEO_HEIGHT);
+        const payload = encodeRle(raw);
+
+        try {
+          await channel.publishBytes(payload);
+        } catch (error) {
+          setStatus("error");
+          showError(`Publish failed: ${error.message || error}`);
+          break;
+        }
+
+        published += 1;
+        lastBytes = payload.length;
+        sequence += 1;
+        stats.textContent = `Published ${published} frames • last frame ${lastBytes} bytes`;
+
+        const elapsed = performance.now() - started;
+        const delay = elapsed < frameInterval ? frameInterval - elapsed : 0;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+      cameraAllowed = false;
+      cameraButton.disabled = true;
+      stopCamera();
+      client.close();
+    }
+
+    async function runViewer() {
+      heading.textContent = "Moqumoqu Live Video Viewer";
+      subtitle.textContent = `Subscribed to ${channelName} 1-bit frames`;
+      panelTitle.textContent = "Viewer";
+      hint.textContent =
+        "Frames arrive as binary MOQT Objects on the video track. Start the publisher in another tab or browser window if the canvas stays black.";
+      stats.textContent = "Waiting for frames...";
+
+      let client;
+      try {
+        client = await connect({ url: wtUrl });
+      } catch (error) {
+        setStatus("error");
+        showError(`Cannot connect: ${error.message || error}`);
+        return;
+      }
+      client.onStatus((state) => {
+        if (state === "error" || state === "disconnected") {
+          setStatus(state);
+        }
+      });
+
+      let running = true;
+      window.addEventListener("pagehide", () => {
+        running = false;
+        client.close();
+      });
+
+      let channel = null;
+      while (running && !channel) {
+        try {
+          channel = await client.channel(channelName, { publish: false });
+          clearError();
+          setStatus("connected");
+        } catch (error) {
+          if (!running) {
+            return;
+          }
+          if (client.status !== "connected") {
+            setStatus(client.status);
+            showError(`Connection lost: ${error.message || error}`);
+            break;
+          }
+          setStatus("connecting", "waiting for publisher...");
+          showError(
+            `Waiting for publisher on ${channelName}: ${error.message || error}`
+          );
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+      }
+      if (!channel) {
+        return;
+      }
+
+      const imageData = ctx.createImageData(VIDEO_WIDTH, VIDEO_HEIGHT);
+      let frames = 0;
+      let invalid = 0;
+      let lastBytes = 0;
+      let lastGroup = "-";
+
+      channel.onMessage((message) => {
+        if (!message.bytes) {
+          invalid += 1;
+          showError("Ignoring message without binary payload");
+          return;
+        }
+        try {
+          const raw = decodeRle(message.bytes, VIDEO_RAW_BYTES);
+          const rgba = unpackRgba(raw, VIDEO_WIDTH, VIDEO_HEIGHT);
+          imageData.data.set(rgba);
+          ctx.putImageData(imageData, 0, 0);
+          frames += 1;
+          lastBytes = message.bytes.length;
+          lastGroup =
+            message.groupId === undefined ? "-" : String(message.groupId);
+          stats.textContent = `Received ${frames} frames • last frame ${lastBytes} bytes • group ${lastGroup}`;
+          if (invalid === 0) {
+            clearError();
+          }
+        } catch (error) {
+          invalid += 1;
+          showError(
+            `Ignoring invalid frame (${invalid}): ${error.message || error}`
+          );
+        }
+      });
+    }
+
+    const start = role === "publisher" ? runPublisher : runViewer;
+    start().catch((error) => {
+      setStatus("error");
+      showError(String(error.message || error));
+    });
+  </script>
+</body>
+</html>

@@ -10,6 +10,7 @@ function createFakeSession() {
     subscribeCalls: [],
     unsubscribeCalls: [],
     publishCalls: [],
+    publishBytesCalls: [],
     closed: false,
     onSubscribe: null,
     get status() {
@@ -30,6 +31,9 @@ function createFakeSession() {
     async publish(namespace, track, text) {
       this.publishCalls.push([namespace, track, text]);
     },
+    async publishBytes(namespace, track, bytes) {
+      this.publishBytesCalls.push([namespace, track, bytes]);
+    },
     onMessage(listener) {
       this.messageListeners.add(listener);
       return () => {
@@ -38,6 +42,20 @@ function createFakeSession() {
     },
     emit(namespace, track, text, groupId) {
       const message = { namespace, track, text };
+      if (groupId !== undefined) {
+        message.groupId = groupId;
+      }
+      for (const listener of [...this.messageListeners]) {
+        listener(message);
+      }
+    },
+    emitBytes(namespace, track, bytes, groupId) {
+      const message = {
+        namespace,
+        track,
+        text: new TextDecoder().decode(bytes),
+        bytes,
+      };
       if (groupId !== undefined) {
         message.groupId = groupId;
       }
@@ -161,6 +179,30 @@ test("L0 channels close independently and release shared subscriptions on last c
   assert.equal(session.messageListeners.size, 0);
   assert.throws(() => reopened.onMessage(() => {}), /closed/);
   assert.throws(() => beta.onMessage(() => {}), /closed/);
+});
+
+test("L0 channel keeps text API and forwards raw binary payloads", async () => {
+  const session = createFakeSession();
+  const client = new MoqumoquClient(session);
+
+  const publisher = await client.channel("video", { subscribe: false });
+  const bytes = Uint8Array.of(0x00, 0x01, 0x80, 0xff);
+  await publisher.publishBytes(bytes);
+  await publisher.publish("text");
+  assert.deepEqual(session.publishBytesCalls, [["moqumoqu", "video", bytes]]);
+  assert.deepEqual(session.publishCalls, [["moqumoqu", "video", "text"]]);
+
+  const viewer = await client.channel("video", { publish: false });
+  await assert.rejects(viewer.publishBytes(bytes), /without publish/);
+  const received = [];
+  viewer.onMessage((message) => received.push(message));
+  session.emitBytes("moqumoqu", "video", bytes, 9n);
+  assert.equal(received.length, 1);
+  assert.deepEqual(Array.from(received[0].bytes), Array.from(bytes));
+  assert.equal(received[0].groupId, 9n);
+
+  publisher.close();
+  await assert.rejects(publisher.publishBytes(bytes), /closed/);
 });
 
 test("L0 failed channel open removes its listener and subscription ownership", async () => {

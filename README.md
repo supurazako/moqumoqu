@@ -39,13 +39,16 @@ not speak MOQT directly yet.
 ### Browser WebTransport SDK — experimental
 
 - [Personal web stream example](examples/personal-web/README.md)
+- [Live video example](examples/live-video/README.md)
 - [TypeScript SDK](bindings/web/README.md)
 
 The browser SDK speaks MOQT draft-22 directly over WebTransport using the Rust
 codecs compiled to WebAssembly. `tools/dev-personal-web.sh` starts the relay,
-the temporary `webtransport-gateway` and the sample page with a local
-short-lived certificate. WSS/MOQT fallback and direct relay WebTransport are
-not implemented yet.
+the temporary `webtransport-gateway` and the sample pages with a local
+short-lived certificate. The live video page publishes a generated moving
+canvas as binary 1-bit Objects on `moqumoqu/video` for a separate browser
+viewer. WSS/MOQT fallback and direct relay WebTransport are not implemented
+yet.
 
 ### VPL / UIFlow2 — experimental
 

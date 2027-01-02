@@ -58,7 +58,10 @@ await chat.publish("hello");
   - `{ publish: false }`: viewer-only (requires an existing publisher/track).
   - `{ subscribe: false }`: publisher-only.
   - Returns `MoqumoquChannel` with `name`, `onMessage(listener)`, `publish(text)`,
-    and `close()`.
+    `publishBytes(bytes)`, and `close()`.
+  - The text API is unchanged. `publishBytes(Uint8Array)` sends a raw binary
+    Object, and `ChannelMessage.bytes` carries the raw Object bytes alongside
+    the decoded `text` on the WebTransport path.
   - Messages that arrive before the first `onMessage` listener is attached are
     buffered (up to the 32 most recent) and replayed to that first listener.
     Later listeners only receive messages from when they subscribe.
@@ -98,7 +101,10 @@ await session.publish("moqumoqu", "text", "hello");
   for subsequent Objects. Concurrent calls for the same track share one
   in-flight request.
 - `publish(namespace, track, text)`: lazily publish the track if needed, then
-  send one text Object on a new unidirectional subgroup stream.
+  send one UTF-8 text Object on a new unidirectional subgroup stream.
+- `publishBytes(namespace, track, bytes)`: same as `publish`, but sends the
+  `Uint8Array` payload without text encoding. Received messages include the raw
+  payload in `message.bytes` in addition to `message.text` for compatibility.
 - `subscribe(namespace, track)` / `unsubscribe(...)`: subscribe/cancel.
   Concurrent `subscribe` calls for the same track share one in-flight request;
   failed requests are cleared so they can be retried.
@@ -127,9 +133,12 @@ From the repository root:
 ```
 
 Open <http://127.0.0.1:8080/examples/personal-web/> in two tabs or on two
-machines that can reach the gateway.
+machines that can reach the gateway. The same launcher prints URLs for the
+[live video example](../../examples/live-video/README.md), which publishes raw
+binary 1-bit frames on `moqumoqu/video`.
 
-Current limitations: text Objects only, single-field namespaces, one Object per
-subgroup stream, no datagrams/fetch/reconnect yet, no WSS/MOQT fallback yet,
-and browser WebTransport needs subprotocol negotiation support (Chromium 143+
-or Firefox 155+).
+Current limitations: UTF-8 text and raw binary Objects only (no media codecs),
+single-field namespaces, one Object per subgroup stream, no
+datagrams/fetch/reconnect yet, no WSS/MOQT fallback yet, and browser
+WebTransport needs subprotocol negotiation support (Chromium 143+ or Firefox
+155+).

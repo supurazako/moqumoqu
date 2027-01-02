@@ -8,6 +8,7 @@ relay_port="${RELAY_PORT:-14434}"
 wt_port="${WT_PORT:-14435}"
 web_port="${WEB_PORT:-8080}"
 example_dir="$ROOT/examples/personal-web"
+video_dir="$ROOT/examples/live-video"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/moqumoqu-stack.XXXXXX")"
 relay_pid=""
 gateway_pid=""
@@ -18,7 +19,7 @@ cleanup() {
   if [ -n "$gateway_pid" ]; then kill "$gateway_pid" 2>/dev/null || true; fi
   if [ -n "$relay_pid" ]; then kill "$relay_pid" 2>/dev/null || true; fi
   wait 2>/dev/null || true
-  rm -f "$example_dir/cert.der"
+  rm -f "$example_dir/cert.der" "$video_dir/cert.der"
   rm -rf "$tmp_dir"
 }
 trap cleanup EXIT INT TERM
@@ -45,7 +46,9 @@ openssl req -x509 -new -key "$tmp_dir/wt-key.pem" \
   -addext "keyUsage=critical,digitalSignature" \
   -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1
 openssl x509 -in "$tmp_dir/wt-cert.pem" -outform DER \
-  -out "$example_dir/cert.der"
+  -out "$tmp_dir/wt-cert.der"
+cp "$tmp_dir/wt-cert.der" "$example_dir/cert.der"
+cp "$tmp_dir/wt-cert.der" "$video_dir/cert.der"
 
 "$ROOT/target/debug/relay" \
   --bind "127.0.0.1:$relay_port" \
@@ -83,13 +86,16 @@ python3 -m http.server "$web_port" --bind 127.0.0.1 --directory "$ROOT" \
   >"$tmp_dir/web.log" 2>&1 &
 web_pid=$!
 
-page_url="http://127.0.0.1:$web_port/examples/personal-web/?wt=https://127.0.0.1:$wt_port/"
+text_url="http://127.0.0.1:$web_port/examples/personal-web/?wt=https://127.0.0.1:$wt_port/"
+video_url="http://127.0.0.1:$web_port/examples/live-video/?wt=https://127.0.0.1:$wt_port/"
 
 echo
-echo "Moqumoqu personal stack is running:"
-echo "  Page:   $page_url"
-echo "  Relay:  127.0.0.1:$relay_port"
-echo "  WT:     https://127.0.0.1:$wt_port/"
+echo "Moqumoqu local stack is running:"
+echo "  Text page:        $text_url"
+echo "  Video publisher:  ${video_url}&role=publisher"
+echo "  Video viewer:     ${video_url}&role=viewer"
+echo "  Relay:            127.0.0.1:$relay_port"
+echo "  WT:               https://127.0.0.1:$wt_port/"
 echo
 echo "Press Ctrl+C to stop."
 

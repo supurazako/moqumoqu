@@ -1,12 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MoqtSession } from "../dist/webtransport.js";
-import { encode_publish, encode_subscribe } from "../dist/wasm/moqumoqu_wasm.js";
+import {
+  encode_object_stream,
+  encode_publish,
+  encode_subscribe,
+  parse_data_stream,
+} from "../dist/wasm/moqumoqu_wasm.js";
 import {
   encoder,
   FakeWebTransport,
   REQUEST_OK,
   deferred,
+  flush,
   installFakeTransports,
   makeBidiStream,
   requestError,
@@ -217,6 +223,72 @@ test("disconnected track operations return rejected promises", async () => {
   const session = new MoqtSession({ url: "https://127.0.0.1:1/" });
   await assert.rejects(session.publishTrack("ns", "track"), /not connected/);
   await assert.rejects(session.subscribe("ns", "track"), /not connected/);
+});
+
+test("publish keeps UTF-8 text and publishBytes sends raw bytes on the wire", async (t) => {
+  const { session, transport } = await connectFakeSession(t);
+  transport.uniWrites.length = 0;
+  const streams = [];
+  transport.createBidirectionalStream = async () => {
+    const stream = makeBidiStream();
+    streams.push(stream);
+    return stream.stream;
+  };
+
+  const opening = session.publishTrack("ns", "video");
+  await waitForWrites([streams[0]]);
+  streams[0].respond(REQUEST_OK);
+  await opening;
+
+  const raw = Uint8Array.of(0x00, 0x80, 0xff, 0x01);
+  await session.publishBytes("ns", "video", raw);
+  await session.publish("ns", "video", "hello");
+  assert.equal(transport.uniWrites.length, 2);
+
+  const first = parse_data_stream(transport.uniWrites[0]);
+  const second = parse_data_stream(transport.uniWrites[1]);
+  try {
+    assert.equal(first.track_alias(), 0n);
+    assert.equal(first.object_count(), 1);
+    assert.deepEqual(Array.from(first.payload(0)), Array.from(raw));
+    assert.equal(second.track_alias(), 0n);
+    assert.equal(second.object_count(), 1);
+    assert.equal(new TextDecoder().decode(second.payload(0)), "hello");
+    assert.equal(second.group_id(), first.group_id() + 1n);
+  } finally {
+    first.free();
+    second.free();
+  }
+});
+
+test("received Objects expose raw bytes alongside decoded text", async (t) => {
+  const { session, transport } = await connectFakeSession(t);
+  const streams = [];
+  transport.createBidirectionalStream = async () => {
+    const stream = makeBidiStream();
+    streams.push(stream);
+    return stream.stream;
+  };
+  const received = [];
+  session.onMessage((message) => received.push(message));
+
+  const subscribing = session.subscribe("ns", "video");
+  await waitForWrites([streams[0]]);
+  streams[0].respond(subscribeOk(7));
+  await subscribing;
+
+  const raw = Uint8Array.of(0x00, 0x80, 0xff, 0x01);
+  transport.pushIncomingData(encode_object_stream(7n, 42n, raw));
+  for (let attempt = 0; attempt < 50 && received.length === 0; attempt++) {
+    await flush();
+  }
+
+  assert.equal(received.length, 1);
+  assert.equal(received[0].namespace, "ns");
+  assert.equal(received[0].track, "video");
+  assert.deepEqual(Array.from(received[0].bytes), Array.from(raw));
+  assert.equal(received[0].text, new TextDecoder().decode(raw));
+  assert.equal(received[0].groupId, 42n);
 });
 
 test("unsubscribe cancels a pending subscription and permits a fresh one", async (t) => {
