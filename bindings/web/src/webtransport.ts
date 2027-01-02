@@ -202,8 +202,10 @@ export class MoqtSession {
   private nextRequestId = 0n;
   private nextPublishAlias = 0n;
   private readonly publishedTracks = new Map<string, PublishedTrack>();
+  private readonly pendingPublishes = new Map<string, Promise<void>>();
   private readonly subscriptionsByKey = new Map<string, Subscription>();
   private readonly subscriptionsByAlias = new Map<bigint, Subscription>();
+  private readonly pendingSubscribes = new Map<string, { operation: Promise<void>; cancel: AbortController }>();
   private readonly pendingData: PendingData[] = [];
   private readonly messageListeners = new Set<MessageListener>();
   private readonly statusListeners = new Set<StatusListener>();
@@ -247,11 +249,42 @@ export class MoqtSession {
     const transport = this.requireConnected();
     const key = trackKey(namespace, track);
     if (this.publishedTracks.has(key)) {
-      return;
+      return Promise.resolve();
     }
+    const pending = this.pendingPublishes.get(key);
+    if (pending) {
+      return pending;
+    }
+    // Reserve both IDs before any await so concurrent requests cannot reuse them.
     const alias = this.nextPublishAlias;
+    this.nextPublishAlias += 1n;
     const requestId = this.nextRequestId;
     this.nextRequestId += 2n;
+    let operation: Promise<void>;
+    operation = this.openPublishTrack(
+      transport,
+      key,
+      namespace,
+      track,
+      requestId,
+      alias
+    ).finally(() => {
+      if (this.pendingPublishes.get(key) === operation) {
+        this.pendingPublishes.delete(key);
+      }
+    });
+    this.pendingPublishes.set(key, operation);
+    return operation;
+  }
+
+  private async openPublishTrack(
+    transport: WebTransport,
+    key: string,
+    namespace: string,
+    track: string,
+    requestId: bigint,
+    alias: bigint
+  ): Promise<void> {
     const stream = await transport.createBidirectionalStream();
     const writer = stream.writable.getWriter();
     const reader = new ControlFrameReader(stream.readable);
@@ -266,7 +299,9 @@ export class MoqtSession {
       );
       const response = await reader.next();
       if (response.kind === MSG_REQUEST_OK) {
-        this.nextPublishAlias += 1n;
+        if (this.transport !== transport) {
+          throw new Error("MOQT session closed while publishing track");
+        }
         this.publishedTracks.set(key, {
           namespace,
           track,
@@ -319,14 +354,49 @@ export class MoqtSession {
     const transport = this.requireConnected();
     const key = trackKey(namespace, track);
     if (this.subscriptionsByKey.has(key)) {
-      return;
+      return Promise.resolve();
+    }
+    const pending = this.pendingSubscribes.get(key);
+    if (pending) {
+      return pending.operation;
     }
     const requestId = this.nextRequestId;
     this.nextRequestId += 2n;
+    const cancel = new AbortController();
+    const operation = this.openSubscription(
+      transport,
+      key,
+      namespace,
+      track,
+      requestId,
+      cancel.signal
+    ).finally(() => {
+      if (this.pendingSubscribes.get(key)?.operation === operation) {
+        this.pendingSubscribes.delete(key);
+      }
+    });
+    this.pendingSubscribes.set(key, { operation, cancel });
+    return operation;
+  }
+
+  private async openSubscription(
+    transport: WebTransport,
+    key: string,
+    namespace: string,
+    track: string,
+    requestId: bigint,
+    signal: AbortSignal
+  ): Promise<void> {
     const stream = await transport.createBidirectionalStream();
     const writer = stream.writable.getWriter();
     const reader = new ControlFrameReader(stream.readable);
+    const abortStream = () => {
+      reader.cancel();
+      void writer.abort().catch(() => {});
+    };
+    signal.addEventListener("abort", abortStream);
     try {
+      signal.throwIfAborted();
       await writer.write(
         moq.encode_subscribe(
           requestId,
@@ -335,6 +405,7 @@ export class MoqtSession {
         )
       );
       const response = await reader.next();
+      signal.throwIfAborted();
       if (response.kind === MSG_REQUEST_ERROR) {
         throw new Error(
           `SUBSCRIBE ${namespace}/${track} rejected (${decodeRequestError(response.payload)})`
@@ -342,6 +413,9 @@ export class MoqtSession {
       }
       if (response.kind !== MSG_SUBSCRIBE_OK) {
         throw new Error(`unexpected SUBSCRIBE response 0x${response.kind.toString(16)}`);
+      }
+      if (this.transport !== transport) {
+        throw new Error("MOQT session closed while subscribing");
       }
       const alias = moq.parse_subscribe_ok(response.payload);
       const subscription: Subscription = { namespace, track, alias, writer, reader };
@@ -351,12 +425,19 @@ export class MoqtSession {
     } catch (error) {
       reader.cancel();
       await writer.abort().catch(() => {});
-      throw error;
+      throw signal.aborted ? signal.reason : error;
+    } finally {
+      signal.removeEventListener("abort", abortStream);
     }
   }
 
   async unsubscribe(namespace: string, track: string): Promise<void> {
     const key = trackKey(namespace, track);
+    const pending = this.pendingSubscribes.get(key);
+    if (pending) {
+      this.pendingSubscribes.delete(key);
+      pending.cancel.abort(new Error("MOQT subscription cancelled"));
+    }
     const subscription = this.subscriptionsByKey.get(key);
     if (!subscription) {
       return;
@@ -609,8 +690,10 @@ export class MoqtSession {
       subscription.reader.cancel();
     }
     this.publishedTracks.clear();
+    this.pendingPublishes.clear();
     this.subscriptionsByKey.clear();
     this.subscriptionsByAlias.clear();
+    this.pendingSubscribes.clear();
     this.pendingData.length = 0;
     return transport;
   }

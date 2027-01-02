@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build:wasm": "bash scripts/build-wasm.sh",
-    "build": "npm run build:wasm && tsc -p tsconfig.json && rm -rf dist/wasm && cp -R src/wasm dist/wasm"
+    "build": "npm run build:wasm && tsc -p tsconfig.json && rm -rf dist/wasm && cp -R src/wasm dist/wasm",
+    "test": "npm run build && node --test tests/*.test.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0"

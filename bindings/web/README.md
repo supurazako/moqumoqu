@@ -57,9 +57,20 @@ await chat.publish("hello");
   subscribes so participants can exchange messages.
   - `{ publish: false }`: viewer-only (requires an existing publisher/track).
   - `{ subscribe: false }`: publisher-only.
-  - Returns `MoqumoquChannel` with `name`, `onMessage(listener)`, and
-    `publish(text)`.
+  - Returns `MoqumoquChannel` with `name`, `onMessage(listener)`, `publish(text)`,
+    and `close()`.
+  - Messages that arrive before the first `onMessage` listener is attached are
+    buffered (up to the 32 most recent) and replayed to that first listener.
+    Later listeners only receive messages from when they subscribe.
+  - `channel.close()` is idempotent: it stops delivery to that channel and
+    releases its share of the underlying track subscription. Other open
+    channels are unaffected; the L1 subscription is cancelled only when the
+    last subscribed channel for that name closes. A closed channel throws on
+    further `onMessage` calls and rejects `publish`; `client.channel(name)` can
+    be used to reopen it. Published tracks remain advertised until the session
+    closes.
 - `client.onStatus(fn)` / `client.close()`: connection state and shutdown.
+  `client.close()` also closes all open channels.
 - `client.moqt`: underlying L1 `MoqtSession` escape hatch.
 - Messages (`ChannelMessage` at L0, `MoqumoquMessage` at L1) include
   `groupId` on the WebTransport path.
@@ -84,10 +95,13 @@ await session.publish("moqumoqu", "text", "hello");
 ```
 
 - `publishTrack(namespace, track)`: send PUBLISH once and keep the track open
-  for subsequent Objects.
+  for subsequent Objects. Concurrent calls for the same track share one
+  in-flight request.
 - `publish(namespace, track, text)`: lazily publish the track if needed, then
   send one text Object on a new unidirectional subgroup stream.
 - `subscribe(namespace, track)` / `unsubscribe(...)`: subscribe/cancel.
+  Concurrent `subscribe` calls for the same track share one in-flight request;
+  failed requests are cleared so they can be retried.
 - `onMessage(fn)` / `onStatus(fn)`: register listeners; return removal
   functions.
 - `serverCertificateHashes`: explicit hashes when needed (for example a
