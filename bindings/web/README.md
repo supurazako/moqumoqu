@@ -4,9 +4,14 @@ Small browser TypeScript SDK for Moqumoqu. The primary transport speaks MOQT
 draft-22 directly over WebTransport; MOQT encoding/decoding lives in the Rust
 `moqumoqu` crate compiled to WebAssembly.
 
-The legacy JSON-over-WebSocket adapter for `vpl-bridge` remains available as
-`connectBridge` / `BridgeClient`, but it is a compatibility path for existing
-VPL/UIFlow setups, not the default library transport.
+The API has progressive layers:
+
+- **L0 app API**: `connect`, `channel`, `channel.onMessage`, `channel.publish`.
+  No MOQT, transport or certificate vocabulary.
+- **L1 MOQT API**: `connectMoqt` / `MoqtSession` with `publishTrack`,
+  `publish`, `subscribe`, `unsubscribe`, `onMessage`, `onStatus`, `close`.
+- **Legacy bridge**: `connectBridge` / `BridgeClient` for the old
+  `vpl-bridge` JSON WebSocket path. This is not the default transport.
 
 ## Build
 
@@ -25,54 +30,78 @@ npm run build
 into the git-ignored `src/wasm/`, compiles TypeScript into `dist/`, and copies
 the generated WASM glue to `dist/wasm/`.
 
-## API
+## L0 quick start
+
+```ts
+import { connect } from "../../bindings/web/dist/index.js";
+
+const client = await connect({ url: "https://127.0.0.1:14435/" });
+client.onStatus((state) => console.log("status:", state));
+
+const chat = await client.channel("text");
+chat.onMessage((message) => {
+  console.log(message.channel, message.text, message.groupId);
+});
+await chat.publish("hello");
+```
+
+- `connect({ url, serverCertificateHashes? })`: connect and complete SETUP.
+  - `url`: WebTransport endpoint URL. The gateway or relay must select the
+    `moqt-22` WebTransport subprotocol.
+  - `serverCertificateHashes`: rarely needed at L0. On a loopback endpoint with
+    a loopback page, the SDK automatically fetches `./cert.der` next to the page
+    and uses its SHA-256 hash for local development. Real deployments use a
+    normal CA-issued HTTPS certificate and need no hash.
+- `client.channel(name, options?)`: open a channel (default mapping:
+  namespace `moqumoqu`, track `name`). By default it both publishes and
+  subscribes so participants can exchange messages.
+  - `{ publish: false }`: viewer-only (requires an existing publisher/track).
+  - `{ subscribe: false }`: publisher-only.
+  - Returns `MoqumoquChannel` with `name`, `onMessage(listener)`, and
+    `publish(text)`.
+- `client.onStatus(fn)` / `client.close()`: connection state and shutdown.
+- `client.moqt`: underlying L1 `MoqtSession` escape hatch.
+- Messages (`ChannelMessage` at L0, `MoqumoquMessage` at L1) include
+  `groupId` on the WebTransport path.
+
+## L1 MOQT API
 
 ```ts
 import {
-  connect,
+  connectMoqt,
   sha256CertificateHash,
 } from "../../bindings/web/dist/index.js";
 
-const hash = await sha256CertificateHash(await (await fetch("./cert.der")).arrayBuffer());
-const client = await connect({
-  url: "https://127.0.0.1:14435/",
-  serverCertificateHashes: [{ algorithm: "sha-256", value: hash }],
-});
-
-client.onStatus((state) => console.log("status:", state));
-client.onMessage((message) => {
+const session = await connectMoqt({ url: "https://127.0.0.1:14435/" });
+session.onStatus((state) => console.log("status:", state));
+session.onMessage((message) => {
   console.log(message.namespace, message.track, message.text);
 });
 
-await client.publishTrack("moqumoqu", "text");
-await client.subscribe("moqumoqu", "text");
-await client.publish("moqumoqu", "text", "hello");
+await session.publishTrack("moqumoqu", "text");
+await session.subscribe("moqumoqu", "text");
+await session.publish("moqumoqu", "text", "hello");
 ```
 
-- `connect(options)`: connect and complete MOQT SETUP over WebTransport.
-  - `url`: WebTransport endpoint URL (for example
-    `https://127.0.0.1:14435/`). The gateway or relay must select the `moqt-22`
-    WebTransport subprotocol.
-  - `serverCertificateHashes`: optional SHA-256 hashes for short-lived local
-    dev certificates; omit when using a normal CA-issued HTTPS certificate.
-  - Negotiated transport: WebTransport. The legacy bridge is separate:
-    `connectBridge({ url, token })` / `BridgeClient`.
-- `client.publishTrack(namespace, track)`: send PUBLISH once and keep the track
-  open for subsequent Objects.
-- `client.publish(namespace, track, text)`: lazily publish the track if needed,
-  then send one text Object on a new unidirectional subgroup stream.
-- `client.subscribe(namespace, track)` / `unsubscribe(...)`: request and cancel
-  a text subscription. The track must exist (publish it first, or have another
-  publisher on the relay).
-- `client.onMessage(fn)` / `onStatus(fn)`: register listeners; return removal
+- `publishTrack(namespace, track)`: send PUBLISH once and keep the track open
+  for subsequent Objects.
+- `publish(namespace, track, text)`: lazily publish the track if needed, then
+  send one text Object on a new unidirectional subgroup stream.
+- `subscribe(namespace, track)` / `unsubscribe(...)`: subscribe/cancel.
+- `onMessage(fn)` / `onStatus(fn)`: register listeners; return removal
   functions.
-- `client.close()`: close the WebTransport session.
+- `serverCertificateHashes`: explicit hashes when needed (for example a
+  non-loopback dev cert); use `sha256CertificateHash(der)` to compute one.
 
-`MoqumoquMessage` includes `groupId` on the WebTransport path. Current
-limitations: text Objects only, single-field namespaces, one Object per
-subgroup stream, no datagrams/fetch/reconnect yet, and browser WebTransport
-needs a browser with subprotocol negotiation support (Chromium 143+ or
-Firefox 155+). No WSS/MOQT fallback is implemented yet.
+## Legacy bridge
+
+```ts
+import { connectBridge } from "../../bindings/web/dist/index.js";
+
+const client = await connectBridge({ url: "ws://127.0.0.1:9001/", token });
+```
+
+`vpl-bridge` compatibility only; new apps should use L0/L1.
 
 ## Example app
 
@@ -85,3 +114,8 @@ From the repository root:
 
 Open <http://127.0.0.1:8080/examples/personal-web/> in two tabs or on two
 machines that can reach the gateway.
+
+Current limitations: text Objects only, single-field namespaces, one Object per
+subgroup stream, no datagrams/fetch/reconnect yet, no WSS/MOQT fallback yet,
+and browser WebTransport needs subprotocol negotiation support (Chromium 143+
+or Firefox 155+).

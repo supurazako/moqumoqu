@@ -38,7 +38,7 @@ export interface ServerCertificateHash {
   value: Uint8Array<ArrayBuffer>;
 }
 
-export interface MoqumoquClientOptions {
+export interface MoqtSessionOptions {
   /** WebTransport endpoint URL, for example `https://127.0.0.1:14435/`. */
   url: string | URL;
   /** Optional certificate hashes for short-lived local development certs. */
@@ -191,7 +191,7 @@ async function readStreamBytes(readable: ReadableStream): Promise<Uint8Array> {
  * session. A track is advertised with `publishTrack` before `publish` sends
  * Objects on it; `subscribe` can be called for an existing track.
  */
-export class MoqumoquClient {
+export class MoqtSession {
   private readonly url: string | URL;
   private readonly serverCertificateHashes?: ServerCertificateHash[];
   private state: ConnectionState = "disconnected";
@@ -208,7 +208,7 @@ export class MoqumoquClient {
   private readonly messageListeners = new Set<MessageListener>();
   private readonly statusListeners = new Set<StatusListener>();
 
-  constructor(options: MoqumoquClientOptions) {
+  constructor(options: MoqtSessionOptions) {
     this.url = options.url;
     this.serverCertificateHashes = options.serverCertificateHashes;
   }
@@ -630,8 +630,8 @@ export class MoqumoquClient {
   }
 }
 
-export async function connect(options: MoqumoquClientOptions): Promise<MoqumoquClient> {
-  const client = new MoqumoquClient(options);
-  await client.connect();
-  return client;
+export async function connectMoqt(options: MoqtSessionOptions): Promise<MoqtSession> {
+  const session = new MoqtSession(options);
+  await session.connect();
+  return session;
 }

@@ -35,14 +35,10 @@
   </main>
 
   <script type="module">
-    import {
-      connect,
-      sha256CertificateHash,
-    } from "../../bindings/web/dist/index.js";
+    import { connect } from "../../bindings/web/dist/index.js";
 
     const params = new URLSearchParams(window.location.search);
-    const namespace = params.get("namespace") || "moqumoqu";
-    const track = params.get("track") || "text";
+    const channelName = params.get("channel") || "text";
     const wtUrl = params.get("wt") || `https://${window.location.hostname}:14435/`;
     const name = "Browser-" + Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0");
 
@@ -82,7 +78,7 @@
       body.textContent = message.text;
       const meta = document.createElement("span");
       meta.className = "message-meta";
-      meta.textContent = `${message.namespace}/${message.track}`;
+      meta.textContent = `#${message.channel}`;
       item.append(body, meta);
       messages.appendChild(item);
       while (messages.children.length > 100) {
@@ -91,25 +87,11 @@
       messages.scrollTop = messages.scrollHeight;
     }
 
-    async function loadServerCertificateHashes() {
-      const response = await fetch("./cert.der");
-      if (response.status === 404) {
-        return undefined;
-      }
-      if (!response.ok) {
-        throw new Error(`could not fetch cert.der (${response.status})`);
-      }
-      const hash = await sha256CertificateHash(await response.arrayBuffer());
-      return [{ algorithm: "sha-256", value: hash }];
-    }
-
     try {
-      const serverCertificateHashes = await loadServerCertificateHashes();
-      const client = await connect({ url: wtUrl, serverCertificateHashes });
+      const client = await connect({ url: wtUrl });
+      const channel = await client.channel(channelName);
       client.onStatus(setStatus);
-      client.onMessage(appendMessage);
-      await client.publishTrack(namespace, track);
-      await client.subscribe(namespace, track);
+      channel.onMessage(appendMessage);
 
       sendForm.addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -119,7 +101,7 @@
         }
         clearError();
         try {
-          await client.publish(namespace, track, `${name}: ${text}`);
+          await channel.publish(`${name}: ${text}`);
           textInput.value = "";
         } catch (error) {
           showError(String(error.message || error));
@@ -127,7 +109,7 @@
       });
     } catch (error) {
       setStatus("error");
-      showError(`Cannot connect over WebTransport: ${error.message || error}`);
+      showError(`Cannot connect: ${error.message || error}`);
     }
   </script>
 </body>
