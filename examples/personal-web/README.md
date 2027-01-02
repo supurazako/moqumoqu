@@ -59,3 +59,16 @@ with
 `?wt=https://127.0.0.1:14435/&role=viewer&token=viewer-token-0123456789`.
 The host can send messages; the viewer receives them but cannot publish.
 Omitting the token or using the wrong token is rejected by the relay.
+
+## LAN device check
+
+To let an M5Stack on the same LAN reach the relay, bind the relay to all
+interfaces:
+
+```sh
+RELAY_BIND=0.0.0.0 AUTH_FILE=/tmp/moqumoqu-auth.txt ./tools/dev-personal-web.sh
+```
+
+Provision the device with `<host LAN IP>:14434`, the relay certificate, and a
+publish token for its track; then open the viewer URL above with a
+subscribe-only token.

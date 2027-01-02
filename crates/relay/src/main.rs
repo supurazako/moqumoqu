@@ -569,7 +569,11 @@ fn resolve_identity(
         detect_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
     };
     let names = vec!["localhost".to_string(), ip.to_string()];
-    let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(names)?;
+    // Keep the auto-generated identity ECDSA P-256: the ESP32/Tab5 client
+    // provider is built with rustls-rustcrypto's `p256` feature only.
+    let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+    let params = rcgen::CertificateParams::new(names)?;
+    let cert = params.self_signed(&signing_key)?;
     write_identity_file(&key_path, signing_key.serialize_pem().as_bytes(), true)?;
     write_identity_file(&cert_path, cert.pem().as_bytes(), false)?;
     let der_path = der_path.or_else(|| Some(cert_path.with_extension("der")));
@@ -619,4 +623,31 @@ fn print_usage() {
          [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>] \
          [--max-sessions <n>] [--enable-0rtt]"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_identity;
+    use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256};
+
+    #[test]
+    fn generated_identity_uses_p256_for_esp_clients() {
+        let dir = std::env::temp_dir().join(format!(
+            "moqumoqu-relay-identity-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (_cert_path, key_path, _der_path) = resolve_identity(
+            None,
+            None,
+            Some(dir.clone()),
+            Some("127.0.0.1"),
+            "127.0.0.1:14434".parse().expect("valid bind address"),
+        )
+        .expect("generate relay identity");
+        let pem = std::fs::read_to_string(&key_path).expect("read generated key");
+        let key = KeyPair::from_pem(&pem).expect("parse generated key");
+        assert_eq!(key.algorithm(), &PKCS_ECDSA_P256_SHA256);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

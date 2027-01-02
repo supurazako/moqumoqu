@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+relay_bind="${RELAY_BIND:-127.0.0.1}"
 relay_port="${RELAY_PORT:-14434}"
 wt_port="${WT_PORT:-14435}"
 web_port="${WEB_PORT:-8080}"
@@ -50,7 +51,7 @@ openssl x509 -in "$tmp_dir/wt-cert.pem" -outform DER \
 cp "$tmp_dir/wt-cert.der" "$example_dir/cert.der"
 cp "$tmp_dir/wt-cert.der" "$video_dir/cert.der"
 
-relay_args=(--bind "127.0.0.1:$relay_port" --identity-dir "$tmp_dir/relay")
+relay_args=(--bind "$relay_bind:$relay_port" --identity-dir "$tmp_dir/relay")
 if [ -n "${AUTH_FILE:-}" ]; then
   relay_args+=(--auth-file "$AUTH_FILE")
 fi
@@ -105,7 +106,7 @@ echo "Moqumoqu local stack is running:"
 echo "  Text page:        $text_url"
 echo "  Video publisher:  ${video_url}&role=publisher"
 echo "  Video viewer:     ${video_url}&role=viewer"
-echo "  Relay:            127.0.0.1:$relay_port"
+echo "  Relay:            $relay_bind:$relay_port"
 echo "  WT:               https://127.0.0.1:$wt_port/"
 if [ -n "${AUTH_FILE:-}" ]; then
   echo "  Auth file:        $AUTH_FILE"
