@@ -7,12 +7,14 @@ files, audio, VPL or internet deployment are required.
 
 ## Quickstart
 
-From the repository root:
+From the repository root, run `make web-setup` once if you still need the
+WASM tools and npm dependencies. Then run:
 
 ```sh
-(cd bindings/web && npm install && npm run build)
-./tools/dev-personal-web.sh
+make web-demo
 ```
+
+If port 8080 is in use, run `make web-demo WEB_PORT=18080` and use the URLs it prints.
 
 The launcher starts the Rust relay, the WebTransport gateway and a local static
 HTTP server, then prints the page URLs. Open the publisher, then open the
@@ -26,6 +28,11 @@ viewer in another tab or browser window:
 The viewer retries every second if it is opened before the publisher appears.
 The publisher has an optional **Use camera** button (`getUserMedia`, video
 only) in addition to the generated canvas.
+
+For the demo, put the publisher and viewer in separate visible windows.
+On macOS, the publisher sent frames more slowly when its tab was in the
+background. Browsers can throttle the timers that pace frame publishing
+in background tabs.
 
 The launcher writes the temporary WebTransport certificate as `cert.der` next
 to this page and removes it on exit. Browser WebTransport with the `moqt-22`
