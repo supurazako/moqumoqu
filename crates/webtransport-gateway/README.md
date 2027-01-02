@@ -37,12 +37,12 @@ cargo run -p webtransport-gateway --bin wt-probe -- \
 The probe disables certificate verification because the demo certificate is
 self-signed. It requests the `moqt-22` WebTransport subprotocol.
 
-## Browser spike
+## Browser client
 
-`examples/webtransport-spike` and `crates/moqumoqu-wasm` are the first browser
-MOQT draft-22 client over this gateway: Rust codecs compiled to WebAssembly plus
-the browser `WebTransport` API. Run `./tools/dev-webtransport-spike.sh` to try
-it locally. The gateway is still a temporary transport adapter; native relay
+`bindings/web` talks MOQT draft-22 over this gateway using Rust codecs compiled
+to WebAssembly (`crates/moqumoqu-wasm`) plus the browser `WebTransport` API.
+Run `./tools/dev-personal-web.sh` to try the `examples/personal-web` sample
+locally. The gateway is still a temporary transport adapter; native relay
 WebTransport is the long-term direction.
 
 ## Current limits

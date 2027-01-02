@@ -10,7 +10,7 @@
   <header>
     <div>
       <h1>Moqumoqu Personal Stream</h1>
-      <p class="subtitle">Publish and receive text Objects over local MOQT</p>
+      <p class="subtitle">Publish and receive text Objects over MOQT + WebTransport</p>
     </div>
     <div class="connection">
       <span id="statusDot" class="status-dot" aria-hidden="true"></span>
@@ -31,24 +31,19 @@
       </form>
       <p id="errorLine" class="error-line" hidden></p>
     </section>
-    <p class="hint">Open this page in another tab or another device connected to the same bridge to see messages arrive.</p>
+    <p class="hint">Open this page in another tab or another device connected to the same relay/gateway to see messages arrive.</p>
   </main>
 
   <script type="module">
-    import { connect } from "../../bindings/web/dist/index.js";
+    import {
+      connect,
+      sha256CertificateHash,
+    } from "../../bindings/web/dist/index.js";
 
     const params = new URLSearchParams(window.location.search);
-    const token = params.get("token") || undefined;
-    const bridgeParam = params.get("bridge");
-    let url;
-    if (bridgeParam) {
-      url = bridgeParam.includes("://")
-        ? bridgeParam
-        : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${bridgeParam}/`;
-    }
-
     const namespace = params.get("namespace") || "moqumoqu";
-    const track = params.get("track") || "vpl";
+    const track = params.get("track") || "text";
+    const wtUrl = params.get("wt") || `https://${window.location.hostname}:14435/`;
     const name = "Browser-" + Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0");
 
     const statusDot = document.getElementById("statusDot");
@@ -96,10 +91,24 @@
       messages.scrollTop = messages.scrollHeight;
     }
 
+    async function loadServerCertificateHashes() {
+      const response = await fetch("./cert.der");
+      if (response.status === 404) {
+        return undefined;
+      }
+      if (!response.ok) {
+        throw new Error(`could not fetch cert.der (${response.status})`);
+      }
+      const hash = await sha256CertificateHash(await response.arrayBuffer());
+      return [{ algorithm: "sha-256", value: hash }];
+    }
+
     try {
-      const client = await connect({ url, token });
+      const serverCertificateHashes = await loadServerCertificateHashes();
+      const client = await connect({ url: wtUrl, serverCertificateHashes });
       client.onStatus(setStatus);
       client.onMessage(appendMessage);
+      await client.publishTrack(namespace, track);
       await client.subscribe(namespace, track);
 
       sendForm.addEventListener("submit", async (event) => {
@@ -118,7 +127,7 @@
       });
     } catch (error) {
       setStatus("error");
-      showError(`Cannot connect to bridge: ${error.message || error}`);
+      showError(`Cannot connect over WebTransport: ${error.message || error}`);
     }
   </script>
 </body>

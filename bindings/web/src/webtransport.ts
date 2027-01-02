@@ -1,0 +1,637 @@
+// Browser MOQT draft-22 client over WebTransport.
+//
+// Session and stream plumbing live here; MOQT encoding and decoding are
+// delegated to the Rust `moqumoqu` codecs compiled to WebAssembly.
+
+import init, * as moq from "./wasm/moqumoqu_wasm.js";
+import type {
+  ConnectionState,
+  MessageListener,
+  MoqumoquMessage,
+  StatusListener,
+} from "./types.js";
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const SUBPROTOCOL = "moqt-22";
+
+// MOQT draft-22 control message types used by this client.
+const MSG_REQUEST_ERROR = 0x05n;
+const MSG_REQUEST_OK = 0x07n;
+const MSG_SUBSCRIBE_OK = 0x04n;
+const MSG_SETUP = 0x2f00n;
+const MSG_GOAWAY = 0x10n;
+
+// ControlFrame.status() values returned by the WASM wrapper.
+const FRAME_INVALID = 1;
+const FRAME_OK = 2;
+
+interface WebTransportInit extends WebTransportOptions {
+  // Not yet in TypeScript's DOM lib, but supported by browsers with MOQT
+  // subprotocol negotiation.
+  protocols?: string[];
+}
+
+export interface ServerCertificateHash {
+  algorithm: "sha-256";
+  value: Uint8Array<ArrayBuffer>;
+}
+
+export interface MoqumoquClientOptions {
+  /** WebTransport endpoint URL, for example `https://127.0.0.1:14435/`. */
+  url: string | URL;
+  /** Optional certificate hashes for short-lived local development certs. */
+  serverCertificateHashes?: ServerCertificateHash[];
+}
+
+interface ControlMessage {
+  kind: bigint;
+  payload: Uint8Array;
+}
+
+interface PublishedTrack {
+  namespace: string;
+  track: string;
+  alias: bigint;
+  writer: WritableStreamDefaultWriter<Uint8Array>;
+  reader: ControlFrameReader;
+  nextGroupId: bigint;
+}
+
+interface Subscription {
+  namespace: string;
+  track: string;
+  alias: bigint;
+  writer: WritableStreamDefaultWriter<Uint8Array>;
+  reader: ControlFrameReader;
+}
+
+interface PendingData {
+  alias: bigint;
+  groupId: bigint;
+  payloads: Uint8Array[];
+}
+
+let wasmReady: Promise<unknown> | null = null;
+
+async function ensureWasm(): Promise<void> {
+  if (!wasmReady) {
+    wasmReady = init().catch((error) => {
+      wasmReady = null;
+      throw error;
+    });
+  }
+  await wasmReady;
+}
+
+/** Returns the SHA-256 hash used in `serverCertificateHashes`. */
+export async function sha256CertificateHash(
+  der: BufferSource
+): Promise<Uint8Array<ArrayBuffer>> {
+  const digest = await crypto.subtle.digest("SHA-256", der);
+  return new Uint8Array(digest);
+}
+
+function concatBytes(left: Uint8Array, right: Uint8Array): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(left.length + right.length);
+  out.set(left, 0);
+  out.set(right, left.length);
+  return out;
+}
+
+function trackKey(namespace: string, track: string): string {
+  return namespace + "\u0000" + track;
+}
+
+function initialGroupId(): bigint {
+  // Keep clock-based ordering while reducing collisions between publishers
+  // that start in the same millisecond on the same track.
+  return (BigInt(Date.now()) << 16n) | BigInt(Math.floor(Math.random() * 0x10000));
+}
+
+function decodeRequestError(payload: Uint8Array): string {
+  const info = moq.parse_request_error(payload);
+  try {
+    return `code ${info.code()}: ${info.reason()}`;
+  } finally {
+    info.free();
+  }
+}
+
+/** Reads complete MOQT control messages from one readable stream. */
+class ControlFrameReader {
+  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+  private buffer = new Uint8Array(0);
+
+  constructor(readable: ReadableStream<Uint8Array>) {
+    this.reader = readable.getReader();
+  }
+
+  async next(): Promise<ControlMessage> {
+    while (true) {
+      const frame = moq.parse_control_frame(this.buffer);
+      const status = frame.status();
+      if (status === FRAME_OK) {
+        const message = {
+          kind: frame.kind(),
+          payload: frame.payload(),
+        };
+        this.buffer = this.buffer.slice(frame.consumed());
+        frame.free();
+        return message;
+      }
+      frame.free();
+      if (status === FRAME_INVALID) {
+        throw new Error("invalid MOQT control frame");
+      }
+      const { value, done } = await this.reader.read();
+      if (done) {
+        throw new Error("MOQT control stream closed");
+      }
+      this.buffer = concatBytes(this.buffer, value);
+    }
+  }
+
+  cancel(): void {
+    this.reader.cancel().catch(() => {});
+  }
+}
+
+async function readStreamBytes(readable: ReadableStream): Promise<Uint8Array> {
+  const reader = readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      const bytes = value as Uint8Array;
+      chunks.push(bytes);
+      total += bytes.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+/**
+ * One browser MOQT draft-22 session over WebTransport.
+ *
+ * The client supports text Objects on any number of tracks within one
+ * session. A track is advertised with `publishTrack` before `publish` sends
+ * Objects on it; `subscribe` can be called for an existing track.
+ */
+export class MoqumoquClient {
+  private readonly url: string | URL;
+  private readonly serverCertificateHashes?: ServerCertificateHash[];
+  private state: ConnectionState = "disconnected";
+  private transport: WebTransport | null = null;
+  private controlWriter: WritableStreamDefaultWriter<Uint8Array> | null = null;
+  private serverControlReader: ControlFrameReader | null = null;
+  private incomingReader: ReadableStreamDefaultReader<ReadableStream> | null = null;
+  private nextRequestId = 0n;
+  private nextPublishAlias = 0n;
+  private readonly publishedTracks = new Map<string, PublishedTrack>();
+  private readonly subscriptionsByKey = new Map<string, Subscription>();
+  private readonly subscriptionsByAlias = new Map<bigint, Subscription>();
+  private readonly pendingData: PendingData[] = [];
+  private readonly messageListeners = new Set<MessageListener>();
+  private readonly statusListeners = new Set<StatusListener>();
+
+  constructor(options: MoqumoquClientOptions) {
+    this.url = options.url;
+    this.serverCertificateHashes = options.serverCertificateHashes;
+  }
+
+  get status(): ConnectionState {
+    return this.state;
+  }
+
+  async connect(): Promise<void> {
+    if (this.state === "connected") {
+      return;
+    }
+    this.setStatus("connecting");
+    try {
+      await ensureWasm();
+      this.detachTransport();
+      this.nextRequestId = 0n;
+      this.nextPublishAlias = 0n;
+      await this.openTransport();
+      await this.exchangeSetup();
+      this.startIncomingDataLoop();
+      this.setStatus("connected");
+    } catch (error) {
+      const transport = this.detachTransport();
+      try {
+        transport?.close();
+      } catch {
+        // ignore close errors while reporting the original failure
+      }
+      this.setStatus("error");
+      throw error;
+    }
+  }
+
+  async publishTrack(namespace: string, track: string): Promise<void> {
+    const transport = this.requireConnected();
+    const key = trackKey(namespace, track);
+    if (this.publishedTracks.has(key)) {
+      return;
+    }
+    const alias = this.nextPublishAlias;
+    const requestId = this.nextRequestId;
+    this.nextRequestId += 2n;
+    const stream = await transport.createBidirectionalStream();
+    const writer = stream.writable.getWriter();
+    const reader = new ControlFrameReader(stream.readable);
+    try {
+      await writer.write(
+        moq.encode_publish(
+          requestId,
+          encoder.encode(namespace),
+          encoder.encode(track),
+          alias
+        )
+      );
+      const response = await reader.next();
+      if (response.kind === MSG_REQUEST_OK) {
+        this.nextPublishAlias += 1n;
+        this.publishedTracks.set(key, {
+          namespace,
+          track,
+          alias,
+          writer,
+          reader,
+          nextGroupId: initialGroupId(),
+        });
+        return;
+      }
+      if (response.kind === MSG_REQUEST_ERROR) {
+        throw new Error(
+          `PUBLISH ${namespace}/${track} rejected (${decodeRequestError(response.payload)})`
+        );
+      }
+      throw new Error(`unexpected PUBLISH response 0x${response.kind.toString(16)}`);
+    } catch (error) {
+      reader.cancel();
+      await writer.abort().catch(() => {});
+      throw error;
+    }
+  }
+
+  async publish(namespace: string, track: string, text: string): Promise<void> {
+    const transport = this.requireConnected();
+    await this.publishTrack(namespace, track);
+    const published = this.publishedTracks.get(trackKey(namespace, track));
+    if (!published) {
+      throw new Error(`track ${namespace}/${track} is not published`);
+    }
+    const groupId = published.nextGroupId;
+    published.nextGroupId += 1n;
+    const bytes = moq.encode_object_stream(
+      published.alias,
+      groupId,
+      encoder.encode(text)
+    );
+    const stream = await transport.createUnidirectionalStream();
+    const writer = stream.getWriter();
+    try {
+      await writer.write(bytes);
+      await writer.close();
+    } catch (error) {
+      writer.releaseLock();
+      throw error;
+    }
+  }
+
+  async subscribe(namespace: string, track: string): Promise<void> {
+    const transport = this.requireConnected();
+    const key = trackKey(namespace, track);
+    if (this.subscriptionsByKey.has(key)) {
+      return;
+    }
+    const requestId = this.nextRequestId;
+    this.nextRequestId += 2n;
+    const stream = await transport.createBidirectionalStream();
+    const writer = stream.writable.getWriter();
+    const reader = new ControlFrameReader(stream.readable);
+    try {
+      await writer.write(
+        moq.encode_subscribe(
+          requestId,
+          encoder.encode(namespace),
+          encoder.encode(track)
+        )
+      );
+      const response = await reader.next();
+      if (response.kind === MSG_REQUEST_ERROR) {
+        throw new Error(
+          `SUBSCRIBE ${namespace}/${track} rejected (${decodeRequestError(response.payload)})`
+        );
+      }
+      if (response.kind !== MSG_SUBSCRIBE_OK) {
+        throw new Error(`unexpected SUBSCRIBE response 0x${response.kind.toString(16)}`);
+      }
+      const alias = moq.parse_subscribe_ok(response.payload);
+      const subscription: Subscription = { namespace, track, alias, writer, reader };
+      this.subscriptionsByKey.set(key, subscription);
+      this.subscriptionsByAlias.set(alias, subscription);
+      this.flushPendingData(alias);
+    } catch (error) {
+      reader.cancel();
+      await writer.abort().catch(() => {});
+      throw error;
+    }
+  }
+
+  async unsubscribe(namespace: string, track: string): Promise<void> {
+    const key = trackKey(namespace, track);
+    const subscription = this.subscriptionsByKey.get(key);
+    if (!subscription) {
+      return;
+    }
+    this.subscriptionsByKey.delete(key);
+    this.subscriptionsByAlias.delete(subscription.alias);
+    subscription.reader.cancel();
+    try {
+      await subscription.writer.close();
+    } catch {
+      // the transport may already be gone
+    }
+  }
+
+  onMessage(listener: MessageListener): () => void {
+    this.messageListeners.add(listener);
+    return () => {
+      this.messageListeners.delete(listener);
+    };
+  }
+
+  onStatus(listener: StatusListener): () => void {
+    this.statusListeners.add(listener);
+    listener(this.state);
+    return () => {
+      this.statusListeners.delete(listener);
+    };
+  }
+
+  close(): void {
+    const transport = this.detachTransport();
+    try {
+      transport?.close();
+    } catch {
+      // ignore close errors
+    }
+    this.setStatus("disconnected");
+  }
+
+  private async openTransport(): Promise<void> {
+    const options: WebTransportInit = { protocols: [SUBPROTOCOL] };
+    if (this.serverCertificateHashes) {
+      options.serverCertificateHashes = this.serverCertificateHashes;
+    }
+    const transport = new WebTransport(this.url, options);
+    this.transport = transport;
+    transport.closed.then(
+      () => {
+        if (this.transport === transport) {
+          this.detachTransport();
+          this.setStatus("disconnected");
+        }
+      },
+      () => {
+        if (this.transport === transport) {
+          this.detachTransport();
+          this.setStatus("error");
+        }
+      }
+    );
+    await transport.ready;
+    const protocol = (transport as WebTransport & { protocol?: string }).protocol ?? "";
+    if (protocol !== SUBPROTOCOL) {
+      throw new Error(`expected ${SUBPROTOCOL} WebTransport subprotocol, got "${protocol}"`);
+    }
+  }
+
+  private async exchangeSetup(): Promise<void> {
+    const transport = this.requireTransport();
+    const controlStream = await transport.createUnidirectionalStream();
+    this.controlWriter = controlStream.getWriter();
+    await this.controlWriter.write(
+      moq.encode_setup(encoder.encode("/"), encoder.encode("localhost"))
+    );
+
+    // The relay opens its server control stream right after accepting SETUP.
+    const incoming = transport.incomingUnidirectionalStreams.getReader();
+    const first = await incoming.read();
+    if (first.done) {
+      throw new Error("server opened no unidirectional stream");
+    }
+    const serverControlReader = new ControlFrameReader(first.value);
+    this.serverControlReader = serverControlReader;
+    const serverSetup = await serverControlReader.next();
+    if (serverSetup.kind !== MSG_SETUP) {
+      throw new Error(`expected server SETUP, got 0x${serverSetup.kind.toString(16)}`);
+    }
+    this.incomingReader = incoming;
+    this.readServerControlLoop(serverControlReader).catch((error) => {
+      if (this.transport === transport) {
+        this.failTransport(transport);
+        console.error("MOQT server control stream failed:", error);
+      }
+    });
+  }
+
+  private async readServerControlLoop(reader: ControlFrameReader): Promise<void> {
+    while (true) {
+      const message = await reader.next();
+      if (message.kind === MSG_GOAWAY) {
+        this.setStatus("disconnected");
+        return;
+      }
+    }
+  }
+
+  private startIncomingDataLoop(): void {
+    const transport = this.requireTransport();
+    const incoming = this.incomingReader;
+    if (!incoming) {
+      throw new Error("incoming stream reader missing");
+    }
+    this.acceptDataStreams(incoming, transport).catch((error) => {
+      if (this.transport === transport) {
+        this.failTransport(transport);
+      }
+      console.error("MOQT incoming stream loop failed:", error);
+    });
+  }
+
+  private async acceptDataStreams(
+    reader: ReadableStreamDefaultReader<ReadableStream>,
+    transport: WebTransport
+  ): Promise<void> {
+    while (true) {
+      const { value: stream, done } = await reader.read();
+      if (done) {
+        return;
+      }
+      this.handleDataStream(stream).catch((error) => {
+        if (this.transport === transport) {
+          console.error("MOQT data stream failed:", error);
+        }
+      });
+    }
+  }
+
+  private async handleDataStream(stream: ReadableStream): Promise<void> {
+    const bytes = await readStreamBytes(stream);
+    const summary = moq.parse_data_stream(bytes);
+    try {
+      const alias = summary.track_alias();
+      const groupId = summary.group_id();
+      const payloads: Uint8Array[] = [];
+      const count = summary.object_count();
+      for (let index = 0; index < count; index++) {
+        const payload = summary.payload(index);
+        if (payload) {
+          payloads.push(payload);
+        }
+      }
+      if (payloads.length === 0) {
+        return;
+      }
+      const subscription = this.subscriptionsByAlias.get(alias);
+      if (subscription) {
+        this.emitData(subscription, groupId, payloads);
+      } else {
+        this.rememberPendingData({ alias, groupId, payloads });
+      }
+    } finally {
+      summary.free();
+    }
+  }
+
+  private rememberPendingData(data: PendingData): void {
+    if (this.pendingData.length >= 32) {
+      this.pendingData.shift();
+    }
+    this.pendingData.push(data);
+  }
+
+  private flushPendingData(alias: bigint): void {
+    const subscription = this.subscriptionsByAlias.get(alias);
+    if (!subscription) {
+      return;
+    }
+    const remaining: PendingData[] = [];
+    for (const pending of this.pendingData) {
+      if (pending.alias === alias) {
+        this.emitData(subscription, pending.groupId, pending.payloads);
+      } else {
+        remaining.push(pending);
+      }
+    }
+    this.pendingData.length = 0;
+    this.pendingData.push(...remaining);
+  }
+
+  private emitData(
+    subscription: Subscription,
+    groupId: bigint,
+    payloads: Uint8Array[]
+  ): void {
+    for (const payload of payloads) {
+      const message: MoqumoquMessage = {
+        namespace: subscription.namespace,
+        track: subscription.track,
+        text: decoder.decode(payload),
+        groupId,
+      };
+      for (const listener of this.messageListeners) {
+        try {
+          listener(message);
+        } catch (error) {
+          console.error("message listener failed:", error);
+        }
+      }
+    }
+  }
+
+  private requireTransport(): WebTransport {
+    if (!this.transport) {
+      throw new Error("WebTransport is not connected");
+    }
+    return this.transport;
+  }
+
+  private requireConnected(): WebTransport {
+    if (!this.transport || this.state !== "connected") {
+      throw new Error("MOQT session is not connected");
+    }
+    return this.transport;
+  }
+
+  private failTransport(transport: WebTransport): void {
+    if (this.transport !== transport) {
+      return;
+    }
+    this.detachTransport();
+    try {
+      transport.close();
+    } catch {
+      // ignore close errors while reporting the failure
+    }
+    this.setStatus("error");
+  }
+
+  private detachTransport(): WebTransport | null {
+    const transport = this.transport;
+    this.transport = null;
+    this.controlWriter = null;
+    this.serverControlReader?.cancel();
+    this.serverControlReader = null;
+    this.incomingReader = null;
+    for (const published of this.publishedTracks.values()) {
+      published.reader.cancel();
+    }
+    for (const subscription of this.subscriptionsByKey.values()) {
+      subscription.reader.cancel();
+    }
+    this.publishedTracks.clear();
+    this.subscriptionsByKey.clear();
+    this.subscriptionsByAlias.clear();
+    this.pendingData.length = 0;
+    return transport;
+  }
+
+  private setStatus(state: ConnectionState): void {
+    if (this.state === state) {
+      return;
+    }
+    this.state = state;
+    for (const listener of this.statusListeners) {
+      try {
+        listener(state);
+      } catch (error) {
+        console.error("status listener failed:", error);
+      }
+    }
+  }
+}
+
+export async function connect(options: MoqumoquClientOptions): Promise<MoqumoquClient> {
+  const client = new MoqumoquClient(options);
+  await client.connect();
+  return client;
+}

@@ -36,6 +36,17 @@ with equivalent TypeScript. A Node/TS server runs the Rust core through the Node
 binding and streams lesson events to the browser over SSE; the browser does
 not speak MOQT directly yet.
 
+### Browser WebTransport SDK — experimental
+
+- [Personal web stream example](examples/personal-web/README.md)
+- [TypeScript SDK](bindings/web/README.md)
+
+The browser SDK speaks MOQT draft-22 directly over WebTransport using the Rust
+codecs compiled to WebAssembly. `tools/dev-personal-web.sh` starts the relay,
+the temporary `webtransport-gateway` and the sample page with a local
+short-lived certificate. WSS/MOQT fallback and direct relay WebTransport are
+not implemented yet.
+
 ### VPL / UIFlow2 — experimental
 
 - [VPL and UIFlow2 guide](docs/guides/vpl-and-uiflow.md)
@@ -63,6 +74,7 @@ fully conformant relay. `text-publisher` provides PC text publish/subscribe.
 ```text
 crates/          Rust workspace crates (protocol, client, relay, tools)
 bindings/node/   napi-rs addon + TypeScript wrapper
+bindings/web/    Browser TypeScript SDK (MOQT over WebTransport + WASM)
 apps/playground/ Local TypeScript playground
 arduino/         Arduino library, prebuilt archives and browser tools
 examples/        Blockly VPL page and UIFlow2 samples
@@ -78,8 +90,9 @@ fuzz/            cargo-fuzz targets (outside host workspace)
 MOQT draft-22 over native QUIC is the default path. The client core covers the
 control plane, subgroup/object streams, priorities, filters, datagrams, cached
 FETCH, discovery, delivery timeouts, padding and authorization-token framing.
-The host-only WebTransport gateway and experimental 0-RTT relay path are
-spikes; neither is part of the Arduino runtime.
+The browser SDK uses the temporary host-only WebTransport gateway; the
+gateway and experimental 0-RTT relay path are not part of the Arduino runtime.
+WSS/MOQT fallback for the browser SDK is still planned.
 
 The default configuration targets a **trusted local LAN and development/demo
 use**:

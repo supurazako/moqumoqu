@@ -9,6 +9,8 @@ User-facing setup and usage instructions:
 - [Guides index](guides/README.md)
 - [Arduino library](../arduino/Moqumoqu/README.md)
 - [Local TypeScript playground](../apps/playground/README.md)
+- [Browser WebTransport SDK](../bindings/web/README.md)
+- [Personal web stream example](../examples/personal-web/README.md)
 - [Moqumoqu Studio](../apps/studio/README.md)
 - [Local relay and host tools](guides/relay.md)
 - [VPL and UIFlow2 host bridge](guides/vpl-and-uiflow.md)

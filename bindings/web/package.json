@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "build": "npm run build:wasm && tsc -p tsconfig.json && rm -rf dist/wasm && cp -R src/wasm dist/wasm"
   },
   "devDependencies": {
     "typescript": "^5.9.0"
