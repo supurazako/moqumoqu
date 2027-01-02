@@ -202,6 +202,7 @@ pub struct RelayState {
     pub upstream_publishes: HashMap<(SessionId, u64), UpstreamPublish>,
     cache_config: CacheConfig,
     auth_policy: Option<Arc<AuthPolicy>>,
+    public_view: Option<Vec<Vec<u8>>>,
     auth_failure_log: Arc<Mutex<AuthFailureLog>>,
     max_sessions: usize,
 }
@@ -225,6 +226,7 @@ impl RelayState {
             upstream_publishes: HashMap::new(),
             cache_config: CacheConfig::default(),
             auth_policy: None,
+            public_view: None,
             auth_failure_log: Arc::new(Mutex::new(AuthFailureLog::default())),
             max_sessions: 32,
         }
@@ -244,6 +246,14 @@ impl RelayState {
 
     pub fn set_auth_policy(&mut self, auth_policy: Option<Arc<AuthPolicy>>) {
         self.auth_policy = auth_policy;
+    }
+
+    pub fn set_public_view(&mut self, namespace_prefix: Option<Vec<Vec<u8>>>) {
+        self.public_view = namespace_prefix;
+    }
+
+    pub fn public_view(&self) -> Option<Vec<Vec<u8>>> {
+        self.public_view.clone()
     }
 
     pub fn set_max_sessions(&mut self, max_sessions: usize) {

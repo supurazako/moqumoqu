@@ -72,3 +72,15 @@ RELAY_BIND=0.0.0.0 AUTH_FILE=/tmp/moqumoqu-auth.txt ./tools/dev-personal-web.sh
 Provision the device with `<host LAN IP>:14434`, the relay certificate, and a
 publish token for its track; then open the viewer URL above with a
 subscribe-only token.
+
+## Public viewing mode
+
+To let viewers watch without a token while keeping publishing token-protected:
+
+```sh
+AUTH_FILE=/tmp/moqumoqu-auth.txt PUBLIC_VIEW=moqumoqu ./tools/dev-personal-web.sh
+```
+
+Open the host URL with its publish token and the viewer URL with
+`&role=viewer` and no token. Anonymous viewers can subscribe to `moqumoqu/*`;
+anonymous publishing and other namespaces are rejected by the relay.

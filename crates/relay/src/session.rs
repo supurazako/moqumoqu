@@ -352,13 +352,25 @@ async fn authorize_request(
     namespace: &[Vec<u8>],
     track: Option<&[u8]>,
 ) -> Result<Option<String>, RequestAuthError> {
+    let public_view = state.read().await.public_view();
     let (resolved, policy, authorized_tokens) =
         resolve_authorization_token(state, session_id, parameters).await?;
     let Some(policy) = policy else {
         return Ok(None);
     };
-    let Some((_token_type, token_value)) = resolved else {
-        return Err(RequestAuthError::Unauthorized);
+    let token_value = match resolved {
+        Some((_token_type, token_value)) => token_value,
+        None => {
+            if operation == Operation::Subscribe
+                && track.is_some()
+                && public_view
+                    .as_ref()
+                    .is_some_and(|prefix| namespace_matches_prefix(namespace, prefix))
+            {
+                return Ok(Some("public-view".to_owned()));
+            }
+            return Err(RequestAuthError::Unauthorized);
+        }
     };
     let Some(label) = policy.authorize(&token_value, operation, namespace, track) else {
         return Err(RequestAuthError::Unauthorized);

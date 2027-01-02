@@ -886,6 +886,67 @@ async fn managed_policy_enforces_tokens_scopes_and_alias_cache() {
     publisher.close().await;
 }
 
+#[tokio::test]
+async fn public_view_allows_anonymous_subscribe_only_in_configured_namespace() {
+    let relay = TestRelay::start_with_auth_and_args(
+        "publisher host-token-0123456789 publish moqumoqu *\n",
+        &["--public-view", "moqumoqu"],
+    );
+    let anonymous = TestClient::connect(&relay).await;
+
+    // Anonymous track-scoped read requests pass authorization but fail with
+    // DOES_NOT_EXIST because no publisher has announced the track yet.
+    let response = request_response(
+        &anonymous,
+        &subscribe_request(0, &[b"moqumoqu"], b"video", None),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+    let response = request_response(
+        &anonymous,
+        &track_status_request(2, &[b"moqumoqu"], b"video", None),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::DOES_NOT_EXIST);
+
+    // Public viewing does not widen to other namespaces, namespace discovery,
+    // publishing, or previously invalid tokens.
+    let response = request_response(
+        &anonymous,
+        &subscribe_request(4, &[b"other"], b"video", None),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    let response = request_response(
+        &anonymous,
+        &subscribe_namespace_request(6, &[b"moqumoqu"], None),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+    let response = request_response(
+        &anonymous,
+        &publish_request(8, &[b"moqumoqu"], b"video", 1, None),
+    )
+    .await;
+    assert_request_error(&response, control::request_error_code::UNAUTHORIZED);
+
+    // A valid publish token still publishes normally.
+    let response = request_response(
+        &anonymous,
+        &publish_request(
+            10,
+            &[b"moqumoqu"],
+            b"video",
+            2,
+            Some(b"host-token-0123456789"),
+        ),
+    )
+    .await;
+    assert_eq!(response.kind, control::REQUEST_OK);
+
+    anonymous.close().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sighup_reloads_policy_and_closes_only_changed_token_sessions() {

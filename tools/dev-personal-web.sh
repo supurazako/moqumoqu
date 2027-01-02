@@ -55,6 +55,9 @@ relay_args=(--bind "$relay_bind:$relay_port" --identity-dir "$tmp_dir/relay")
 if [ -n "${AUTH_FILE:-}" ]; then
   relay_args+=(--auth-file "$AUTH_FILE")
 fi
+if [ -n "${PUBLIC_VIEW:-}" ]; then
+  relay_args+=(--public-view "$PUBLIC_VIEW")
+fi
 
 "$ROOT/target/debug/relay" "${relay_args[@]}" \
   >"$tmp_dir/relay.log" 2>&1 &
@@ -110,6 +113,9 @@ echo "  Relay:            $relay_bind:$relay_port"
 echo "  WT:               https://127.0.0.1:$wt_port/"
 if [ -n "${AUTH_FILE:-}" ]; then
   echo "  Auth file:        $AUTH_FILE"
+fi
+if [ -n "${PUBLIC_VIEW:-}" ]; then
+  echo "  Public view:      $PUBLIC_VIEW (anonymous subscribe)"
 fi
 echo
 echo "Press Ctrl+C to stop."

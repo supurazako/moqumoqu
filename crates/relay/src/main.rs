@@ -44,6 +44,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut cert_http = None;
     let mut no_cert_http = false;
     let mut auth_file = None;
+    let mut public_view = None;
     let mut upstream_addrs = Vec::new();
     let mut upstream_cert_file = None;
     let mut upstream_authority = "localhost".to_string();
@@ -75,6 +76,13 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             }
             "--no-cert-http" => no_cert_http = true,
             "--auth-file" => auth_file = Some(args.next().ok_or("--auth-file needs a value")?),
+            "--public-view" => {
+                let value = args.next().ok_or("--public-view needs a namespace")?;
+                public_view = Some(
+                    policy::parse_public_view_namespace(&value)
+                        .map_err(|error| format!("invalid --public-view: {error}"))?,
+                );
+            }
             "--upstream" => {
                 upstream_addrs.push(
                     args.next()
@@ -153,6 +161,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             "--enable-0rtt cannot be combined with --auth-file (managed 0-RTT replay gating is not implemented)"
                 .into(),
         );
+    }
+    if public_view.is_some() && auth_file.is_none() {
+        return Err("--public-view requires --auth-file".into());
     }
     if publish_upstream && upstream_addrs.is_empty() {
         return Err("--publish-upstream requires --upstream".into());
@@ -269,6 +280,17 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             state.set_auth_policy(Some(policy));
         } else {
             log::info!("no --auth-file: anonymous local demo mode");
+        }
+        if let Some(prefix) = public_view {
+            let label = prefix
+                .iter()
+                .map(|field| String::from_utf8_lossy(field).into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            log::info!(
+                "public viewing enabled: anonymous subscribe allowed for namespace prefix {label}"
+            );
+            state.set_public_view(Some(prefix));
         }
     }
     if let Some(path) = auth_file.as_ref() {
@@ -618,7 +640,8 @@ fn print_usage() {
         "usage: relay [--cert-file <pem> --key-file <pem> | --identity-dir <dir>] \
          [--cert-ip <ip>] [--bind <addr:port>] \
          [--cert-http <addr:port>] [--no-cert-http] \
-         [--auth-file <path>] [--upstream <addr:port>]... --upstream-cert-file <der> \
+         [--auth-file <path>] [--public-view <namespace>] \
+         [--upstream <addr:port>]... --upstream-cert-file <der> \
          [--upstream-authority <name>] [--publish-upstream] \
          [--cache-objects <n>] [--cache-bytes <n>] [--cache-ttl-ms <ms>] \
          [--max-sessions <n>] [--enable-0rtt]"

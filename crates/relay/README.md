@@ -93,6 +93,17 @@ until a session disconnects. `--enable-0rtt` cannot be combined with
 Tokens use MOQT token type 0 and `USE_VALUE`; the per-session alias cache
 (`REGISTER` / `USE_ALIAS`) is also resolved through the same policy.
 
+### Public viewing mode
+
+For public viewing as an explicit opt-in, combine `--auth-file` with
+`--public-view <namespace-prefix>` (for example `--public-view moqumoqu`).
+Requests without a token are then allowed only for track-scoped read requests
+(`SUBSCRIBE`, `TRACK_STATUS`, `FETCH`) whose namespace starts with that prefix.
+Publishing, namespace-wide discovery and all other namespaces still require a
+matching token. Previously invalid tokens are still rejected. `--public-view`
+requires `--auth-file`; without a policy file the relay already allows
+anonymous local-demo access and must not be exposed publicly.
+
 Federation is optional. Start a downstream relay with an upstream address and
 the upstream certificate in DER form:
 

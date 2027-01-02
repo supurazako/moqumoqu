@@ -262,6 +262,29 @@ impl AuthPolicy {
     }
 }
 
+/// Parses the namespace prefix for explicit anonymous public viewing.
+/// Unlike policy rules, wildcard or empty prefixes are not accepted.
+pub fn parse_public_view_namespace(value: &str) -> Result<Vec<Vec<u8>>, String> {
+    if value.is_empty() || value == "*" {
+        return Err(
+            "namespace prefix must be one or more `/`-separated visible ASCII fields".into(),
+        );
+    }
+    let mut prefix = Vec::new();
+    for field in value.split('/') {
+        if field.is_empty()
+            || field.len() > MAX_NAMESPACE_FIELD_BYTES
+            || !field.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(format!(
+                "namespace prefix fields must be 1-{MAX_NAMESPACE_FIELD_BYTES} visible ASCII bytes"
+            ));
+        }
+        prefix.push(field.as_bytes().to_vec());
+    }
+    Ok(prefix)
+}
+
 fn parse_rule(
     label: &str,
     token: &str,
@@ -412,6 +435,21 @@ mod tests {
             AuthPolicy::parse("").unwrap().authorize(b"anything", Operation::Subscribe, &namespace(&[]), Some(b"x")),
             None
         );
+    }
+
+    #[test]
+    fn public_view_namespace_requires_concrete_fields() {
+        assert_eq!(
+            parse_public_view_namespace("moqumoqu").unwrap(),
+            namespace(&["moqumoqu"])
+        );
+        assert_eq!(
+            parse_public_view_namespace("club/room").unwrap(),
+            namespace(&["club", "room"])
+        );
+        for invalid in ["", "*", "a//b", "/a", "a/", "a b"] {
+            assert!(parse_public_view_namespace(invalid).is_err(), "{invalid:?}");
+        }
     }
 
     #[test]
