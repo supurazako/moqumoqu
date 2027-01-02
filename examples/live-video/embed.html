@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Moqumoqu Live Video Viewer</title>
+  <style>
+    body {
+      margin: 2rem auto;
+      max-width: 640px;
+      padding: 0 1rem;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    h1 { font-size: 20px; }
+    canvas {
+      display: block;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      background: #000;
+      image-rendering: pixelated;
+    }
+    p {
+      margin: 10px 0 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      color: #475569;
+    }
+    #error { color: #b91c1c; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Moqumoqu Live Video Viewer</h1>
+    <canvas id="video" width="160" height="120" aria-label="Live 1-bit video"></canvas>
+    <p id="stats">Waiting for frames...</p>
+    <p id="status" aria-live="polite">connecting...</p>
+    <p id="error" hidden></p>
+  </main>
+
+  <script type="module">
+    import { connect } from "../../bindings/web/dist/index.js";
+    import {
+      VIDEO_WIDTH,
+      VIDEO_HEIGHT,
+      VIDEO_RAW_BYTES,
+      decodeRle,
+      unpackRgba,
+    } from "./frames.js";
+
+    const params = new URLSearchParams(window.location.search);
+    const wtUrl = params.get("wt") || `https://${window.location.hostname}:14435/`;
+    const channelName = params.get("channel") || "video";
+
+    const canvas = document.getElementById("video");
+    const stats = document.getElementById("stats");
+    const statusLine = document.getElementById("status");
+    const errorLine = document.getElementById("error");
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+
+    function setStatus(text) {
+      statusLine.textContent = text;
+    }
+
+    function showError(text) {
+      errorLine.hidden = false;
+      errorLine.textContent = text;
+    }
+
+    function clearError() {
+      errorLine.hidden = true;
+      errorLine.textContent = "";
+    }
+
+    async function main() {
+      let client;
+      try {
+        client = await connect({ url: wtUrl });
+      } catch (error) {
+        setStatus("error");
+        showError(`Cannot connect to ${wtUrl}: ${error.message || error}`);
+        return;
+      }
+      client.onStatus((state) => setStatus(`connection: ${state}`));
+
+      let running = true;
+      window.addEventListener("pagehide", () => {
+        running = false;
+        client.close();
+      });
+
+      let channel = null;
+      while (running && !channel) {
+        try {
+          channel = await client.channel(channelName, { publish: false });
+          clearError();
+          setStatus("connected");
+        } catch (error) {
+          if (!running) {
+            return;
+          }
+          if (client.status !== "connected") {
+            setStatus(client.status);
+            showError(`Connection lost: ${error.message || error}`);
+            return;
+          }
+          setStatus("waiting for publisher...");
+          showError(
+            `Waiting for publisher on ${channelName}: ${error.message || error}`
+          );
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+      }
+
+      if (!running || !channel) return;
+
+      const imageData = ctx.createImageData(VIDEO_WIDTH, VIDEO_HEIGHT);
+      let frames = 0;
+      let invalid = 0;
+      let lastBytes = 0;
+      let lastGroup = "-";
+
+      channel.onMessage((message) => {
+        if (!message.bytes) {
+          invalid += 1;
+          showError("Ignoring message without binary payload");
+          return;
+        }
+        try {
+          const raw = decodeRle(message.bytes, VIDEO_RAW_BYTES);
+          const rgba = unpackRgba(raw, VIDEO_WIDTH, VIDEO_HEIGHT);
+          imageData.data.set(rgba);
+          ctx.putImageData(imageData, 0, 0);
+          frames += 1;
+          lastBytes = message.bytes.length;
+          lastGroup =
+            message.groupId === undefined ? "-" : String(message.groupId);
+          stats.textContent = `Received ${frames} frames • last frame ${lastBytes} bytes • group ${lastGroup}`;
+          if (invalid === 0) {
+            clearError();
+          }
+        } catch (error) {
+          invalid += 1;
+          showError(
+            `Ignoring invalid frame (${invalid}): ${error.message || error}`
+          );
+        }
+      });
+    }
+
+    main().catch((error) => {
+      setStatus("error");
+      showError(String(error.message || error));
+    });
+  </script>
+</body>
+</html>

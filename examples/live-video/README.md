@@ -5,6 +5,10 @@ silent, generated 160x120 monochrome moving canvas to the existing local
 relay; a separate browser tab subscribes and renders the frames. No media
 files, audio, VPL or internet deployment are required.
 
+To embed the viewer in your own page, start with the minimal standalone
+[`embed.html`](embed.html) and follow the
+[embedding quickstart](embedding.md).
+
 ## Quickstart
 
 From the repository root, run `make web-setup` once if you still need the

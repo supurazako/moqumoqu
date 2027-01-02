@@ -40,6 +40,7 @@ not speak MOQT directly yet.
 
 - [Personal web stream example](examples/personal-web/README.md)
 - [Live video example](examples/live-video/README.md)
+- [Embed live video viewer quickstart](examples/live-video/embedding.md)
 - [TypeScript SDK](bindings/web/README.md)
 
 The browser SDK speaks MOQT draft-22 directly over WebTransport using the Rust
