@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moqumoqu WebTransport Spike</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Moqumoqu WebTransport Spike</h1>
+      <p class="subtitle">Browser MOQT draft-22 over WebTransport + Rust/WASM codecs</p>
+    </div>
+    <div class="connection">
+      <span id="statusDot" class="status-dot" aria-hidden="true"></span>
+      <span id="statusText">connecting...</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="card-head">
+        <h2>Messages</h2>
+        <span id="identity" class="identity"></span>
+      </div>
+      <ul id="messages" class="messages" aria-live="polite"></ul>
+      <form id="sendForm" class="send-form" autocomplete="off">
+        <input id="textInput" type="text" placeholder="Type a message..." aria-label="Message" disabled>
+        <button id="sendButton" type="submit" disabled>Send</button>
+      </form>
+      <p id="errorLine" class="error-line" hidden></p>
+    </section>
+    <p id="endpoint" class="hint"></p>
+    <p class="hint">The page opens one WebTransport session, sends client SETUP, PUBLISH and SUBSCRIBE directly to the relay through the gateway, and sends each text message as a MOQT subgroup Object.</p>
+  </main>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

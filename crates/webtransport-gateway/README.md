@@ -37,10 +37,19 @@ cargo run -p webtransport-gateway --bin wt-probe -- \
 The probe disables certificate verification because the demo certificate is
 self-signed. It requests the `moqt-22` WebTransport subprotocol.
 
+## Browser spike
+
+`examples/webtransport-spike` and `crates/moqumoqu-wasm` are the first browser
+MOQT draft-22 client over this gateway: Rust codecs compiled to WebAssembly plus
+the browser `WebTransport` API. Run `./tools/dev-webtransport-spike.sh` to try
+it locally. The gateway is still a temporary transport adapter; native relay
+WebTransport is the long-term direction.
+
 ## Current limits
 
-- Browser JavaScript MOQT client and trusted HTTPS certificates are out of
-  scope.
+- Browser certificates still need a trusted HTTPS certificate for real
+  deployment; the spike uses `serverCertificateHashes` with a short-lived
+  self-signed certificate.
 - Stream close/reset mapping and backpressure are best-effort.
 - The ESP32 firmware does not use WebTransport.
 - The gateway currently uses one relay connection per WebTransport session.

@@ -2,6 +2,7 @@
 members = [
     "crates/moqumoqu",
     "crates/moqumoqu-client",
+    "crates/moqumoqu-wasm",
     "crates/moqumoqu-provision",
     "crates/text-publisher",
     "crates/quic-probe",

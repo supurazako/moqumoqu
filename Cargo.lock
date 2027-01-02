@@ -1141,6 +1141,14 @@ name = "moqumoqu-provision"
 version = "0.1.0"
 
 [[package]]
+name = "moqumoqu-wasm"
+version = "0.1.0"
+dependencies = [
+ "moqumoqu",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "napi"
 version = "3.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

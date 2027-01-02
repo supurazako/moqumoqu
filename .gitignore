@@ -8,6 +8,8 @@ arduino/Moqumoqu/extras/TextNotifyConfig/MoqumoquConfig.h
 node_modules/
 bindings/node/dist/
 bindings/web/dist/
+examples/webtransport-spike/wasm/
+examples/webtransport-spike/cert.der
 bindings/node/moqumoqu-node.node
 apps/playground/dist/
 apps/playground/public/*.js
