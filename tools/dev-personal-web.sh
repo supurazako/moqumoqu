@@ -82,9 +82,16 @@ if ! kill -0 "$gateway_pid" 2>/dev/null; then
   exit 1
 fi
 
-python3 -m http.server "$web_port" --bind 127.0.0.1 --directory "$ROOT" \
+node "$ROOT/tools/serve-static.mjs" "$web_port" "$ROOT" \
   >"$tmp_dir/web.log" 2>&1 &
 web_pid=$!
+
+sleep 0.2
+if ! kill -0 "$web_pid" 2>/dev/null; then
+  echo "static file server failed to start:" >&2
+  cat "$tmp_dir/web.log" >&2
+  exit 1
+fi
 
 text_url="http://127.0.0.1:$web_port/examples/personal-web/?wt=https://127.0.0.1:$wt_port/"
 video_url="http://127.0.0.1:$web_port/examples/live-video/?wt=https://127.0.0.1:$wt_port/"

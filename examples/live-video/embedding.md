@@ -19,7 +19,7 @@ make web-setup
 
 This adds the Rust `wasm32-unknown-unknown` target, installs
 `wasm-bindgen-cli` 0.2.130 and installs the `bindings/web` npm dependencies.
-You need Rust/Cargo, Node.js/npm, Python 3 and OpenSSL. `make web-demo` runs
+You need Rust/Cargo, Node.js/npm and OpenSSL. `make web-demo` runs
 `make web-build` every time, so you only need `make web-setup` when setting up
 or changing the toolchain.
 
@@ -67,9 +67,9 @@ The `wt` query parameter defaults to `https://<page-host>:14435/`.
 ## How serving and imports resolve
 
 `make web-demo` runs `tools/dev-personal-web.sh`, which serves the entire
-repository root with Python's static HTTP server, not just
-`examples/live-video/`. That is what makes the relative ES module imports in
-`embed.html` resolve:
+repository root with the dependency-free Node static server
+(`tools/serve-static.mjs`), not just `examples/live-video/`. That is what makes
+the relative ES module imports in `embed.html` resolve:
 
 - `../../bindings/web/dist/index.js` is the built SDK from `make web-build`.
   The WASM glue and `.wasm` file are loaded from `bindings/web/dist/wasm/`

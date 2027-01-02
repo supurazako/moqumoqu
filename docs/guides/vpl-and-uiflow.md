@@ -40,7 +40,7 @@ RUST_LOG=info ./target/debug/relay \
 ./target/debug/vpl-bridge \
   --relay 127.0.0.1:14434 --cert ~/moqumoqu-relay/relay-cert.der
 
-python3 -m http.server 8000 --directory examples/vpl-demo
+node tools/serve-static.mjs 8000 examples/vpl-demo
 ```
 
 Open <http://127.0.0.1:8000/>. The Blockly page loads Blockly from unpkg.com,
