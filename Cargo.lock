@@ -1950,6 +1950,7 @@ name = "text-publisher"
 version = "0.1.0"
 dependencies = [
  "moqumoqu",
+ "moqumoqu-provision",
  "noq",
  "rustls",
  "tokio",

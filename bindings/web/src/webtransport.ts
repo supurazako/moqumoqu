@@ -43,6 +43,8 @@ export interface MoqtSessionOptions {
   url: string | URL;
   /** Optional certificate hashes for short-lived local development certs. */
   serverCertificateHashes?: ServerCertificateHash[];
+  /** Optional bearer token for a relay using `--auth-file`. */
+  token?: string;
 }
 
 interface ControlMessage {
@@ -113,7 +115,18 @@ function initialGroupId(): bigint {
 function decodeRequestError(payload: Uint8Array): string {
   const info = moq.parse_request_error(payload);
   try {
-    return `code ${info.code()}: ${info.reason()}`;
+    const code = info.code();
+    const reason = info.reason();
+    if (code === 1n) {
+      return "authorization failed (missing or invalid token)";
+    }
+    if (code === 4n) {
+      return "malformed authorization token";
+    }
+    if (code === 5n) {
+      return "expired authorization token";
+    }
+    return `code ${code}: ${reason}`;
   } finally {
     info.free();
   }
@@ -195,6 +208,7 @@ async function readStreamBytes(readable: ReadableStream): Promise<Uint8Array> {
 export class MoqtSession {
   private readonly url: string | URL;
   private readonly serverCertificateHashes?: ServerCertificateHash[];
+  private readonly authToken: Uint8Array;
   private state: ConnectionState = "disconnected";
   private transport: WebTransport | null = null;
   private controlWriter: WritableStreamDefaultWriter<Uint8Array> | null = null;
@@ -214,6 +228,7 @@ export class MoqtSession {
   constructor(options: MoqtSessionOptions) {
     this.url = options.url;
     this.serverCertificateHashes = options.serverCertificateHashes;
+    this.authToken = encoder.encode(options.token ?? "");
   }
 
   get status(): ConnectionState {
@@ -295,7 +310,8 @@ export class MoqtSession {
           requestId,
           encoder.encode(namespace),
           encoder.encode(track),
-          alias
+          alias,
+          this.authToken
         )
       );
       const response = await reader.next();
@@ -409,7 +425,8 @@ export class MoqtSession {
         moq.encode_subscribe(
           requestId,
           encoder.encode(namespace),
-          encoder.encode(track)
+          encoder.encode(track),
+          this.authToken
         )
       );
       const response = await reader.next();

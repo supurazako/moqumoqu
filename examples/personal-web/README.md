@@ -33,3 +33,29 @@ Query parameters:
   `https://<page-host>:14435/`).
 - `?channel=...`: channel name (default `text`, mapped to
   `moqumoqu/text` on the relay).
+- `?token=<token>`: bearer token when the relay runs with `--auth-file`.
+- `?role=viewer`: open a read-only viewer channel (`publish: false`) and hide
+  the send form. Without it the page uses a read/write participant channel.
+  Use a viewer token with `role=viewer`; the relay rejects publishing with it
+  even if the SDK restriction is bypassed.
+
+## Local token check
+
+Create a private policy file with a read/write host token and a subscribe-only
+viewer token:
+
+```sh
+cat > /tmp/moqumoqu-auth.txt <<'EOF'
+host host-token-0123456789 publish,subscribe moqumoqu text
+viewer viewer-token-0123456789 subscribe moqumoqu *
+EOF
+chmod 600 /tmp/moqumoqu-auth.txt
+AUTH_FILE=/tmp/moqumoqu-auth.txt ./tools/dev-personal-web.sh
+```
+
+Open the host page with
+`?wt=https://127.0.0.1:14435/&token=host-token-0123456789` and the viewer page
+with
+`?wt=https://127.0.0.1:14435/&role=viewer&token=viewer-token-0123456789`.
+The host can send messages; the viewer receives them but cannot publish.
+Omitting the token or using the wrong token is rejected by the relay.

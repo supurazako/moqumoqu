@@ -20,6 +20,8 @@ import {
   waitForWrites,
 } from "./helpers.mjs";
 
+const noToken = encoder.encode("");
+
 async function connectFakeSession(t) {
   const transport = new FakeWebTransport();
   const installed = installFakeTransports(t);
@@ -50,11 +52,11 @@ test("publishTrack reserves unique aliases before awaiting stream creation", asy
 
   assert.deepEqual(
     streamA.writes[0],
-    encode_publish(0n, encoder.encode("ns"), encoder.encode("a"), 0n)
+    encode_publish(0n, encoder.encode("ns"), encoder.encode("a"), 0n, noToken)
   );
   assert.deepEqual(
     streamB.writes[0],
-    encode_publish(2n, encoder.encode("ns"), encoder.encode("b"), 1n)
+    encode_publish(2n, encoder.encode("ns"), encoder.encode("b"), 1n, noToken)
   );
 
   streamA.respond(REQUEST_OK);
@@ -77,7 +79,7 @@ test("publishTrack coalesces same-track requests and clears after failure", asyn
   await waitForWrites([streams[0]]);
   assert.deepEqual(
     streams[0].writes[0],
-    encode_publish(0n, encoder.encode("ns"), encoder.encode("same"), 0n)
+    encode_publish(0n, encoder.encode("ns"), encoder.encode("same"), 0n, noToken)
   );
   streams[0].respond(REQUEST_OK);
   await Promise.all([first, second]);
@@ -102,7 +104,7 @@ test("publishTrack coalesces same-track requests and clears after failure", asyn
   await waitForWrites([streams[2]]);
   assert.deepEqual(
     streams[2].writes[0],
-    encode_publish(4n, encoder.encode("ns"), encoder.encode("bad"), 2n)
+    encode_publish(4n, encoder.encode("ns"), encoder.encode("bad"), 2n, noToken)
   );
   streams[2].respond(REQUEST_OK);
   await retry;
@@ -123,7 +125,7 @@ test("subscribe coalesces same-track requests and clears after failure", async (
   await waitForWrites([streams[0]]);
   assert.deepEqual(
     streams[0].writes[0],
-    encode_subscribe(0n, encoder.encode("ns"), encoder.encode("same"))
+    encode_subscribe(0n, encoder.encode("ns"), encoder.encode("same"), noToken)
   );
   streams[0].respond(subscribeOk(7));
   await Promise.all([first, second]);
@@ -139,7 +141,7 @@ test("subscribe coalesces same-track requests and clears after failure", async (
   await waitForWrites([streams[1]]);
   assert.deepEqual(
     streams[1].writes[0],
-    encode_subscribe(2n, encoder.encode("ns"), encoder.encode("bad"))
+    encode_subscribe(2n, encoder.encode("ns"), encoder.encode("bad"), noToken)
   );
   const settled = Promise.allSettled(failed);
   streams[1].respond(requestError("denied"));
@@ -152,7 +154,7 @@ test("subscribe coalesces same-track requests and clears after failure", async (
   await waitForWrites([streams[2]]);
   assert.deepEqual(
     streams[2].writes[0],
-    encode_subscribe(4n, encoder.encode("ns"), encoder.encode("bad"))
+    encode_subscribe(4n, encoder.encode("ns"), encoder.encode("bad"), noToken)
   );
   streams[2].respond(subscribeOk(9));
   await retry;
@@ -202,11 +204,11 @@ test("session close clears pending publish and subscribe requests", async (t) =>
   await waitForWrites(newStreams);
   assert.deepEqual(
     newStreams[0].writes[0],
-    encode_publish(0n, encoder.encode("ns"), encoder.encode("track"), 0n)
+    encode_publish(0n, encoder.encode("ns"), encoder.encode("track"), 0n, noToken)
   );
   assert.deepEqual(
     newStreams[1].writes[0],
-    encode_subscribe(2n, encoder.encode("ns"), encoder.encode("sub"))
+    encode_subscribe(2n, encoder.encode("ns"), encoder.encode("sub"), noToken)
   );
 
   firstStreams[0].respond(REQUEST_OK);
@@ -289,6 +291,58 @@ test("received Objects expose raw bytes alongside decoded text", async (t) => {
   assert.deepEqual(Array.from(received[0].bytes), Array.from(raw));
   assert.equal(received[0].text, new TextDecoder().decode(raw));
   assert.equal(received[0].groupId, 42n);
+});
+
+test("session attaches bearer token to publish and subscribe requests", async (t) => {
+  const transport = new FakeWebTransport();
+  const installed = installFakeTransports(t);
+  installed.enqueue(transport);
+  const streams = [];
+  transport.createBidirectionalStream = async () => {
+    const stream = makeBidiStream();
+    streams.push(stream);
+    return stream.stream;
+  };
+  const token = "viewer-token-0123456789";
+  const tokenBytes = encoder.encode(token);
+  const session = new MoqtSession({
+    url: "https://127.0.0.1:1/",
+    token,
+  });
+  await session.connect();
+
+  const publishing = session.publishTrack("ns", "secret");
+  assert.equal(streams.length, 1);
+  await waitForWrites([streams[0]]);
+  assert.deepEqual(
+    streams[0].writes[0],
+    encode_publish(0n, encoder.encode("ns"), encoder.encode("secret"), 0n, tokenBytes)
+  );
+  streams[0].respond(REQUEST_OK);
+  await publishing;
+
+  const subscribing = session.subscribe("ns", "secret");
+  assert.equal(streams.length, 2);
+  await waitForWrites([streams[1]]);
+  assert.deepEqual(
+    streams[1].writes[0],
+    encode_subscribe(2n, encoder.encode("ns"), encoder.encode("secret"), tokenBytes)
+  );
+  streams[1].respond(subscribeOk(7));
+  await subscribing;
+
+  const denied = session.publishTrack("ns", "denied");
+  assert.equal(streams.length, 3);
+  await waitForWrites([streams[2]]);
+  assert.deepEqual(
+    streams[2].writes[0],
+    encode_publish(4n, encoder.encode("ns"), encoder.encode("denied"), 1n, tokenBytes)
+  );
+  streams[2].respond(requestError("authorization failed", 0x1));
+  await assert.rejects(
+    denied,
+    /authorization failed \(missing or invalid token\)/
+  );
 });
 
 test("unsubscribe cancels a pending subscription and permits a fresh one", async (t) => {

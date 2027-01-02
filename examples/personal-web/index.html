@@ -40,6 +40,9 @@
     const params = new URLSearchParams(window.location.search);
     const channelName = params.get("channel") || "text";
     const wtUrl = params.get("wt") || `https://${window.location.hostname}:14435/`;
+    const token = params.get("token") || undefined;
+    const role = params.get("role") === "viewer" ? "viewer" : "publisher";
+    const canPublish = role !== "viewer";
     const name = "Browser-" + Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0");
 
     const statusDot = document.getElementById("statusDot");
@@ -51,12 +54,16 @@
     const sendButton = document.getElementById("sendButton");
     const errorLine = document.getElementById("errorLine");
 
-    identity.textContent = `You are ${name}`;
+    identity.textContent = canPublish ? `You are ${name}` : `You are ${name} (viewer)`;
+    if (!canPublish) {
+      sendForm.hidden = true;
+      sendForm.style.display = "none";
+    }
 
     function setStatus(state) {
       statusText.textContent = state;
       statusDot.dataset.state = state;
-      const ready = state === "connected";
+      const ready = state === "connected" && canPublish;
       textInput.disabled = !ready;
       sendButton.disabled = !ready;
     }
@@ -88,8 +95,11 @@
     }
 
     try {
-      const client = await connect({ url: wtUrl });
-      const channel = await client.channel(channelName);
+      const client = await connect({ url: wtUrl, token });
+      const channel = await client.channel(
+        channelName,
+        canPublish ? {} : { publish: false }
+      );
       client.onStatus(setStatus);
       channel.onMessage(appendMessage);
 

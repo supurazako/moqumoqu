@@ -18,6 +18,8 @@ export interface MoqumoquOptions {
   url: string | URL;
   /** Optional certificate hashes; loopback dev certs are discovered automatically. */
   serverCertificateHashes?: ServerCertificateHash[];
+  /** Optional bearer token for a relay using `--auth-file`. */
+  token?: string;
 }
 
 export interface ChannelOptions {
@@ -340,7 +342,11 @@ export class MoqumoquClient {
 
 export async function connect(options: MoqumoquOptions): Promise<MoqumoquClient> {
   const serverCertificateHashes = await resolveServerCertificateHashes(options);
-  const session = new MoqtSession({ url: options.url, serverCertificateHashes });
+  const session = new MoqtSession({
+    url: options.url,
+    serverCertificateHashes,
+    token: options.token,
+  });
   await session.connect();
   return new MoqumoquClient(session);
 }

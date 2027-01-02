@@ -62,7 +62,9 @@ On success the status changes to `connected`, the canvas shows the moving
 Group ID. If the viewer starts before the publisher, it retries every second
 and shows a waiting message until the publisher track appears. Append
 `&channel=name` to both URLs to use a channel other than `video`.
-The `wt` query parameter defaults to `https://<page-host>:14435/`.
+The `wt` query parameter defaults to `https://<page-host>:14435/`. If the relay
+runs with `--auth-file`, append `&token=<token>` to both the publisher and
+viewer URLs.
 
 ## How serving and imports resolve
 

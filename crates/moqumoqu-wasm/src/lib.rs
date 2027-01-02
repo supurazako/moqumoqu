@@ -4,11 +4,15 @@
 //! This crate encodes outgoing messages and parses incoming bytes so the
 //! browser speaks the same protocol as the native Rust clients.
 
-use moqumoqu::{control, data};
+use moqumoqu::{auth, control, data, params};
 use wasm_bindgen::prelude::*;
 
 fn invalid(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&format!("MOQT decode error: {error}"))
+}
+
+fn encode_error(error: impl std::fmt::Display) -> JsValue {
+    JsValue::from_str(&format!("MOQT encode error: {error}"))
 }
 
 /// Encodes the client SETUP message sent on the control stream.
@@ -18,20 +22,48 @@ pub fn encode_setup(path: &[u8], authority: &[u8]) -> Vec<u8> {
 }
 
 /// Encodes a SUBSCRIBE message for a single-field namespace.
+///
+/// A non-empty `token` is attached as an AUTHORIZATION_TOKEN parameter.
 #[wasm_bindgen]
-pub fn encode_subscribe(request_id: u64, namespace: &[u8], track: &[u8]) -> Vec<u8> {
-    control::encode_subscribe(request_id, &[namespace], track)
+pub fn encode_subscribe(
+    request_id: u64,
+    namespace: &[u8],
+    track: &[u8],
+    token: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let mut parameters =
+        control::subscribe_parameters(control::LocationFilter::NextObject, &[], 0, 0, None)
+            .map_err(encode_error)?;
+    auth::add_bearer_parameter(&mut parameters, token).map_err(encode_error)?;
+    control::encode_subscribe_with_parameters(request_id, &[namespace], track, &parameters)
+        .map_err(encode_error)
 }
 
 /// Encodes a PUBLISH message for a single-field namespace.
+///
+/// A non-empty `token` is attached as an AUTHORIZATION_TOKEN parameter.
 #[wasm_bindgen]
 pub fn encode_publish(
     request_id: u64,
     namespace: &[u8],
     track: &[u8],
     track_alias: u64,
-) -> Vec<u8> {
-    control::encode_publish(request_id, &[namespace], track, track_alias)
+    token: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let mut parameters = vec![params::Entry {
+        kind: params::FORWARD,
+        value: params::Value::Uint8(1),
+    }];
+    auth::add_bearer_parameter(&mut parameters, token).map_err(encode_error)?;
+    control::encode_publish_with_parameters(
+        request_id,
+        &[namespace],
+        track,
+        track_alias,
+        &parameters,
+        &[],
+    )
+    .map_err(encode_error)
 }
 
 /// Encodes a one-object subgroup stream (header followed by one object).

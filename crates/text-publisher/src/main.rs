@@ -1,10 +1,11 @@
 //! Publishes and subscribes to plain text objects on a MOQT relay.
 //!
 //! Usage:
-//!   text-publisher publish  --cert <der> --server <host:port> [--namespace moqumoqu] [--track text] [text...]
-//!   text-publisher subscribe --cert <der> --server <host:port> [--namespace moqumoqu] [--track text]
+//!   text-publisher publish  --cert <der> --server <host:port> [--namespace moqumoqu] [--track text] [--token <token>] [text...]
+//!   text-publisher subscribe --cert <der> --server <host:port> [--namespace moqumoqu] [--track text] [--token <token>]
 //!
 //! With no text arguments, `publish` sends each line read from stdin.
+//! A token can also be supplied through QUIC_AUTH_TOKEN.
 
 use std::{error::Error, io::Write as _, sync::Arc, time::Duration};
 
@@ -32,6 +33,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut track = "text".to_string();
     let mut lines = Vec::new();
     let mut stats = false;
+    let mut token = std::env::var("QUIC_AUTH_TOKEN").ok();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -39,10 +41,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "--server" => server = Some(args.next().ok_or("--server needs an address")?),
             "--namespace" => namespace = args.next().ok_or("--namespace needs a value")?,
             "--track" => track = args.next().ok_or("--track needs a value")?,
+            "--token" => token = Some(args.next().ok_or("--token needs a value")?),
             "--stats" => stats = true,
             other => lines.push(other.to_string()),
         }
     }
+
+    let token = token.unwrap_or_default();
+    moqumoqu_provision::validate_auth_token(&token)?;
 
     let cert = std::fs::read(cert.ok_or("--cert is required")?)?;
     let server = server
@@ -54,8 +60,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let (control_send, control_recv) = open_setup(&connection).await?;
 
     let result = match command.as_str() {
-        "publish" => publish(&connection, &namespace, &track, lines).await,
-        "subscribe" => subscribe(&connection, &namespace, &track, stats).await,
+        "publish" => publish(&connection, &namespace, &track, token.as_bytes(), lines).await,
+        "subscribe" => subscribe(&connection, &namespace, &track, token.as_bytes(), stats).await,
         other => Err(format!("unknown command: {other}").into()),
     };
 
@@ -88,9 +94,7 @@ async fn connect(
     Ok((endpoint, connection))
 }
 
-async fn open_setup(
-    connection: &Connection,
-) -> Result<(SendStream, RecvStream), Box<dyn Error>> {
+async fn open_setup(connection: &Connection) -> Result<(SendStream, RecvStream), Box<dyn Error>> {
     let mut send = connection.open_uni().await?;
     send.write_all(&moqumoqu::control::encode_setup(b"/", AUTHORITY.as_bytes()))
         .await?;
@@ -124,16 +128,35 @@ async fn publish(
     connection: &Connection,
     namespace: &str,
     track: &str,
+    token: &[u8],
     lines: Vec<String>,
 ) -> Result<(), Box<dyn Error>> {
-    let request =
-        moqumoqu::control::encode_publish(0, &[namespace.as_bytes()], track.as_bytes(), 0);
+    let mut parameters = vec![moqumoqu::params::Entry {
+        kind: moqumoqu::params::FORWARD,
+        value: moqumoqu::params::Value::Uint8(1),
+    }];
+    moqumoqu::auth::add_bearer_parameter(&mut parameters, token)?;
+    let request = moqumoqu::control::encode_publish_with_parameters(
+        0,
+        &[namespace.as_bytes()],
+        track.as_bytes(),
+        0,
+        &parameters,
+        &[],
+    )?;
     let (mut send, mut recv) = connection.open_bi().await?;
     send.write_all(&request).await?;
 
     let response = read_message(&mut recv).await?;
-    if response.kind != moqumoqu::control::REQUEST_OK {
-        return Err(format!("PUBLISH rejected: kind {:#x}", response.kind).into());
+    match response.kind {
+        moqumoqu::control::REQUEST_OK => {}
+        moqumoqu::control::REQUEST_ERROR => {
+            let error = moqumoqu::control::parse_request_error(&response.payload)?;
+            return Err(
+                format!("PUBLISH rejected: code {:#x}, {}", error.code, error.reason).into(),
+            );
+        }
+        kind => return Err(format!("PUBLISH rejected: unexpected response {kind:#x}").into()),
     }
     eprintln!("Published {namespace}/{track}");
 
@@ -175,7 +198,9 @@ async fn serve_requests(connection: Connection) -> Result<(), Box<dyn Error>> {
                 return;
             };
             if message.kind == moqumoqu::control::SUBSCRIBE {
-                let _ = send.write_all(&moqumoqu::control::encode_request_ok()).await;
+                let _ = send
+                    .write_all(&moqumoqu::control::encode_request_ok())
+                    .await;
                 // Hold the stream open; objects flow on separate uni streams.
                 let mut buffer = [0u8; 64];
                 while let Ok(Some(n)) = recv.read(&mut buffer).await {
@@ -206,9 +231,23 @@ async fn subscribe(
     connection: &Connection,
     namespace: &str,
     track: &str,
+    token: &[u8],
     stats: bool,
 ) -> Result<(), Box<dyn Error>> {
-    let request = moqumoqu::control::encode_subscribe(0, &[namespace.as_bytes()], track.as_bytes());
+    let mut parameters = moqumoqu::control::subscribe_parameters(
+        moqumoqu::control::LocationFilter::NextObject,
+        &[],
+        0,
+        0,
+        None,
+    )?;
+    moqumoqu::auth::add_bearer_parameter(&mut parameters, token)?;
+    let request = moqumoqu::control::encode_subscribe_with_parameters(
+        0,
+        &[namespace.as_bytes()],
+        track.as_bytes(),
+        &parameters,
+    )?;
     let (mut send, mut recv) = connection.open_bi().await?;
     send.write_all(&request).await?;
 

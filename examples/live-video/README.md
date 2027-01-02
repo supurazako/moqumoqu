@@ -70,6 +70,7 @@ canvas compresses to small frames.
 - `role=publisher|viewer` (default `publisher`)
 - `wt=https://host:port/` (default `https://<page-host>:14435/`)
 - `channel=video` (default `video`, mapped to `moqumoqu/<channel>`)
+- `token=<token>` (optional bearer token when the relay uses `--auth-file`)
 
 ## Boundaries
 

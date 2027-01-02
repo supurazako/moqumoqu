@@ -35,7 +35,10 @@ the generated WASM glue to `dist/wasm/`.
 ```ts
 import { connect } from "../../bindings/web/dist/index.js";
 
-const client = await connect({ url: "https://127.0.0.1:14435/" });
+const client = await connect({
+  url: "https://127.0.0.1:14435/",
+  token: optionalRelayToken,
+});
 client.onStatus((state) => console.log("status:", state));
 
 const chat = await client.channel("text");
@@ -45,9 +48,15 @@ chat.onMessage((message) => {
 await chat.publish("hello");
 ```
 
-- `connect({ url, serverCertificateHashes? })`: connect and complete SETUP.
+- `connect({ url, token?, serverCertificateHashes? })`: connect and complete
+  SETUP.
   - `url`: WebTransport endpoint URL. The gateway or relay must select the
     `moqt-22` WebTransport subprotocol.
+  - `token`: optional bearer token for a relay started with `--auth-file`.
+    Send it as a MOQT `AUTHORIZATION_TOKEN` on PUBLISH and SUBSCRIBE requests.
+    Leave it unset for anonymous local development. A viewer-only client uses
+    `channel(name, { publish: false })`; the relay still enforces the token's
+    permissions even if the SDK restriction is bypassed.
   - `serverCertificateHashes`: rarely needed at L0. On a loopback endpoint with
     a loopback page, the SDK automatically fetches `./cert.der` next to the page
     and uses its SHA-256 hash for local development. Real deployments use a
@@ -55,7 +64,8 @@ await chat.publish("hello");
 - `client.channel(name, options?)`: open a channel (default mapping:
   namespace `moqumoqu`, track `name`). By default it both publishes and
   subscribes so participants can exchange messages.
-  - `{ publish: false }`: viewer-only (requires an existing publisher/track).
+  - `{ publish: false }`: viewer-only (requires an existing publisher/track
+    and subscribe permission when relay auth is enabled).
   - `{ subscribe: false }`: publisher-only.
   - Returns `MoqumoquChannel` with `name`, `onMessage(listener)`, `publish(text)`,
     `publishBytes(bytes)`, and `close()`.
@@ -86,7 +96,10 @@ import {
   sha256CertificateHash,
 } from "../../bindings/web/dist/index.js";
 
-const session = await connectMoqt({ url: "https://127.0.0.1:14435/" });
+const session = await connectMoqt({
+  url: "https://127.0.0.1:14435/",
+  token: optionalRelayToken,
+});
 session.onStatus((state) => console.log("status:", state));
 session.onMessage((message) => {
   console.log(message.namespace, message.track, message.text);
@@ -110,6 +123,8 @@ await session.publish("moqumoqu", "text", "hello");
   failed requests are cleared so they can be retried.
 - `onMessage(fn)` / `onStatus(fn)`: register listeners; return removal
   functions.
+- `token`: optional bearer token sent as `AUTHORIZATION_TOKEN` with PUBLISH
+  and SUBSCRIBE requests.
 - `serverCertificateHashes`: explicit hashes when needed (for example a
   non-loopback dev cert); use `sha256CertificateHash(der)` to compute one.
 

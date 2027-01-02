@@ -50,9 +50,12 @@ openssl x509 -in "$tmp_dir/wt-cert.pem" -outform DER \
 cp "$tmp_dir/wt-cert.der" "$example_dir/cert.der"
 cp "$tmp_dir/wt-cert.der" "$video_dir/cert.der"
 
-"$ROOT/target/debug/relay" \
-  --bind "127.0.0.1:$relay_port" \
-  --identity-dir "$tmp_dir/relay" \
+relay_args=(--bind "127.0.0.1:$relay_port" --identity-dir "$tmp_dir/relay")
+if [ -n "${AUTH_FILE:-}" ]; then
+  relay_args+=(--auth-file "$AUTH_FILE")
+fi
+
+"$ROOT/target/debug/relay" "${relay_args[@]}" \
   >"$tmp_dir/relay.log" 2>&1 &
 relay_pid=$!
 
@@ -60,7 +63,8 @@ for _ in $(seq 1 50); do
   [ -f "$tmp_dir/relay/relay-cert.der" ] && break
   sleep 0.1
 done
-if [ ! -f "$tmp_dir/relay/relay-cert.der" ]; then
+sleep 0.2
+if [ ! -f "$tmp_dir/relay/relay-cert.der" ] || ! kill -0 "$relay_pid" 2>/dev/null; then
   echo "relay failed to start:" >&2
   cat "$tmp_dir/relay.log" >&2
   exit 1
@@ -103,6 +107,9 @@ echo "  Video publisher:  ${video_url}&role=publisher"
 echo "  Video viewer:     ${video_url}&role=viewer"
 echo "  Relay:            127.0.0.1:$relay_port"
 echo "  WT:               https://127.0.0.1:$wt_port/"
+if [ -n "${AUTH_FILE:-}" ]; then
+  echo "  Auth file:        $AUTH_FILE"
+fi
 echo
 echo "Press Ctrl+C to stop."
 

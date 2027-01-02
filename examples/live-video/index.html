@@ -51,6 +51,7 @@
     const role = params.get("role") === "viewer" ? "viewer" : "publisher";
     const wtUrl = params.get("wt") || `https://${window.location.hostname}:14435/`;
     const channelName = params.get("channel") || "video";
+    const token = params.get("token") || undefined;
 
     const heading = document.getElementById("heading");
     const subtitle = document.getElementById("subtitle");
@@ -206,7 +207,7 @@
         "Open the viewer in another tab or browser window. Frames are generated locally; no audio is sent.";
       let client;
       try {
-        client = await connect({ url: wtUrl });
+        client = await connect({ url: wtUrl, token });
       } catch (error) {
         setStatus("error");
         showError(`Cannot connect: ${error.message || error}`);
@@ -284,7 +285,7 @@
 
       let client;
       try {
-        client = await connect({ url: wtUrl });
+        client = await connect({ url: wtUrl, token });
       } catch (error) {
         setStatus("error");
         showError(`Cannot connect: ${error.message || error}`);

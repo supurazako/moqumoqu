@@ -55,6 +55,7 @@
     const params = new URLSearchParams(window.location.search);
     const wtUrl = params.get("wt") || `https://${window.location.hostname}:14435/`;
     const channelName = params.get("channel") || "video";
+    const token = params.get("token") || undefined;
 
     const canvas = document.getElementById("video");
     const stats = document.getElementById("stats");
@@ -82,7 +83,7 @@
     async function main() {
       let client;
       try {
-        client = await connect({ url: wtUrl });
+        client = await connect({ url: wtUrl, token });
       } catch (error) {
         setStatus("error");
         showError(`Cannot connect to ${wtUrl}: ${error.message || error}`);
